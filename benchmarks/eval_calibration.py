@@ -12,7 +12,7 @@ Runs 5 carefully designed candidate profiles against live Qwen 3.6 to verify:
      (`runs=0`) gets 85..100 (NOT penalized for `runs == 0`).
 
 Usage:
-    python eval_calibration.py
+    python benchmarks/eval_calibration.py
 """
 
 import json
@@ -20,9 +20,13 @@ import sys
 import time
 from pathlib import Path
 
-from grader import grade_attempt_with_llm
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-BUGGY_CODE = (Path(__file__).resolve().parent / "tasks" / "orders_dedupe" / "orders" / "dedupe.py").read_text(encoding="utf-8")
+from backend.grader import grade_attempt_with_llm
+
+BUGGY_CODE = (PROJECT_ROOT / "tasks" / "orders_dedupe" / "orders" / "dedupe.py").read_text(encoding="utf-8")
 
 FIXED_CODE = '''def _order_key(order: dict) -> tuple:
     ts_minute = str(order.get("created_at") or "")[:16]

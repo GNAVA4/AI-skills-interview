@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 TASK_SPEC_FILE = BASE_DIR / "tasks" / "orders_dedupe" / "task_spec.json"
 
 DELEGATION_PATTERNS = [

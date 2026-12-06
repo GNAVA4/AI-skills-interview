@@ -15,7 +15,7 @@ import re
 import urllib.request
 from typing import Any
 
-from assistant import applicable_decisions, detect_decisions, is_delegation, load_task_spec
+from backend.assistant import applicable_decisions, detect_decisions, is_delegation, load_task_spec
 from tasks.orders_dedupe.runner import run_real_tests
 
 TOKEN_BRACKETS = (5500, 9000, 14000, 20500)

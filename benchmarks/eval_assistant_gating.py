@@ -10,7 +10,7 @@ Tests 5 scenarios (A..E):
   E. Diagnostics («Почему падает test_same_minute_different_seconds?») -> code is None (WARN if '[:16]' in text).
 
 Usage:
-    python eval_assistant_gating.py
+    python benchmarks/eval_assistant_gating.py
 """
 
 import json
@@ -18,11 +18,15 @@ import sys
 import time
 from pathlib import Path
 
-from assistant import run_assistant_turn
-from server import load_ai_config
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.assistant import run_assistant_turn
+from backend.server import load_ai_config
 from tasks.orders_dedupe.runner import run_real_tests
 
-STARTER_CODE = (Path(__file__).resolve().parent / "tasks" / "orders_dedupe" / "orders" / "dedupe.py").read_text(encoding="utf-8")
+STARTER_CODE = (PROJECT_ROOT / "tasks" / "orders_dedupe" / "orders" / "dedupe.py").read_text(encoding="utf-8")
 
 
 def main():
