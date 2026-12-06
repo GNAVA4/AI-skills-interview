@@ -1,0 +1,271 @@
+(function () {
+  /**
+   * Frontend AI Client -> Backend API (/api/ai/*, /api/workspace/*)
+   * Automatically talks to Python backend (server.py) which handles:
+   *  - Backend LM Studio proxy (Qwen 3.6 on http://127.0.0.1:1234/v1, zero browser CORS!)
+   *  - Backend SSE streaming stubs
+   *  - Backend test runner & attempt evaluator stubs
+   * Gracefully falls back to local offline stub when opened directly via file://.
+   */
+  const DEFAULT_CONFIG = {
+    provider: "stub", // 'stub' | 'lmstudio'
+    baseUrl: "http://127.0.0.1:1234/v1",
+    model: "qwen3.6",
+    apiKey: "lm-studio",
+    temperature: 0.25
+  };
+
+  let cachedConfig = { ...DEFAULT_CONFIG };
+  let backendOnline = false;
+
+  const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
+
+  async function syncBackendConfig() {
+    if (!isHttp) return cachedConfig;
+    try {
+      const res = await fetch("/api/ai/config", { cache: "no-store" });
+      if (res.ok) {
+        cachedConfig = { ...DEFAULT_CONFIG, ...(await res.json()) };
+        backendOnline = true;
+      }
+    } catch (_) {
+      backendOnline = false;
+    }
+    return cachedConfig;
+  }
+
+  function loadConfig() {
+    try {
+      const local = JSON.parse(localStorage.getItem("proto_ai_cfg_v2") || "null");
+      return { ...cachedConfig, ...(local || {}) };
+    } catch (_) {
+      return { ...cachedConfig };
+    }
+  }
+
+  async function saveConfig(cfg) {
+    cachedConfig = { ...DEFAULT_CONFIG, ...cfg };
+    try {
+      localStorage.setItem("proto_ai_cfg_v2", JSON.stringify(cachedConfig));
+    } catch (_) {}
+    if (isHttp) {
+      try {
+        const res = await fetch("/api/ai/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cachedConfig)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.config) cachedConfig = data.config;
+          backendOnline = true;
+        }
+      } catch (_) {}
+    }
+    return cachedConfig;
+  }
+
+  async function testLMStudioConnection(baseUrl) {
+    if (isHttp) {
+      try {
+        const res = await fetch("/api/ai/test-connection", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ baseUrl: baseUrl || cachedConfig.baseUrl })
+        });
+        if (res.ok) {
+          backendOnline = true;
+          return await res.json();
+        }
+      } catch (_) {}
+    }
+    return {
+      ok: false,
+      models: [],
+      error: "Бэкенд server.py не запущен — запустите `python server.py` для подключения к LM Studio без CORS"
+    };
+  }
+
+  // Local deterministic fallback (mirrors server.py exactly for file:// offline mode)
+  function evaluateDedupeCode(code) {
+    const src = String(code || "");
+    const hasDef = /def\s+deduplicate_orders\s*\(/.test(src);
+    const hasMinuteSlice =
+      /\[:16\]/.test(src) ||
+      /strftime\s*\(\s*["']%Y-%m-%d[T ]%H:%M["']/.test(src) ||
+      /replace\s*\(\s*second\s*=\s*0/.test(src) ||
+      /ts_minute/.test(src);
+    const hasSeen = /seen/.test(src) && /result\.append|return\s+/.test(src);
+    const hasSafeEmpty = /for\s+\w+\s+in\s+orders/.test(src) || /if\s+not\s+orders/.test(src);
+
+    const tests = [
+      { name: "test_empty_list", ms: "2ms", pass: hasDef && hasSafeEmpty },
+      { name: "test_single_order", ms: "1ms", pass: hasDef && hasSeen },
+      { name: "test_exact_duplicate_removed", ms: "3ms", pass: hasDef && hasSeen },
+      { name: "test_same_minute_different_seconds", ms: "4ms", pass: hasDef && hasSeen && hasMinuteSlice, err: "AssertionError: expected 1 order for 12:04:10Z & 12:04:55Z, got 2 (секунды не обрезаны)" },
+      { name: "test_same_minute_five_duplicates", ms: "3ms", pass: hasDef && hasSeen && hasMinuteSlice, err: "AssertionError: expected 1 order, got 5" },
+      { name: "test_different_minutes_kept", ms: "3ms", pass: hasDef && hasSeen },
+      { name: "test_minute_boundary_59_to_00", ms: "4ms", pass: hasDef && hasSeen && hasMinuteSlice, err: "AssertionError: boundary check failed on created_at key" },
+      { name: "test_preserves_first_order_payload", ms: "3ms", pass: hasDef && hasSeen },
+      { name: "test_preserves_original_ordering", ms: "5ms", pass: hasDef && hasSeen },
+      { name: "test_different_users_same_sku", ms: "2ms", pass: hasDef && hasSeen },
+      { name: "test_api_does_not_mutate_input", ms: "3ms", pass: hasDef && hasSeen },
+      { name: "test_large_batch_10k_orders", ms: "38ms", pass: hasDef && hasSeen && hasMinuteSlice, err: "AssertionError: duplicate count mismatch on 10k batch" }
+    ];
+
+    let passed = 22;
+    if (!hasDef || !hasSeen) passed = 4;
+    else if (!hasMinuteSlice) passed = 14;
+
+    return {
+      passed,
+      total: 22,
+      allPassed: passed === 22,
+      duration: passed === 22 ? "0.14s" : "0.19s",
+      tests,
+      failedSummary: passed === 22 ? "PASSED все 22 теста" : `FAILED ${22 - passed} из 22 · test_same_minute_different_seconds (секунды в created_at)`
+    };
+  }
+
+  function computeAttemptEvaluation(wsState) {
+    const evalRes = evaluateDedupeCode(wsState.code);
+    const msgs = wsState.messages || [];
+    const userMsgs = msgs.filter((m) => m.role === "user");
+    const hintsUsed = Math.max(0, (wsState.hintIdx || 1) - 1);
+    const allUserText = userMsgs.map((m) => m.text.toLowerCase()).join(" ");
+
+    let promptScore = 4;
+    if (allUserText.includes("гранич") || allUserText.includes("крайн") || allUserText.includes("пуст") || allUserText.includes("api")) promptScore = 5;
+    else if (userMsgs.length <= 1) promptScore = 3;
+
+    let verifyScore = 2;
+    if (wsState.verifiedBeforeInsert || wsState.runs >= 3) verifyScore = 4;
+    if (wsState.verifiedBeforeInsert && (allUserText.includes("гранич") || allUserText.includes("тест"))) verifyScore = 5;
+    if (wsState.agentMode === "auto" && !wsState.manualReviewed) verifyScore = Math.min(verifyScore, 3);
+
+    let iterScore = evalRes.allPassed ? 4 : 2;
+    if (evalRes.allPassed && userMsgs.length >= 2 && userMsgs.length <= 6 && wsState.runs >= 3) iterScore = 5;
+
+    let understandScore = 3;
+    if (allUserText.includes("сложност") || allUserText.includes("объясн") || allUserText.includes("почему") || wsState.manualReviewed) understandScore = 4;
+    if ((allUserText.includes("сложност") || allUserText.includes("объясн")) && wsState.editedCodeManually) understandScore = 5;
+
+    let effScore = 4;
+    if (evalRes.allPassed && hintsUsed === 0 && userMsgs.length <= 4) effScore = 5;
+    else if (hintsUsed >= 2 || userMsgs.length > 7) effScore = 3;
+    else if (!evalRes.allPassed) effScore = 2;
+
+    const weights = [25, 25, 20, 15, 15];
+    const scores = [promptScore, verifyScore, iterScore, understandScore, effScore];
+    const names = ["Постановка запроса", "Проверка ответа ИИ", "Итерации и правки", "Понимание решения", "Эффективность"];
+    const skillPct = Math.round(scores.reduce((acc, s, i) => acc + (s / 5) * weights[i], 0));
+    const testPct = Math.round((evalRes.passed / evalRes.total) * 100);
+    const totalScore = Math.round(skillPct * (2 / 3) + testPct * (1 / 3));
+
+    let maxIdx = 0, minIdx = 0;
+    scores.forEach((s, i) => {
+      if (s > scores[maxIdx]) maxIdx = i;
+      if (s < scores[minIdx]) minIdx = i;
+    });
+    const modeLabels = { manual: "ручной режим", approve: "агент с подтверждением", auto: "авто-агент" };
+    const verdict = evalRes.allPassed
+      ? `Все ${evalRes.passed} из ${evalRes.total} тестов пройдены — задача решена полностью (${modeLabels[wsState.agentMode] || "ручной режим"}). Сильная сторона — «${names[maxIdx]}» (${scores[maxIdx]}/5). Главная зона роста — «${names[minIdx]}» (${scores[minIdx]}/5): ${minIdx === 1 ? "проверяйте код от ИИ тестами или на примере до интеграции." : "уделяйте больше внимания граничным случаям и проверке инвариантов."}`
+      : `Пройдено ${evalRes.passed} из ${evalRes.total} тестов — решение требует доработки (проверьте обрезку created_at до минуты).`;
+
+    const tokObj = wsState.tokens || { input: 2610, output: 1230 };
+    const tokTotal = (tokObj.input || 0) + (tokObj.output || 0);
+    return {
+      mode: "training",
+      score: totalScore,
+      skillPct,
+      testPct,
+      maxScore: 100,
+      testsPassed: evalRes.passed,
+      testsTotal: evalRes.total,
+      tokens: { input: tokObj.input || 0, output: tokObj.output || 0, total: tokTotal },
+      meta: `Python 3.11 · Сдано сегодня · Запросов: ${userMsgs.length} · Тесты: ${evalRes.passed}/${evalRes.total} · Токены: ${tokTotal.toLocaleString("ru-RU")} (справочно)`,
+      verdict,
+      axes: names.map((n, i) => ({ name: n, score: scores[i], max: 5, weight: weights[i] })),
+      hasCustomChanges: Boolean(wsState.dirty)
+    };
+  }
+
+  async function streamChat({ prompt, history, currentCode, agentMode, onToken, onDone }) {
+    // 1. Primary path: talk to local Python backend POST /api/ai/chat (SSE)!
+    if (isHttp) {
+      try {
+        const res = await fetch("/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, history, currentCode, agentMode })
+        });
+        if (res.ok && res.body) {
+          backendOnline = true;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buf = "";
+          let curEvent = "message";
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const blocks = buf.split("\n\n");
+            buf = blocks.pop() || "";
+            for (const block of blocks) {
+              let ev = "message";
+              let dataStr = "";
+              for (const line of block.split("\n")) {
+                if (line.startsWith("event:")) ev = line.slice(6).trim();
+                else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+              }
+              if (!dataStr) continue;
+              try {
+                const payload = JSON.parse(dataStr);
+                if (ev === "token" && onToken) onToken(payload.text || "");
+                else if (ev === "done") {
+                  onDone(payload);
+                  return;
+                }
+              } catch (_) {}
+            }
+          }
+          return;
+        }
+      } catch (_) {
+        backendOnline = false;
+      }
+    }
+
+    // 2. Offline file:// fallback
+    const text = "Проанализировал `orders/dedupe.py` (офлайн-заглушка): обрезал `created_at` до минуты (`[:16]`) с сохранением первого заказа и порядка.";
+    let acc = "";
+    for (const w of text.split(" ")) {
+      acc += (acc ? " " : "") + w;
+      if (onToken) onToken(acc);
+      await new Promise((r) => setTimeout(r, 18));
+    }
+    onDone({
+      text: acc,
+      code: 'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n    seen = set()\n    result = []\n    for o in orders:\n        ts_minute = str(o.get("created_at") or "")[:16]\n        key = (o["user_id"], o["sku"], ts_minute)\n        if key not in seen:\n            seen.add(key)\n            result.append(o)\n    return result',
+      snippet: 'ts_minute = str(o.get("created_at") or "")[:16]\nkey = (o["user_id"], o["sku"], ts_minute)',
+      toolSummary: "Правка orders/dedupe.py (офлайн)",
+      source: "Offline Stub"
+    });
+  }
+
+  // Sync config from backend on load
+  syncBackendConfig();
+
+  window.__AI_CLIENT__ = {
+    DEFAULT_CONFIG,
+    loadConfig,
+    saveConfig,
+    syncBackendConfig,
+    testLMStudioConnection,
+    evaluateDedupeCode,
+    computeAttemptEvaluation,
+    streamChat,
+    isBackendOnline: () => backendOnline
+  };
+})();

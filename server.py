@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""
+Local Full-Stack Backend for «Контест по промптингу».
+Serves the static frontend AND provides production-ready backend API stubs
+for LM Studio (Qwen 3.6, OpenAI-compatible API), agentic chat SSE streaming,
+test execution, and attempt evaluation — with ZERO third-party dependencies.
+
+Run:
+    python server.py
+Open:
+    http://127.0.0.1:8765
+"""
+
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_FILE = BASE_DIR / "backend_config.json"
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("PORT", "8765"))
+
+DEFAULT_AI_CONFIG = {
+    "provider": "stub",  # "stub" | "lmstudio"
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "model": "qwen3.6",
+    "apiKey": "lm-studio",
+    "temperature": 0.25,
+}
+
+
+def load_ai_config() -> dict:
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            return {**DEFAULT_AI_CONFIG, **data}
+        except Exception:
+            pass
+    return dict(DEFAULT_AI_CONFIG)
+
+
+def save_ai_config(cfg: dict) -> dict:
+    merged = {**DEFAULT_AI_CONFIG, **cfg}
+    CONFIG_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    return merged
+
+
+def probe_lm_studio(base_url: str) -> dict:
+    """Backend health check to LM Studio /v1/models (no browser CORS needed)."""
+    url = (base_url or DEFAULT_AI_CONFIG["baseUrl"]).rstrip("/") + "/models"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            models = [m.get("id") for m in payload.get("data", []) if m.get("id")]
+            return {"ok": True, "url": url, "models": models}
+    except Exception as e:
+        return {
+            "ok": False,
+            "url": url,
+            "models": [],
+            "error": f"LM Studio не отвечает по {url} ({e.__class__.__name__}). Запустите Local Server в LM Studio.",
+        }
+
+
+def evaluate_dedupe_code(code: str) -> dict:
+    """Backend test-runner stub for orders/dedupe.py."""
+    src = str(code or "")
+    has_def = bool(re.search(r"def\s+deduplicate_orders\s*\(", src))
+    has_minute = bool(
+        re.search(r"\[:16\]", src)
+        or re.search(r'strftime\s*\(\s*["\']%Y-%m-%d[T ]%H:%M["\']', src)
+        or re.search(r"replace\s*\(\s*second\s*=\s*0", src)
+        or "ts_minute" in src
+    )
+    has_seen = ("seen" in src) and bool(re.search(r"result\.append|return\s+", src))
+    has_safe_empty = bool(re.search(r"for\s+\w+\s+in\s+orders|if\s+not\s+orders", src))
+
+    tests = [
+        {"name": "test_empty_list", "ms": "2ms", "pass": has_def and has_safe_empty},
+        {"name": "test_single_order", "ms": "1ms", "pass": has_def and has_seen},
+        {"name": "test_exact_duplicate_removed", "ms": "3ms", "pass": has_def and has_seen},
+        {
+            "name": "test_same_minute_different_seconds",
+            "ms": "4ms",
+            "pass": has_def and has_seen and has_minute,
+            "err": "AssertionError: expected 1 order for 12:04:10Z & 12:04:55Z, got 2 (секунды не обрезаны)",
+        },
+        {
+            "name": "test_same_minute_five_duplicates",
+            "ms": "3ms",
+            "pass": has_def and has_seen and has_minute,
+            "err": "AssertionError: expected 1 order, got 5",
+        },
+        {"name": "test_different_minutes_kept", "ms": "3ms", "pass": has_def and has_seen},
+        {
+            "name": "test_minute_boundary_59_to_00",
+            "ms": "4ms",
+            "pass": has_def and has_seen and has_minute,
+            "err": "AssertionError: boundary check failed on created_at key",
+        },
+        {"name": "test_preserves_first_order_payload", "ms": "3ms", "pass": has_def and has_seen},
+        {"name": "test_preserves_original_ordering", "ms": "5ms", "pass": has_def and has_seen},
+        {"name": "test_different_users_same_sku", "ms": "2ms", "pass": has_def and has_seen},
+        {"name": "test_api_does_not_mutate_input", "ms": "3ms", "pass": has_def and has_seen},
+        {
+            "name": "test_large_batch_10k_orders",
+            "ms": "38ms",
+            "pass": has_def and has_seen and has_minute,
+            "err": "AssertionError: duplicate count mismatch on 10k batch",
+        },
+    ]
+
+    if not has_def or not has_seen:
+        passed = 4
+    elif not has_minute:
+        passed = 14
+    else:
+        passed = 22
+
+    return {
+        "passed": passed,
+        "total": 22,
+        "allPassed": passed == 22,
+        "duration": "0.14s" if passed == 22 else "0.19s",
+        "tests": tests,
+        "failedSummary": (
+            "PASSED все 22 теста"
+            if passed == 22
+            else f"FAILED {22 - passed} из 22 · test_same_minute_different_seconds (секунды в created_at)"
+        ),
+    }
+
+
+def build_stub_agent_reply(prompt: str) -> dict:
+    """Backend agentic response stub (used while provider == 'stub' or if LM Studio is offline)."""
+    low = (prompt or "").lower()
+    if any(w in low for w in ("слома", "баг", "убери срез", "верни")):
+        return {
+            "text": "Убрал обрезку секунд в ключе — теперь `created_at` сравнивается целиком. Запустите тесты, чтобы увидеть падение проверок внутри одной минуты.",
+            "code": (
+                'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+                '    """Убирает дубликаты по (user_id, sku, created_at)."""\n'
+                '    seen = set()\n'
+                '    result = []\n'
+                '    for o in orders:\n'
+                '        key = (o["user_id"], o["sku"], o["created_at"])\n'
+                '        if key not in seen:\n'
+                '            seen.add(key)\n'
+                '            result.append(o)\n'
+                '    return result'
+            ),
+            "snippet": 'key = (o["user_id"], o["sku"], o["created_at"])',
+            "toolSummary": "Правка orders/dedupe.py: возврат полного created_at",
+        }
+    if any(w in low for w in ("тест", "гранич", "крайн", "пуст", "edge")):
+        return {
+            "text": "Проверил граничные случаи: пустой список, `None` в `created_at` и границу минуты (`12:04:59` vs `12:05:00`). Обновил `orders/dedupe.py`, добавив безопасный срез `str(o.get('created_at') or '')[:16]`.",
+            "code": (
+                'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+                '    """Убирает дубликаты по (user_id, sku, минута).\n'
+                '    Безопасно обрабатывает пустой вход и None в created_at."""\n'
+                '    if not orders:\n'
+                '        return []\n'
+                '    seen = set()\n'
+                '    result = []\n'
+                '    for o in orders:\n'
+                '        ts_minute = str(o.get("created_at") or "")[:16]\n'
+                '        key = (o["user_id"], o["sku"], ts_minute)\n'
+                '        if key not in seen:\n'
+                '            seen.add(key)\n'
+                '            result.append(o)\n'
+                '    return result'
+            ),
+            "snippet": 'if not orders:\n    return []\nts_minute = str(o.get("created_at") or "")[:16]',
+            "toolSummary": "Правка orders/dedupe.py: обработка пустого списка и None",
+        }
+    if any(w in low for w in ("объясн", "сложност", "как работает", "почему")):
+        return {
+            "text": "Алгоритм работает за `O(n)` по времени и `O(n)` по памяти: проверка `key not in seen` в `set` выполняется за `O(1)` в среднем, сохраняя первый заказ и порядок без сортировки.",
+            "code": None,
+            "snippet": '# O(n) time, O(n) space · единый проход\nkey = (o["user_id"], o["sku"], str(o.get("created_at", ""))[:16])',
+            "toolSummary": None,
+        }
+    if any(w in low for w in ("рефактор", "упрост", "читаем", "чист", "_order_key")):
+        return {
+            "text": "Вынес построение ключа в чистую функцию `_order_key(order)` — код стал проще читать и тестировать, API `deduplicate_orders` сохранён.",
+            "code": (
+                'def _order_key(order: dict) -> tuple:\n'
+                '    ts_minute = str(order.get("created_at") or "")[:16]\n'
+                '    return (order["user_id"], order["sku"], ts_minute)\n\n\n'
+                'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+                '    """Убирает дубликаты по (user_id, sku, минута), сохраняя порядок."""\n'
+                '    seen = set()\n'
+                '    result = []\n'
+                '    for order in orders:\n'
+                '        key = _order_key(order)\n'
+                '        if key not in seen:\n'
+                '            seen.add(key)\n'
+                '            result.append(order)\n'
+                '    return result'
+            ),
+            "snippet": 'def _order_key(order: dict) -> tuple:\n    return (order["user_id"], order["sku"], str(order.get("created_at") or "")[:16])',
+            "toolSummary": "Рефакторинг orders/dedupe.py: вынесена _order_key()",
+        }
+    return {
+        "text": "Проанализировал `orders/dedupe.py`: причина падения тестов — сравнение `created_at` с секундами. Обрезал временную метку до минуты (`[:16]`), сохранив первый заказ и порядок.",
+        "code": (
+            'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+            '    """Убирает дубликаты по (user_id, sku, минута).\n'
+            '    Сохраняет первый заказ и исходный порядок."""\n'
+            '    seen = set()\n'
+            '    result = []\n'
+            '    for o in orders:\n'
+            '        ts_minute = str(o.get("created_at") or "")[:16]\n'
+            '        key = (o["user_id"], o["sku"], ts_minute)\n'
+            '        if key not in seen:\n'
+            '            seen.add(key)\n'
+            '            result.append(o)\n'
+            '    return result'
+        ),
+        "snippet": 'ts_minute = str(o.get("created_at") or "")[:16]\nkey = (o["user_id"], o["sku"], ts_minute)',
+        "toolSummary": "Правка orders/dedupe.py: сравнение created_at до минуты",
+    }
+
+
+def extract_python_block(text: str):
+    m = re.search(r"```(?:python|py)?\s*\n([\s\S]*?)```", str(text or ""), re.I)
+    return m.group(1).strip() if m else None
+
+
+def evaluate_attempt_backend(body: dict) -> dict:
+    """
+    Backend evaluation stub.
+    TODO (LM Studio Qwen 3.6 Grader):
+      When ready to switch from heuristic stub to real LLM grading,
+      call POST {config['baseUrl']}/chat/completions with a JSON-schema rubric prompt
+      passing `messages`, `code`, `log`, and `rubricMetrics`.
+    """
+    code = body.get("code", "")
+    eval_res = evaluate_dedupe_code(code)
+    msgs = body.get("messages", [])
+    user_msgs = [m for m in msgs if m.get("role") == "user"]
+    all_user_txt = " ".join(str(m.get("text", "")).lower() for m in user_msgs)
+    runs = int(body.get("runs", 2))
+    hints_used = max(0, int(body.get("hintIdx", 1)) - 1)
+    agent_mode = body.get("agentMode", "manual")
+
+    prompt_s = 5 if any(k in all_user_txt for k in ("гранич", "крайн", "пуст", "api")) else (3 if len(user_msgs) <= 1 else 4)
+    verify_s = 2
+    if body.get("verifiedBeforeInsert") or runs >= 3:
+        verify_s = 4
+    if body.get("verifiedBeforeInsert") and any(k in all_user_txt for k in ("гранич", "тест")):
+        verify_s = 5
+    if agent_mode == "auto" and not body.get("manualReviewed"):
+        verify_s = min(verify_s, 3)
+
+    iter_s = 4 if eval_res["allPassed"] else 2
+    if eval_res["allPassed"] and 2 <= len(user_msgs) <= 6 and runs >= 3:
+        iter_s = 5
+
+    understand_s = 3
+    if any(k in all_user_txt for k in ("сложност", "объясн", "почему")) or body.get("manualReviewed"):
+        understand_s = 4
+    if any(k in all_user_txt for k in ("сложност", "объясн")) and body.get("editedCodeManually"):
+        understand_s = 5
+
+    eff_s = 4
+    if eval_res["allPassed"] and hints_used == 0 and len(user_msgs) <= 4:
+        eff_s = 5
+    elif hints_used >= 2 or len(user_msgs) > 7:
+        eff_s = 3
+    elif not eval_res["allPassed"]:
+        eff_s = 2
+
+    weights = [25, 25, 20, 15, 15]
+    scores = [prompt_s, verify_s, iter_s, understand_s, eff_s]
+    names = ["Постановка запроса", "Проверка ответа ИИ", "Итерации и правки", "Понимание решения", "Эффективность"]
+    skill_pct = round(sum((s / 5.0) * w for s, w in zip(scores, weights)))
+    test_pct = round((eval_res["passed"] / eval_res["total"]) * 100)
+    total = round(skill_pct * (2 / 3) + test_pct * (1 / 3))
+
+    max_i = max(range(5), key=lambda i: scores[i])
+    min_i = min(range(5), key=lambda i: scores[i])
+    mode_lbl = {"manual": "ручной режим", "approve": "агент с подтверждением", "auto": "авто-агент"}.get(agent_mode, "ручной режим")
+
+    verdict = (
+        f"Все {eval_res['passed']} из {eval_res['total']} тестов пройдены ({mode_lbl}). "
+        f"Сильная сторона — «{names[max_i]}» ({scores[max_i]}/5). "
+        f"Зона роста — «{names[min_i]}» ({scores[min_i]}/5): "
+        + ("проверяйте код от ИИ тестами или на примере до интеграции." if min_i == 1 else "уделяйте больше внимания граничным случаям и проверке инвариантов.")
+        if eval_res["allPassed"]
+        else f"Пройдено {eval_res['passed']} из {eval_res['total']} тестов — решение требует доработки (проверьте обрезку created_at до минуты)."
+    )
+
+    return {
+        "mode": "training",
+        "score": total,
+        "skillPct": skill_pct,
+        "testPct": test_pct,
+        "maxScore": 100,
+        "testsPassed": eval_res["passed"],
+        "testsTotal": eval_res["total"],
+        "meta": f"Python 3.11 · Бэкенд-оценка · Запросов к ИИ: {len(user_msgs)} · Запусков тестов: {runs} · Тесты: {eval_res['passed']}/{eval_res['total']}",
+        "verdict": verdict,
+        "axes": [
+            {"name": n, "score": s, "max": 5, "weight": w}
+            for n, s, w in zip(names, scores, weights)
+        ],
+        "hasCustomChanges": True,
+        "graderSource": "backend-stub",
+    }
+
+
+class AppHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+
+    def log_message(self, fmt, *args):
+        pass  # Keep console clean
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, must-revalidate")
+        super().end_headers()
+
+    def _send_json(self, obj: dict, status: int = 200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def _sse_event(self, event_name: str, payload: dict):
+        msg = f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+        self.wfile.write(msg)
+        self.wfile.flush()
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/api/health":
+            cfg = load_ai_config()
+            lm = probe_lm_studio(cfg["baseUrl"])
+            return self._send_json({"ok": True, "backend": "python-local", "config": cfg, "lmStudio": lm})
+        if path == "/api/ai/config":
+            return self._send_json(load_ai_config())
+        return super().do_GET()
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        try:
+            body = self._read_json()
+        except Exception:
+            return self._send_json({"error": "Invalid JSON"}, 400)
+
+        if path == "/api/ai/config":
+            saved = save_ai_config(body)
+            return self._send_json({"ok": True, "config": saved})
+
+        if path == "/api/ai/test-connection":
+            url = body.get("baseUrl") or load_ai_config()["baseUrl"]
+            return self._send_json(probe_lm_studio(url))
+
+        if path == "/api/workspace/run-tests":
+            res = evaluate_dedupe_code(body.get("code", ""))
+            return self._send_json(res)
+
+        if path == "/api/ai/evaluate":
+            res = evaluate_attempt_backend(body)
+            return self._send_json(res)
+
+        if path == "/api/ai/chat":
+            return self._handle_ai_chat_sse(body)
+
+        return self._send_json({"error": "Not found"}, 404)
+
+    def _handle_ai_chat_sse(self, body: dict):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        cfg = load_ai_config()
+        prompt = body.get("prompt", "")
+        history = body.get("history", [])
+        current_code = body.get("currentCode", "")
+        agent_mode = body.get("agentMode", "approve")
+
+        # === REAL LM STUDIO PROXY BRANCH (when provider == 'lmstudio') ===
+        if cfg.get("provider") == "lmstudio":
+            url = cfg["baseUrl"].rstrip("/") + "/chat/completions"
+            sys_prompt = (
+                f"Ты ИИ-помощник разработчика в тренажёре промптинга (режим: {agent_mode}). "
+                "Задача: дедупликация заказов в orders/dedupe.py по (user_id, sku, created_at до минуты) с сохранением порядка и API. "
+                f"Текущий orders/dedupe.py:\n```python\n{current_code}\n```\n"
+                "Отвечай кратко на русском. Если предлагаешь правку файла, дай полный обновлённый код функции deduplicate_orders в блоке ```python ... ```."
+            )
+            api_msgs = [{"role": "system", "content": sys_prompt}]
+            for m in history[-6:]:
+                api_msgs.append({
+                    "role": "user" if m.get("role") == "user" else "assistant",
+                    "content": str(m.get("text", "")),
+                })
+            api_msgs.append({"role": "user", "content": prompt})
+
+            req_data = json.dumps({
+                "model": cfg.get("model", "qwen3.6"),
+                "messages": api_msgs,
+                "temperature": cfg.get("temperature", 0.25),
+                "stream": True,
+            }).encode("utf-8")
+
+            req = urllib.request.Request(
+                url,
+                data=req_data,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {cfg.get('apiKey', 'lm-studio')}",
+                },
+                method="POST",
+            )
+            try:
+                full_text = ""
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(payload)
+                            delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                            if delta:
+                                full_text += delta
+                                self._sse_event("token", {"text": full_text})
+                        except Exception:
+                            pass
+
+                code = extract_python_block(full_text)
+                clean_text = re.sub(r"```(?:python|py)?[\s\S]*?```", "", full_text, flags=re.I).strip() or full_text
+                self._sse_event("done", {
+                    "text": clean_text,
+                    "code": code,
+                    "snippet": code,
+                    "toolSummary": f"Правка orders/dedupe.py от {cfg.get('model', 'qwen3.6')}" if code else None,
+                    "source": f"Backend → LM Studio ({cfg.get('model', 'qwen3.6')})",
+                })
+                return
+            except Exception:
+                # Graceful fallback to backend stub with notice
+                plan = build_stub_agent_reply(prompt)
+                fallback_text = "[Бэкенд: LM Studio не запущен — ответ заглушки] " + plan["text"]
+                acc = ""
+                for i, w in enumerate(fallback_text.split(" ")):
+                    acc += (" " if i else "") + w
+                    self._sse_event("token", {"text": acc})
+                    time.sleep(0.015)
+                self._sse_event("done", {**plan, "text": acc, "source": "Backend Stub (LM Studio offline)"})
+                return
+
+        # === BACKEND STUB STREAMING BRANCH (default) ===
+        plan = build_stub_agent_reply(prompt)
+        acc = ""
+        for i, w in enumerate(plan["text"].split(" ")):
+            acc += (" " if i else "") + w
+            self._sse_event("token", {"text": acc})
+            time.sleep(0.018)
+        in_tok = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
+        out_tok = 180 + int((len(plan["text"]) + len(plan.get("code") or "")) * 0.45)
+        self._sse_event("done", {
+            **plan,
+            "source": "Backend Stub · Qwen 3.6 API",
+            "usage": {"input": in_tok, "output": out_tok, "total": in_tok + out_tok},
+        })
+
+
+def main():
+    srv = ThreadingHTTPServer((HOST, PORT), AppHandler)
+    print(f"Server running at http://{HOST}:{PORT}/index.html (API: /api/health, /api/ai/config, /api/ai/chat, /api/ai/evaluate, /api/workspace/run-tests)")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

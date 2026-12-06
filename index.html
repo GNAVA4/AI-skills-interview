@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Контест по промптингу</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231b6c80'/%3E%3Ccircle cx='10' cy='21' r='2.8' fill='%23fff'/%3E%3Ccircle cx='16' cy='11' r='2.8' fill='%23fff'/%3E%3Ccircle cx='22' cy='19' r='2.8' fill='%23fff'/%3E%3Cpath d='M10 21L16 11L22 19' stroke='%23fff' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Inter:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=11" />
+</head>
+<body>
+  <div id="viewport">
+    <div id="stage-wrap">
+      <div id="stage">
+        <div id="screen-layer"></div>
+        <div id="overlay-layer">
+          <div id="overlay-slot"></div>
+        </div>
+        <div id="rich-modal-backdrop"></div>
+        <div id="cmdk-backdrop"></div>
+        <div id="calc-loader">
+          <div class="cl-card">
+            <div class="cl-spinner"></div>
+            <div class="cl-title">Анализируем попытку и строим отчёт…</div>
+            <div class="cl-sub">Проверяем тесты, историю промптов, правки кода и считаем 5 навыков</div>
+          </div>
+        </div>
+        <div id="proto-toast"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden developer screen bar (only opens via Shift+P) -->
+  <div id="proto-bar" class="hidden">
+    <button id="btn-back" class="pb-btn" title="Назад (Alt+←)">←</button>
+    <button id="btn-forward" class="pb-btn" title="Вперёд (Alt+→)">→</button>
+    <button id="btn-restart" class="pb-btn" title="В начало">↺</button>
+    <div class="pb-sep"></div>
+    <button id="btn-screens" class="pb-btn" title="Все экраны и сценарии (122)">
+      <span>☰</span>
+      <span id="label-screen" class="pb-title">Загрузка...</span>
+    </button>
+    <div class="pb-sep"></div>
+    <button id="btn-cmdk" class="pb-btn" title="Быстрый поиск (Ctrl+K)">⌘K</button>
+    <button id="btn-reset-demo" class="pb-btn" title="Сбросить все сохранённые изменения демо">Сброс</button>
+    <button id="btn-hide-bar" class="pb-btn" title="Скрыть панель (Shift+P)">✕</button>
+  </div>
+
+  <!-- Screen & Flow Navigator Drawer -->
+  <div id="nav-drawer-backdrop"></div>
+  <aside id="nav-drawer">
+    <div class="nd-head">
+      <div class="nd-head-row">
+        <span class="nd-head-title">Экраны макета (122)</span>
+        <button id="nav-close" class="pb-btn">✕</button>
+      </div>
+      <input id="nav-search" class="nd-search" type="text" placeholder="Поиск экрана..." />
+    </div>
+    <div id="nav-body" class="nd-body"></div>
+  </aside>
+
+  <script src="screens.js?v=11"></script>
+  <script src="metrics-catalog.js?v=11"></script>
+  <script src="ai-client.js?v=11"></script>
+  <script src="enhancements.js?v=11"></script>
+  <script src="app.js?v=11"></script>
+</body>
+</html>

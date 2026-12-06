@@ -1,0 +1,2759 @@
+(function () {
+  const CAT = window.__METRICS_CATALOG__;
+  const AI = window.__AI_CLIENT__;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const STORAGE_KEY = "proto_product_state_v2";
+
+  const DEFAULT_STATE = {
+    themeMode: "auto",
+    userProfile: { name: "Алексей Волков", team: "Команда «Заказы»", initials: "АВ" },
+    rubricMetrics: [
+      { name: "Постановка запроса", weight: 25 },
+      { name: "Проверка ответа ИИ", weight: 25 },
+      { name: "Итерации и правки", weight: 20 },
+      { name: "Понимание решения", weight: 15 },
+      { name: "Эффективность", weight: 15 }
+    ],
+    rubricThreshold: 75,
+    wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
+    wsMessages: [
+      { time: "02:10", role: "user", mode: "Ручной", text: "Убери дубликаты в orders/dedupe.py" },
+      {
+        time: "02:28",
+        role: "ai",
+        text: "Храню ключи уже встреченных заказов и пропускаю повторы. Порядок сохраняется.",
+        code: 'key = (o["user_id"], o["sku"], o["created_at"])',
+        inserted: true,
+        badge: { kind: "warn", text: "⚠ Вставлено без проверки" }
+      },
+      { time: "11:15", role: "user", mode: "Ручной", text: "Тест про одну минуту падает" },
+      {
+        time: "11:30",
+        role: "ai",
+        text: "Время хранится с секундами, поэтому ключи не совпадают. Обрежу время до минуты.",
+        code: 'ts_minute = str(o.get("created_at") or "")[:16]\nkey = (o["user_id"], o["sku"], ts_minute)',
+        inserted: true,
+        badge: { kind: "ok", text: "✓ Проверено тестами" }
+      }
+    ],
+    wsCode: CAT.workspace.files[0].code,
+    wsLog: CAT.workspace.initialLog.map((x) => ({ ...x })),
+    wsRuns: 2,
+    wsTokens: { input: 2610, output: 1230 },
+    wsHintIdx: 1,
+    wsActiveTab: "tests",
+    wsActiveFile: 0,
+    wsCollapsed: false,
+    wsDirty: false,
+    wsVerifiedBeforeInsert: false,
+    wsManualReviewed: false,
+    wsEditedManually: false,
+    candidateComments: {},
+    candidateDecisions: {},
+    invitedCandidates: [],
+    interviewAnswers: []
+  };
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return JSON.parse(JSON.stringify(DEFAULT_STATE));
+      const parsed = JSON.parse(raw);
+      return { ...JSON.parse(JSON.stringify(DEFAULT_STATE)), ...parsed };
+    } catch (_) {
+      return JSON.parse(JSON.stringify(DEFAULT_STATE));
+    }
+  }
+
+  let state = loadState();
+  let timerSeconds = 2 * 3600 + 47 * 60 + 12;
+  let timerInterval = null;
+  let appApi = null;
+  let toastTimer = null;
+
+  function persistState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (_) {}
+  }
+
+  function resetDemo() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem("proto_ai_cfg_v1");
+    } catch (_) {}
+    state = JSON.parse(JSON.stringify(DEFAULT_STATE));
+    showToast("✓ Все демо-данные сброшены к исходному состоянию");
+    if (appApi) appApi.reloadCurrent();
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("proto-toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function escapeHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtText(s) {
+    return escapeHtml(s).replace(
+      /`([^`]+)`/g,
+      '<code style="font-family:\'IBM Plex Mono\',monospace;font-size:0.9em;padding:1px 5px;border-radius:4px;background:var(--t-bg-active);">$1</code>'
+    );
+  }
+
+  function scoreColorVar(score, max = 5) {
+    const pct = score / max;
+    if (pct >= 0.78) return "var(--t-score-good)";
+    if (pct >= 0.55) return "var(--t-score-mid)";
+    return "var(--t-score-bad)";
+  }
+
+  function nowHHMM() {
+    return new Date().toTimeString().slice(0, 5);
+  }
+
+  // === 1. Global Theme + Seamless Product Mode Page Sync ===
+  function isDarkActive(screenDarkHint) {
+    if (state.themeMode === "dark") return true;
+    if (state.themeMode === "light") return false;
+    if (state.themeMode === "system") {
+      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    }
+    return Boolean(screenDarkHint);
+  }
+
+  function applyTheme(screenDarkHint) {
+    const stage = document.getElementById("stage");
+    if (!stage) return;
+    const dark = isDarkActive(screenDarkHint);
+    stage.classList.toggle("theme-dark", dark);
+    stage.classList.toggle("is-dark-screen", dark);
+    document.body.classList.toggle("page-dark", dark);
+    updateThemePills(stage, dark);
+  }
+
+  function updateThemePills(root, dark) {
+    const activeChoice = state.themeMode === "auto" ? (dark ? "dark" : "light") : state.themeMode;
+    root.querySelectorAll('[data-nm="Тема / Светлая"], [data-nm="Тема / Тёмная"], [data-nm="Тема / Как в системе"]').forEach((btn) => {
+      const nm = btn.getAttribute("data-nm");
+      const isAct =
+        (nm === "Тема / Светлая" && activeChoice === "light") ||
+        (nm === "Тема / Тёмная" && activeChoice === "dark") ||
+        (nm === "Тема / Как в системе" && activeChoice === "system");
+      btn.classList.toggle("theme-pill-active", isAct);
+      btn.classList.toggle("theme-pill-inactive", !isAct);
+    });
+  }
+
+  function bindGlobalThemeButtons(root, screenDarkHint) {
+    const bindBtn = (selector, mode, label) => {
+      root.querySelectorAll(selector).forEach((el) => {
+        const clone = el.cloneNode(true);
+        el.replaceWith(clone);
+        clone.classList.add("is-clickable");
+        clone.title = label;
+        clone.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.themeMode = mode;
+          persistState();
+          applyTheme(screenDarkHint);
+          showToast("Тема: " + label);
+        });
+      });
+    };
+    bindBtn('[data-nm="Тема / Светлая"]', "light", "Светлая");
+    bindBtn('[data-nm="Тема / Тёмная"]', "dark", "Тёмная");
+    bindBtn('[data-nm="Тема / Как в системе"]', "system", "Как в системе");
+
+    root.querySelectorAll('[data-nm="Тема"]').forEach((el) => {
+      if (parseFloat(el.style.width) > 80) return;
+      const clone = el.cloneNode(true);
+      el.replaceWith(clone);
+      clone.classList.add("is-clickable");
+      clone.title = "Переключить светлую/тёмную тему";
+      clone.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const curDark = document.getElementById("stage").classList.contains("theme-dark");
+        state.themeMode = curDark ? "light" : "dark";
+        persistState();
+        applyTheme(screenDarkHint);
+        showToast("Тема: " + (curDark ? "Светлая" : "Тёмная"));
+      });
+    });
+
+    updateThemePills(root, document.getElementById("stage").classList.contains("theme-dark"));
+  }
+
+  // Sync user profile (name / team / initials) in sidebar on all screens
+  function syncSidebarAccount(root) {
+    if (!state.userProfile) return;
+    root.querySelectorAll(".ft").forEach((t) => {
+      if (t.textContent === "Алексей Волков" && state.userProfile.name) {
+        t.textContent = state.userProfile.name;
+      } else if (t.textContent === "Команда «Заказы»" && state.userProfile.team) {
+        t.textContent = state.userProfile.team;
+      } else if (t.textContent === "АВ" && state.userProfile.initials) {
+        t.textContent = state.userProfile.initials;
+      }
+    });
+  }
+
+  // === 2. Rich Modals (Metric Info, Step Detail, LM Studio Settings) ===
+  function openRichModal(htmlContent) {
+    const backdrop = document.getElementById("rich-modal-backdrop");
+    if (!backdrop) return;
+    backdrop.innerHTML = htmlContent;
+    backdrop.classList.add("open");
+    backdrop.querySelectorAll("[data-rm-close]").forEach((b) => {
+      b.addEventListener("click", closeRichModal);
+    });
+  }
+
+  function closeRichModal() {
+    const backdrop = document.getElementById("rich-modal-backdrop");
+    if (!backdrop) return;
+    backdrop.classList.remove("open");
+    backdrop.innerHTML = "";
+  }
+
+  function openMetricModal(metricName, attemptInfo) {
+    if (!CAT || !CAT.metrics) return;
+    const m = CAT.metrics[metricName];
+    if (!m) return;
+
+    let attemptHtml = "";
+    if (attemptInfo && attemptInfo.score !== undefined) {
+      const col = scoreColorVar(attemptInfo.score, attemptInfo.max || 5);
+      let bars = "";
+      for (let i = 1; i <= (attemptInfo.max || 5); i++) {
+        bars += `<span class="rm-attempt-seg" style="${i <= attemptInfo.score ? `background:${col}` : ""}"></span>`;
+      }
+      const label = attemptInfo.candidate
+        ? `Оценка кандидата (${escapeHtml(attemptInfo.candidate)})`
+        : "Ваш результат в этой попытке";
+      const weightTxt = attemptInfo.weight ? ` · вес в профиле ${attemptInfo.weight}%` : "";
+      const formulaTxt = attemptInfo.weight
+        ? `Вклад в навыковый балл: (${attemptInfo.score} / ${attemptInfo.max || 5}) × ${attemptInfo.weight}% = ${Math.round((attemptInfo.score / (attemptInfo.max || 5)) * attemptInfo.weight)} п.`
+        : "";
+      const whyHtml = attemptInfo.why
+        ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--t-border-default);font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtText(attemptInfo.why)}</div>`
+        : "";
+      const todoHtml = attemptInfo.todo
+        ? `<div style="margin-top:6px;font-size:13px;line-height:19px;color:var(--t-text-muted);">${fmtText(attemptInfo.todo)}</div>`
+        : "";
+      attemptHtml = `
+        <div class="rm-attempt-box" style="flex-direction:column;align-items:stretch;gap:0;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
+            <div>
+              <div style="font-size:12px;color:var(--t-text-faint);margin-bottom:4px;">${label}${weightTxt}</div>
+              <div class="rm-attempt-bars">${bars}</div>
+              ${formulaTxt ? `<div style="font-size:11.5px;color:var(--t-text-faint);margin-top:5px;font-family:'IBM Plex Mono',monospace;">${formulaTxt}</div>` : ""}
+            </div>
+            <div style="font-size:24px;font-weight:700;color:${col};flex-shrink:0;">${attemptInfo.score} / ${attemptInfo.max || 5}</div>
+          </div>
+          ${whyHtml}
+          ${todoHtml}
+        </div>`;
+    }
+
+    const qList = (m.questions || [])
+      .map((q, i) => `<li><span class="rm-q-num">${i + 1}</span><span>${fmtText(q)}</span></li>`)
+      .join("");
+
+    openRichModal(`
+      <div class="rm-card" onclick="event.stopPropagation()">
+        <div class="rm-head">
+          <div>
+            <span class="rm-group-pill">${escapeHtml(m.group)}</span>
+            <h3 class="rm-title">${escapeHtml(metricName)}</h3>
+            <p class="rm-short">${escapeHtml(m.short)}</p>
+          </div>
+          <button class="rm-close" data-rm-close title="Закрыть (Esc)">✕</button>
+        </div>
+        <div class="rm-body">
+          ${attemptHtml}
+          <div>
+            <div class="rm-sec-label">Что измеряет метрика</div>
+            <p class="rm-text">${fmtText(m.what)}</p>
+          </div>
+          <div>
+            <div class="rm-sec-label">Шкала оценки</div>
+            <div class="rm-scale-list">
+              <div class="rm-scale-row rm-scale-good">${fmtText(m.scale.good)}</div>
+              <div class="rm-scale-row rm-scale-mid">${fmtText(m.scale.mid)}</div>
+              <div class="rm-scale-row rm-scale-bad">${fmtText(m.scale.bad)}</div>
+            </div>
+          </div>
+          <div>
+            <div class="rm-sec-label">Примеры на практике</div>
+            <div class="rm-examples">
+              <div class="rm-ex rm-ex-good">
+                <div class="rm-ex-tag">✓ Сильный сигнал</div>
+                <div>${fmtText(m.goodEx)}</div>
+              </div>
+              <div class="rm-ex rm-ex-bad">
+                <div class="rm-ex-tag">✕ Слабый сигнал</div>
+                <div>${fmtText(m.badEx)}</div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="rm-sec-label">Вопросы по метрике (самопроверка и разбор)</div>
+            <ul class="rm-questions">${qList}</ul>
+          </div>
+        </div>
+        <div class="rm-foot">
+          <button class="rm-btn-primary" data-rm-close>Понятно</button>
+        </div>
+      </div>
+    `);
+  }
+
+  function openStepModal(stepTitle) {
+    const info = CAT.stepSnippets && CAT.stepSnippets[stepTitle];
+    if (!info) return;
+    const badge = info.status === "warn"
+      ? `<span class="rm-group-pill" style="background:var(--t-pill-negative-bg);color:var(--t-pill-negative-ink);">Отличие от эталона · ${escapeHtml(info.time)}</span>`
+      : `<span class="rm-group-pill" style="background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);">Шаг решения · ${escapeHtml(info.time)}</span>`;
+    openRichModal(`
+      <div class="rm-card" style="width:540px;" onclick="event.stopPropagation()">
+        <div class="rm-head">
+          <div>
+            ${badge}
+            <h3 class="rm-title">${escapeHtml(info.title)}</h3>
+          </div>
+          <button class="rm-close" data-rm-close>✕</button>
+        </div>
+        <div class="rm-body">
+          <div>
+            <div class="rm-sec-label">Контекст шага</div>
+            <div class="ws-code-box">${escapeHtml(info.prompt)}</div>
+          </div>
+          <div>
+            <div class="rm-sec-label">Комментарий разбора</div>
+            <p class="rm-text">${escapeHtml(info.note)}</p>
+          </div>
+        </div>
+        <div class="rm-foot">
+          <button class="rm-btn-primary" data-rm-close>Закрыть</button>
+        </div>
+      </div>
+    `);
+  }
+
+  // LM Studio / Qwen 3.6 API Configuration Modal
+  function openLMStudioModal(onSaved) {
+    const cfg = AI.loadConfig();
+    openRichModal(`
+      <div class="rm-card" style="width:560px;" onclick="event.stopPropagation()">
+        <div class="rm-head">
+          <div>
+            <span class="rm-group-pill">Подключение ИИ · OpenAI-compatible API</span>
+            <h3 class="rm-title">Настройка модели (LM Studio · Qwen 3.6)</h3>
+            <p class="rm-short">Переключайте между офлайн-заглушкой и реальным локальным сервером LM Studio.</p>
+          </div>
+          <button class="rm-close" data-rm-close>✕</button>
+        </div>
+        <div class="rm-body">
+          <div>
+            <div class="rm-sec-label">Источник ответов (на бэкенде server.py)</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
+                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" ? "checked" : ""} />
+                <div>
+                  <div style="font-size:13.5px;font-weight:600;">Бэкенд-заглушка</div>
+                  <div style="font-size:12px;color:var(--t-text-muted);">POST /api/ai/chat (SSE)</div>
+                </div>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
+                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} />
+                <div>
+                  <div style="font-size:13.5px;font-weight:600;">LM Studio через бэкенд</div>
+                  <div style="font-size:12px;color:var(--t-text-muted);">Прокси → Qwen 3.6 (без CORS)</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div>
+              <div class="rm-sec-label">LM Studio URL (для server.py)</div>
+              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.baseUrl)}" placeholder="http://127.0.0.1:1234/v1" />
+            </div>
+            <div>
+              <div class="rm-sec-label">ID модели</div>
+              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6" />
+            </div>
+          </div>
+
+          <div id="lm-status-box" style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);border:1px solid var(--t-border-rule);font-size:12.5px;color:var(--t-text-muted);line-height:18px;">
+            Запросы идут через локальный бэкенд <code>server.py</code> (<code>/api/ai/chat</code>, <code>/api/ai/evaluate</code>, <code>/api/workspace/run-tests</code>) — CORS в браузере не требуется. В LM Studio достаточно запустить <b>Local Server</b> с <b>Qwen 3.6</b>.
+          </div>
+
+          <div style="display:flex;gap:8px;">
+            <button class="rb-btn-outline" id="lm-test-btn">Проверить подключение (/v1/models)</button>
+          </div>
+        </div>
+        <div class="rm-foot" style="gap:8px;">
+          <button class="rb-btn-outline" data-rm-close>Отмена</button>
+          <button class="rm-btn-primary" id="lm-save-btn">Сохранить настройки</button>
+        </div>
+      </div>
+    `);
+
+    const bd = document.getElementById("rich-modal-backdrop");
+    const statusBox = bd.querySelector("#lm-status-box");
+    const urlInp = bd.querySelector("#lm-url");
+    const modelInp = bd.querySelector("#lm-model");
+
+    bd.querySelector("#lm-test-btn").addEventListener("click", async () => {
+      statusBox.textContent = "Проверяем подключение к " + urlInp.value + "…";
+      const res = await AI.testLMStudioConnection(urlInp.value);
+      if (res.ok) {
+        if (res.models.length) modelInp.value = res.models[0];
+        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ LM Studio подключён!</span> Найденные модели: <code>${escapeHtml(res.models.join(", ") || "default")}</code>`;
+      } else {
+        statusBox.innerHTML = `<span style="color:var(--t-status-warning);font-weight:600;">⚠ ${escapeHtml(res.error)}</span>`;
+      }
+    });
+
+    bd.querySelector("#lm-save-btn").addEventListener("click", () => {
+      const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "mock";
+      const nextCfg = {
+        ...cfg,
+        provider: prov,
+        baseUrl: urlInp.value.trim() || AI.DEFAULT_CONFIG.baseUrl,
+        model: modelInp.value.trim() || "qwen3.6"
+      };
+      AI.saveConfig(nextCfg);
+      closeRichModal();
+      showToast(prov === "lmstudio" ? `ИИ: LM Studio (${nextCfg.model})` : "ИИ: Офлайн-заглушка (демо)");
+      if (onSaved) onSaved();
+    });
+  }
+
+  // === 3. Interactive SVG Radar Charts + Dynamic Evaluation + Export ===
+  function polarToXY(cx, cy, r, idx, total) {
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / total;
+    return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
+  }
+
+  function getEffectiveReport(screenId) {
+    // On 2.4 Разбор попытки, if user interacted in 2.3, compute LIVE dynamic evaluation!
+    if ((screenId === "1:2542" || screenId === "99:15900") && state.wsDirty && AI) {
+      return AI.computeAttemptEvaluation({
+        code: state.wsCode,
+        messages: state.wsMessages,
+        log: state.wsLog,
+        runs: state.wsRuns,
+        tokens: state.wsTokens,
+        hintIdx: state.wsHintIdx,
+        agentMode: state.wsAgentMode,
+        verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
+        manualReviewed: state.wsManualReviewed,
+        editedCodeManually: state.wsEditedManually,
+        dirty: state.wsDirty
+      });
+    }
+    return CAT.radarReports ? CAT.radarReports[screenId] : null;
+  }
+
+  function buildSingleRadarSvg(report) {
+    const W = 456, H = 236, cx = 228, cy = 122, maxR = 76;
+    const axes = report.axes;
+    const N = axes.length;
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "rh-svg");
+    svg.setAttribute("width", String(W));
+    svg.setAttribute("height", String(H));
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+    for (let ring = 1; ring <= 5; ring++) {
+      const r = (maxR * ring) / 5;
+      const pts = [];
+      for (let i = 0; i < N; i++) {
+        const [x, y] = polarToXY(cx, cy, r, i, N);
+        pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      const poly = document.createElementNS(SVG_NS, "polygon");
+      poly.setAttribute("points", pts.join(" "));
+      poly.setAttribute("fill", "none");
+      poly.setAttribute("stroke", "var(--t-radar-grid)");
+      poly.setAttribute("stroke-width", ring === 5 ? "1.2" : "1");
+      svg.appendChild(poly);
+    }
+
+    for (let i = 0; i < N; i++) {
+      const [x, y] = polarToXY(cx, cy, maxR, i, N);
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", cx); line.setAttribute("y1", cy);
+      line.setAttribute("x2", x.toFixed(1)); line.setAttribute("y2", y.toFixed(1));
+      line.setAttribute("stroke", "var(--t-radar-grid)");
+      svg.appendChild(line);
+    }
+
+    const dataPts = axes.map((ax, i) => [...polarToXY(cx, cy, maxR * (ax.score / ax.max), i, N), ax]);
+    const dataPoly = document.createElementNS(SVG_NS, "polygon");
+    dataPoly.setAttribute("points", dataPts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+    dataPoly.setAttribute("fill", "var(--t-radar-fill)");
+    dataPoly.setAttribute("stroke", "var(--t-radar-stroke)");
+    dataPoly.setAttribute("stroke-width", "2.2");
+    dataPoly.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(dataPoly);
+
+    const labelOffsets = [
+      { dx: 0, dy: -16, anchor: "middle" },
+      { dx: 14, dy: -2, anchor: "start" },
+      { dx: 12, dy: 14, anchor: "start" },
+      { dx: -12, dy: 14, anchor: "end" },
+      { dx: -14, dy: -2, anchor: "end" }
+    ];
+
+    dataPts.forEach(([x, y, ax], i) => {
+      const col = scoreColorVar(ax.score, ax.max);
+      const onPick = (e) => {
+        e.stopPropagation();
+        openMetricModal(ax.name, {
+          score: ax.score,
+          max: ax.max,
+          weight: ax.weight,
+          candidate: report.candidate,
+          why: ax.why,
+          todo: ax.todo
+        });
+      };
+
+      const dot = document.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("cx", x.toFixed(1)); dot.setAttribute("cy", y.toFixed(1));
+      dot.setAttribute("r", "5"); dot.setAttribute("fill", col);
+      dot.setAttribute("stroke", "var(--t-bg-sheet)"); dot.setAttribute("stroke-width", "1.5");
+      dot.setAttribute("class", "rh-vertex-hit");
+      dot.addEventListener("click", onPick);
+      svg.appendChild(dot);
+
+      const [lx0, ly0] = polarToXY(cx, cy, maxR + 6, i, N);
+      const off = labelOffsets[i];
+      const g = document.createElementNS(SVG_NS, "g");
+      g.setAttribute("class", "rh-vertex-hit");
+      g.addEventListener("click", onPick);
+
+      const t1 = document.createElementNS(SVG_NS, "text");
+      t1.setAttribute("x", (lx0 + off.dx).toFixed(1));
+      t1.setAttribute("y", (ly0 + off.dy).toFixed(1));
+      t1.setAttribute("text-anchor", off.anchor);
+      t1.setAttribute("class", "rh-axis-lbl");
+      t1.textContent = ax.name;
+      g.appendChild(t1);
+
+      const t2 = document.createElementNS(SVG_NS, "text");
+      t2.setAttribute("x", (lx0 + off.dx).toFixed(1));
+      t2.setAttribute("y", (ly0 + off.dy + 15).toFixed(1));
+      t2.setAttribute("text-anchor", off.anchor);
+      t2.setAttribute("class", "rh-axis-score");
+      t2.setAttribute("fill", col);
+      t2.textContent = `${ax.score} / ${ax.max} · ?`;
+      g.appendChild(t2);
+
+      svg.appendChild(g);
+    });
+
+    return svg;
+  }
+
+  function copyReportSummary(report) {
+    const title = report.candidate ? `Отчёт по кандидату: ${report.candidate}` : "Разбор попытки — Сервис заказов: дедупликация";
+    const lines = [
+      title,
+      `Итог: ${report.score} / ${report.maxScore} (${report.meta})`,
+      "",
+      "Навыки:",
+      ...report.axes.map((a) => `- ${a.name}: ${a.score}/${a.max} (вес ${a.weight}%)`),
+      "",
+      "Вердикт:",
+      report.verdict
+    ];
+    const txt = lines.join("\n");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(
+        () => showToast("✓ Резюме отчёта скопировано в буфер обмена"),
+        () => showToast("✓ Резюме сформировано")
+      );
+    } else {
+      showToast("✓ Резюме отчёта готово");
+    }
+  }
+
+  // Sync dynamic score into the static Figma top-right number & skill rows when user updated workspace!
+  function syncDynamicScoresToFigmaDom(root, report) {
+    if (!report || !report.hasCustomChanges) return;
+    // Update top-right 78 score text
+    root.querySelectorAll(".ft").forEach((el) => {
+      if (el.textContent.trim() === "78" && parseFloat(el.style.fontSize) >= 28) {
+        el.textContent = String(report.score);
+      } else if (el.textContent.includes("Итог 78 =")) {
+        el.textContent = `Итог ${report.score} = навыки ${report.skillPct} × ⅔ + тесты ${report.testPct} × ⅓`;
+      }
+    });
+    // Update the 5 skill rows' numeric score label & bars
+    const skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    skillRows.forEach((row, idx) => {
+      const ax = report.axes[idx];
+      if (!ax) return;
+      row.querySelectorAll(".ft").forEach((t) => {
+        const txt = t.textContent.trim();
+        if (/^\d\/5$/.test(txt)) {
+          t.textContent = `${ax.score}/5`;
+          t.style.color = ax.score <= 2 ? "var(--t-status-negative)" : "var(--t-text-primary)";
+        } else if (idx === 1 && ax.score >= 4 && txt.startsWith("Почему такая оценка.")) {
+          t.textContent = "Почему такая оценка. Вы проверили код тестами и ревью до финальной сдачи — все 22 теста прошли.";
+        } else if (idx === 1 && ax.score >= 4 && txt.startsWith("Что сделать.")) {
+          t.textContent = "Что сделать. Отличная привычка — продолжайте проверять граничные случаи до интеграции.";
+        }
+      });
+      if (idx === 1 && ax.score >= 4) {
+        // Hide red warning triangle icon if score improved to 4-5/5
+        row.querySelectorAll(".fv").forEach((svg) => {
+          const paths = svg.querySelectorAll("path");
+          if (paths.length && (paths[0].getAttribute("fill") || "").includes("negative")) {
+            svg.style.display = "none";
+          }
+        });
+      }
+      const barColor = ax.score <= 2 ? "var(--t-status-negative)" : "var(--t-data-accent)";
+      const segs = Array.from(row.querySelectorAll(".fn")).filter(
+        (d) => parseFloat(d.style.height) === 6 && parseFloat(d.style.width) >= 40
+      );
+      segs.forEach((seg, sIdx) => {
+        seg.style.backgroundColor = sIdx < ax.score ? barColor : "var(--t-bg-active)";
+      });
+    });
+  }
+
+  function injectSingleRadarHero(root, screenId) {
+    const report = getEffectiveReport(screenId);
+    if (!report) return;
+
+    syncDynamicScoresToFigmaDom(root, report);
+
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    if (!content || !cols) return;
+
+    const insertTop = parseFloat(cols.style.top) || 189;
+    const cardH = 282;
+    const shift = cardH + 22;
+
+    for (const ch of Array.from(content.children)) {
+      const ct = parseFloat(ch.style.top) || 0;
+      if (ct >= insertTop - 2) {
+        ch.style.top = (ct + shift) + "px";
+      }
+    }
+    const contentH = parseFloat(content.style.height) || 800;
+    content.style.height = (contentH + shift) + "px";
+
+    const scoreCol = scoreColorVar(report.score, 100);
+    const liveBadge = report.hasCustomChanges
+      ? `<span class="rm-group-pill" style="margin:0;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);">Пересчитано по вашей сессии</span>`
+      : "";
+    const decisionBadge =
+      report.candidate && state.candidateDecisions[screenId]
+        ? `<span class="rm-group-pill" style="margin:0;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);">✓ ${escapeHtml(state.candidateDecisions[screenId])}</span>`
+        : "";
+
+    const card = document.createElement("div");
+    card.className = "radar-hero-card";
+    card.style.top = insertTop + "px";
+    card.style.height = cardH + "px";
+
+    const tokObj = report.tokens || state.wsTokens || { input: 2610, output: 1230 };
+    const tokTotal = (tokObj.total || (tokObj.input + tokObj.output)).toLocaleString("ru-RU");
+    const tokIn = (tokObj.input || 0).toLocaleString("ru-RU");
+    const tokOut = (tokObj.output || 0).toLocaleString("ru-RU");
+
+    card.innerHTML = `
+      <div class="rh-left">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="rh-meta">${escapeHtml(report.meta)}</div>
+          ${liveBadge}${decisionBadge}
+        </div>
+        <div class="rh-score-row" style="justify-content:space-between;align-items:center;">
+          <div style="display:flex;align-items:baseline;gap:8px;">
+            <span class="rh-score-num" style="color:${scoreCol};">${report.score}</span>
+            <span class="rh-score-den">/ ${report.maxScore} баллов</span>
+          </div>
+          <button class="ws-token-pill" id="btn-hero-tokens" title="Справочный расход токенов · нажмите, чтобы открыть описание метрики">
+            <span>Токены: <b>${tokTotal}</b></span>
+            <span style="opacity:0.75;">(вх. ${tokIn} / вых. ${tokOut}) · ?</span>
+          </button>
+        </div>
+        <p class="rh-verdict">${escapeHtml(report.verdict)}</p>
+        <div class="report-export-bar">
+          <button class="exp-btn" id="btn-copy-summary">📋 Скопировать резюме</button>
+          <button class="exp-btn" id="btn-print-report">🖨 Печать / PDF</button>
+          <button class="exp-btn" id="btn-jump-chat">💬 К чату с ИИ ↓</button>
+        </div>
+      </div>
+      <div class="rh-radar-wrap"></div>
+    `;
+
+    // Enrich report.axes with personalized why/todo from screen skill nodes so Radar clicks show it too!
+    const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
+    if (screenObj && screenObj.root) {
+      const trs = [];
+      findSkillPropsInTree(screenObj.root, trs);
+      report.axes.forEach((ax, i) => {
+        if (trs[i]) {
+          ax.why = trs[i].why || ax.why;
+          ax.todo = trs[i].todo || ax.todo;
+        }
+      });
+    }
+
+    card.querySelector(".rh-radar-wrap").appendChild(buildSingleRadarSvg(report));
+    card.querySelector("#btn-hero-tokens").addEventListener("click", (e) => {
+      e.stopPropagation();
+      openMetricModal("Потребление токенов");
+    });
+    card.querySelector("#btn-copy-summary").addEventListener("click", (e) => {
+      e.stopPropagation();
+      copyReportSummary(report);
+    });
+    card.querySelector("#btn-print-report").addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.print();
+    });
+    card.querySelector("#btn-jump-chat").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const tc = content.querySelector(".report-transcript-card");
+      const sheet = root.querySelector('[data-nm="Лист"]');
+      if (tc && sheet) {
+        sheet.scrollTo({ top: parseFloat(tc.style.top) - 24, behavior: "smooth" });
+      }
+    });
+
+    content.appendChild(card);
+  }
+
+  // Full AI Chat Transcript attached at the bottom of 2.4 & 4.3 reports!
+  function injectReportTranscriptCard(root, screenId) {
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    if (!content) return;
+
+    const isTraining = screenId === "1:2542" || screenId === "99:15900";
+    let entries = [];
+    if (isTraining) {
+      // Combine actual live workspace chat messages & key tool/test events!
+      entries = state.wsMessages.map((m) => ({
+        time: m.time || "—",
+        role: m.role,
+        mode: m.mode,
+        text: m.text,
+        code: m.code,
+        tool: m.toolSummary || (m.inserted ? "edit_file · orders/dedupe.py" : null),
+        badge: m.badge
+      }));
+    } else {
+      const key = screenId === "65:10840" ? "1:4757" : screenId;
+      entries = (CAT.candidateTranscripts && CAT.candidateTranscripts[key]) || CAT.candidateTranscripts["1:4757"];
+    }
+
+    // Compute exact bottom of all existing children in Содержимое
+    let maxBottom = 0;
+    Array.from(content.children).forEach((ch) => {
+      const b = (parseFloat(ch.style.top) || 0) + (parseFloat(ch.style.height) || ch.offsetHeight || 0);
+      if (b > maxBottom) maxBottom = b;
+    });
+
+    const topY = maxBottom + 24;
+    const card = document.createElement("div");
+    card.className = "report-transcript-card";
+    card.style.top = topY + "px";
+
+    let filter = "all";
+
+    function renderTranscript() {
+      const filtered = entries.filter((e) => {
+        if (filter === "prompts") return e.role === "user";
+        if (filter === "tools") return Boolean(e.code || e.tool || e.role === "tool");
+        if (filter === "notes") return Boolean(e.badge);
+        return true;
+      });
+
+      const answersBlock =
+        !isTraining && state.interviewAnswers.length
+          ? `<div style="padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);">
+              <div class="rm-sec-label">Ответы кандидата на контрольные вопросы после сдачи (3.6)</div>
+              ${state.interviewAnswers.map((a, i) => `<div style="font-size:13.5px;margin-top:4px;"><b>Вопрос ${i + 1}:</b> ${escapeHtml(a)}</div>`).join("")}
+            </div>`
+          : "";
+
+      const commentsBlock =
+        !isTraining && (state.candidateComments[screenId] || []).length
+          ? `<div style="padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);">
+              <div class="rm-sec-label">Сохранённые комментарии нанимателя</div>
+              ${state.candidateComments[screenId].map((c) => `<div style="font-size:13.5px;margin-top:4px;">• ${escapeHtml(c)}</div>`).join("")}
+            </div>`
+          : "";
+
+      const listHtml = filtered.length
+        ? filtered
+            .map((e) => {
+              const roleLabel =
+                e.role === "user"
+                  ? isTraining ? "Вы (промпт)" : "Кандидат (промпт)"
+                  : e.role === "tool"
+                  ? "Инструмент / Тесты"
+                  : "ИИ-помощник";
+              const modeChip = e.mode ? `<span class="rt-badge info">${escapeHtml(e.mode)}</span>` : "";
+              const toolChip = e.tool ? `<span class="rt-badge info" style="font-family:'IBM Plex Mono',monospace;">${escapeHtml(e.tool)}</span>` : "";
+              const noteChip = e.badge ? `<span class="rt-badge ${e.badge.kind}">${escapeHtml(e.badge.text)}</span>` : "";
+              const codeHtml = e.code ? `<div class="ws-code-box" style="margin-top:8px;">${escapeHtml(e.code)}</div>` : "";
+              return `
+                <div class="rt-item ${e.role === "user" ? "rt-user" : ""}">
+                  <div class="rt-time">${escapeHtml(e.time)}</div>
+                  <div>
+                    <div class="rt-role-line">
+                      <span class="rt-role">${roleLabel}</span>
+                      ${modeChip}${toolChip}${noteChip}
+                    </div>
+                    <div style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtText(e.text)}</div>
+                    ${codeHtml}
+                  </div>
+                </div>`;
+            })
+            .join("")
+        : `<div style="padding:16px;text-align:center;color:var(--t-text-muted);font-size:13.5px;">Нет событий для выбранного фильтра</div>`;
+
+      card.innerHTML = `
+        <div class="rt-head">
+          <div>
+            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Полный чат с ИИ-помощником (${entries.length})</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Вся история запросов, правок кода, агентских шагов и прогонов тестов</div>
+          </div>
+          <div class="rt-filters">
+            <button class="rt-fbtn ${filter === "all" ? "active" : ""}" data-rtf="all">Все (${entries.length})</button>
+            <button class="rt-fbtn ${filter === "prompts" ? "active" : ""}" data-rtf="prompts">Промпты</button>
+            <button class="rt-fbtn ${filter === "tools" ? "active" : ""}" data-rtf="tools">Код и тесты</button>
+            <button class="rt-fbtn ${filter === "notes" ? "active" : ""}" data-rtf="notes">Отметки оценки</button>
+          </div>
+        </div>
+        ${answersBlock}
+        ${commentsBlock}
+        <div class="rt-list">${listHtml}</div>
+      `;
+
+      card.querySelectorAll("[data-rtf]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          filter = b.dataset.rtf;
+          renderTranscript();
+        });
+      });
+
+      // Grow Содержимое height dynamically to fit the full transcript with comfortable bottom margin
+      requestAnimationFrame(() => {
+        const finalH = topY + card.offsetHeight + 48;
+        if (finalH > (parseFloat(content.style.height) || 0)) {
+          content.style.height = finalH + "px";
+        }
+      });
+    }
+
+    content.appendChild(card);
+    renderTranscript();
+  }
+
+  // Annotated diff on 2.4 Код решения
+  function injectAnnotatedCodeDiff(root) {
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    if (!content || !CAT.codeDiffAnnotations) return;
+    let maxBottom = 0;
+    Array.from(content.children).forEach((ch) => {
+      const b = (parseFloat(ch.style.top) || 0) + (parseFloat(ch.style.height) || 0);
+      if (b > maxBottom) maxBottom = b;
+    });
+
+    const card = document.createElement("div");
+    card.className = "diff-anno-card";
+    card.style.top = (maxBottom + 20) + "px";
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:15px;font-weight:600;color:var(--t-text-primary);">Связь строк кода с промптами (интерактивный diff)</div>
+        <span style="font-size:12.5px;color:var(--t-text-muted);">Нажмите на любую изменённую строку</span>
+      </div>
+      ${CAT.codeDiffAnnotations
+        .map(
+          (a, i) => `
+          <div class="diff-anno-row" data-diff-idx="${i}">
+            <span>L${a.line}  ${escapeHtml(a.code)}</span>
+            <span style="font-family:'IBM Plex Sans',sans-serif;font-size:12px;opacity:0.85;">${escapeHtml(a.time)} · ${escapeHtml(a.prompt)} →</span>
+          </div>`
+        )
+        .join("")}
+    `;
+    card.querySelectorAll("[data-diff-idx]").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const a = CAT.codeDiffAnnotations[+row.dataset.diffIdx];
+        openRichModal(`
+          <div class="rm-card" style="width:520px;" onclick="event.stopPropagation()">
+            <div class="rm-head">
+              <div>
+                <span class="rm-group-pill">Строка L${a.line} · ${escapeHtml(a.time)}</span>
+                <h3 class="rm-title">Происхождение изменения</h3>
+              </div>
+              <button class="rm-close" data-rm-close>✕</button>
+            </div>
+            <div class="rm-body">
+              <div class="ws-code-box">${escapeHtml(a.code)}</div>
+              <div>
+                <div class="rm-sec-label">Связанный промпт</div>
+                <p class="rm-text">${escapeHtml(a.prompt)}</p>
+              </div>
+              <div>
+                <div class="rm-sec-label">Разбор</div>
+                <p class="rm-text">${escapeHtml(a.note)}</p>
+              </div>
+            </div>
+            <div class="rm-foot"><button class="rm-btn-primary" data-rm-close>Понятно</button></div>
+          </div>
+        `);
+      });
+    });
+    content.appendChild(card);
+    content.style.height = (maxBottom + 230) + "px";
+  }
+
+  function injectComparisonRadarHero(root) {
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    const cmpBox = root.querySelector('[data-nm="Сравнение"]');
+    if (!content || !cmpBox) return;
+
+    const insertTop = parseFloat(cmpBox.style.top) || 116;
+    const cardH = 304;
+    const shift = cardH + 22;
+
+    for (const ch of Array.from(content.children)) {
+      const ct = parseFloat(ch.style.top) || 0;
+      if (ct >= insertTop - 2) ch.style.top = (ct + shift) + "px";
+    }
+    content.style.height = ((parseFloat(content.style.height) || 1017) + shift) + "px";
+
+    const cands = CAT.comparisonCandidates;
+    const axes = CAT.comparisonAxes;
+    const visibleMap = {};
+    cands.forEach((c) => { visibleMap[c.id] = true; });
+
+    const card = document.createElement("div");
+    card.className = "radar-hero-card";
+    card.style.top = insertTop + "px";
+    card.style.height = cardH + "px";
+    card.style.gridTemplateColumns = "1fr 490px";
+
+    const left = document.createElement("div");
+    left.className = "rh-left";
+    left.innerHTML = `
+      <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Сравнение профилей навыков</div>
+      <div style="font-size:13px;color:var(--t-text-muted);line-height:19px;">Кликните по кандидату, чтобы включить или скрыть его контур на диаграмме. Нажмите на название оси для описания и вопросов по метрике.</div>
+      <div class="cmp-legend"></div>
+    `;
+    const legend = left.querySelector(".cmp-legend");
+    const radarWrap = document.createElement("div");
+    radarWrap.className = "rh-radar-wrap";
+    radarWrap.style.height = "264px";
+
+    function redrawComparisonSvg() {
+      radarWrap.innerHTML = "";
+      const isDark = document.getElementById("stage").classList.contains("theme-dark");
+      const W = 476, H = 260, cx = 238, cy = 136, maxR = 88, N = axes.length;
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("class", "rh-svg");
+      svg.setAttribute("width", String(W));
+      svg.setAttribute("height", String(H));
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+      for (let ring = 1; ring <= 5; ring++) {
+        const r = (maxR * ring) / 5;
+        const pts = [];
+        for (let i = 0; i < N; i++) {
+          const [x, y] = polarToXY(cx, cy, r, i, N);
+          pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        }
+        const poly = document.createElementNS(SVG_NS, "polygon");
+        poly.setAttribute("points", pts.join(" "));
+        poly.setAttribute("fill", "none");
+        poly.setAttribute("stroke", "var(--t-radar-grid)");
+        svg.appendChild(poly);
+      }
+      for (let i = 0; i < N; i++) {
+        const [x, y] = polarToXY(cx, cy, maxR, i, N);
+        const line = document.createElementNS(SVG_NS, "line");
+        line.setAttribute("x1", cx); line.setAttribute("y1", cy);
+        line.setAttribute("x2", x.toFixed(1)); line.setAttribute("y2", y.toFixed(1));
+        line.setAttribute("stroke", "var(--t-radar-grid)");
+        svg.appendChild(line);
+      }
+
+      cands.forEach((c) => {
+        if (!visibleMap[c.id]) return;
+        const col = isDark ? c.darkColor : c.color;
+        const pts = c.scores.map((sc, i) => polarToXY(cx, cy, maxR * (sc / 5), i, N));
+        const poly = document.createElementNS(SVG_NS, "polygon");
+        poly.setAttribute("points", pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+        poly.setAttribute("fill", col);
+        poly.setAttribute("fill-opacity", "0.14");
+        poly.setAttribute("stroke", col);
+        poly.setAttribute("stroke-width", "2.2");
+        svg.appendChild(poly);
+        pts.forEach(([x, y]) => {
+          const dot = document.createElementNS(SVG_NS, "circle");
+          dot.setAttribute("cx", x.toFixed(1)); dot.setAttribute("cy", y.toFixed(1));
+          dot.setAttribute("r", "4"); dot.setAttribute("fill", col);
+          svg.appendChild(dot);
+        });
+      });
+
+      const offsets = [
+        { dx: 0, dy: -12, anchor: "middle" },
+        { dx: 12, dy: 4, anchor: "start" },
+        { dx: 12, dy: 14, anchor: "start" },
+        { dx: -12, dy: 14, anchor: "end" },
+        { dx: -12, dy: 4, anchor: "end" }
+      ];
+      axes.forEach((axName, i) => {
+        const [lx, ly] = polarToXY(cx, cy, maxR + 8, i, N);
+        const t = document.createElementNS(SVG_NS, "text");
+        t.setAttribute("x", (lx + offsets[i].dx).toFixed(1));
+        t.setAttribute("y", (ly + offsets[i].dy).toFixed(1));
+        t.setAttribute("text-anchor", offsets[i].anchor);
+        t.setAttribute("class", "rh-axis-lbl");
+        t.textContent = axName + " (?)";
+        t.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openMetricModal(axName);
+        });
+        svg.appendChild(t);
+      });
+
+      radarWrap.appendChild(svg);
+    }
+
+    cands.forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "cmp-cand-row";
+      row.innerHTML = `
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="cmp-dot" style="background:${c.color};"></span>
+          <div>
+            <div style="font-size:13.5px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)}</div>
+            <div style="font-size:12px;color:var(--t-text-muted);">${escapeHtml(c.role)} · ${escapeHtml(c.percentile)}</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:16px;font-weight:700;color:var(--t-text-primary);">${c.score}</span>
+          <button class="cmp-open-link">Отчёт →</button>
+        </div>
+      `;
+      row.querySelector(".cmp-open-link").addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.navigateTo(c.id);
+      });
+      row.addEventListener("click", (e) => {
+        e.stopPropagation();
+        visibleMap[c.id] = !visibleMap[c.id];
+        row.classList.toggle("off", !visibleMap[c.id]);
+        redrawComparisonSvg();
+      });
+      legend.appendChild(row);
+    });
+
+    card.appendChild(left);
+    card.appendChild(radarWrap);
+    content.appendChild(card);
+    redrawComparisonSvg();
+  }
+
+  function extractSkillReasonsFromDom(root) {
+    // Extract exact "Почему такая оценка" & "Что сделать / Спросите на интервью" from each skill row in DOM/screens.js
+    const reasons = [];
+    const dataScreens = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens;
+    const skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    skillRows.forEach((row) => {
+      let why = "";
+      let todo = "";
+      row.querySelectorAll(".ft").forEach((t) => {
+        const s = t.textContent.trim();
+        if (s.startsWith("Почему")) why = s;
+        else if (s.startsWith("Что сделать") || s.startsWith("Спросите")) todo = s;
+      });
+      reasons.push({ why, todo });
+    });
+    return reasons;
+  }
+
+  function findSkillPropsInTree(node, out) {
+    if (!node || node.t !== "b") return;
+    if (node.tg === "skill" && node.sk) {
+      out.push({ why: node.sk.why || "", todo: node.sk.todo || "" });
+    }
+    if (node.c) node.c.forEach((ch) => findSkillPropsInTree(ch, out));
+  }
+
+  function measureTextWidth(text, font) {
+    try {
+      const c = measureTextWidth._c || (measureTextWidth._c = document.createElement("canvas"));
+      const ctx = c.getContext("2d");
+      ctx.font = font || "400 15px 'IBM Plex Sans', sans-serif";
+      return ctx.measureText(text).width;
+    } catch (_) {
+      return text.length * 8.2;
+    }
+  }
+
+  function upgradeReportQuestionIcons(root, screenId) {
+    const report = getEffectiveReport(screenId);
+    if (!report) return;
+
+    // Gather exact personalized why/todo for every skill (even collapsed ones!)
+    const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
+    const treeReasons = [];
+    if (screenObj && screenObj.root) findSkillPropsInTree(screenObj.root, treeReasons);
+    const domReasons = extractSkillReasonsFromDom(root);
+
+    const getReason = (idx) => {
+      const dr = domReasons[idx] || {};
+      const tr = treeReasons[idx] || {};
+      return { why: dr.why || tr.why || "", todo: dr.todo || tr.todo || "" };
+    };
+
+    // Hide any scattered Figma absolute '?' icons on 2.4 so we render ONE clean uniform right-aligned column everywhere!
+    root.querySelectorAll('[data-nm="Как считается"]').forEach((el) => {
+      el.style.display = "none";
+    });
+
+    // Inject uniform right-aligned '?' buttons on ALL 5 skill rows (both 2.4 & 4.3!)
+    const skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    skillRows.forEach((row, idx) => {
+      const ax = report.axes[idx];
+      if (!ax) return;
+      const headerRow = row.firstElementChild;
+      if (!headerRow || headerRow.querySelector(".skill-q-injected")) return;
+
+      const rowW = parseFloat(headerRow.style.width) || parseFloat(row.style.width) || 501;
+      const kids = Array.from(headerRow.children);
+
+      // Identify bar, warning icon (if any), score text ('4/5'), and chevron (last child)
+      const barEl = kids.find((ch) => parseFloat(ch.style.left) >= 165 && parseFloat(ch.style.height) <= 10);
+      const scoreEl = kids.find((ch) => ch.classList.contains("ft") && /^\d\/5$/.test(ch.textContent.trim()));
+      const warnEl = kids.find(
+        (ch) => ch !== barEl && ch !== scoreEl && ch !== kids[kids.length - 1] && parseFloat(ch.style.left) > 300 && parseFloat(ch.style.width) <= 20
+      );
+
+      // Reserve 26px cleanly on the right for the uniform '?' button (between score and chevron!)
+      const shiftLeft = 26;
+      if (scoreEl) {
+        scoreEl.style.left = (parseFloat(scoreEl.style.left) - shiftLeft) + "px";
+      }
+      if (warnEl) {
+        warnEl.style.left = (parseFloat(warnEl.style.left) - shiftLeft) + "px";
+      }
+      if (barEl) {
+        const newBarW = Math.max(100, parseFloat(barEl.style.width) - shiftLeft);
+        barEl.style.width = newBarW + "px";
+        const segs = Array.from(barEl.children);
+        if (segs.length === 5) {
+          const gap = 4;
+          const segW = Math.floor((newBarW - gap * 4) / 5);
+          segs.forEach((s, si) => {
+            s.style.left = (si * (segW + gap)) + "px";
+            s.style.width = segW + "px";
+          });
+        }
+      }
+
+      const qBtn = document.createElement("button");
+      qBtn.className = "q-badge-btn skill-q-injected";
+      qBtn.textContent = "?";
+      qBtn.title = `Как считается «${ax.name}», почему поставлена оценка ${ax.score}/5 и вопросы`;
+      // Placed uniformly on the right: [Score 4/5] [ ? ] [ ⌄ ]
+      const qLeft = Math.round(rowW - 44);
+      qBtn.style.cssText = `position:absolute;left:${qLeft}px;top:15px;width:18px;height:18px;font-size:11px;z-index:12;`;
+      qBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const r = getReason(idx);
+        openMetricModal(ax.name, {
+          score: ax.score,
+          max: ax.max,
+          weight: ax.weight,
+          candidate: report.candidate,
+          why: r.why,
+          todo: r.todo
+        });
+      });
+      headerRow.appendChild(qBtn);
+    });
+
+    const pathCard = root.querySelector('[data-nm="Путь решения"]');
+    if (pathCard) {
+      pathCard.querySelectorAll(".ft").forEach((txtEl) => {
+        const t = txtEl.textContent.trim();
+        if (CAT.stepSnippets && CAT.stepSnippets[t]) {
+          const rowBox = txtEl.parentElement;
+          if (rowBox && !rowBox.dataset.stepBound) {
+            rowBox.dataset.stepBound = "1";
+            rowBox.classList.add("is-clickable");
+            rowBox.title = "Нажмите, чтобы посмотреть контекст этого шага";
+            rowBox.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openStepModal(t);
+            });
+          }
+        }
+      });
+    }
+  }
+
+  // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 65:10492 / 3.5) ===
+  function enhanceWorkspace(root, screenId) {
+    const isInterview = screenId === "1:4039";
+    const condPanel = root.querySelector('[data-nm="Условие"]');
+    const dialogPanel = root.querySelector('[data-nm="Диалог"]');
+    const dialogHeader = dialogPanel ? dialogPanel.firstElementChild : null;
+    const msgContainer = root.querySelector('[data-nm="Сообщения"]');
+    const inputArea = root.querySelector('[data-nm="Запрос"]');
+    const rightPanel = root.querySelector('[data-nm="Файлы и тесты"]');
+    const tabBody = root.querySelector('[data-nm="Содержимое вкладки"]');
+    const runsFooter = root.querySelector('[data-nm="Запуски"]');
+
+    clearInterval(timerInterval);
+    if (isInterview) {
+      const timerTxt = root.querySelector('[data-nm="Таймер"] .ft');
+      if (timerTxt) {
+        const fmt = (sec) => {
+          const h = Math.floor(sec / 3600);
+          const m = Math.floor((sec % 3600) / 60);
+          const s = sec % 60;
+          return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+        };
+        timerTxt.textContent = fmt(timerSeconds);
+        timerInterval = setInterval(() => {
+          if (timerSeconds > 0) timerSeconds--;
+          timerTxt.textContent = fmt(timerSeconds);
+        }, 1000);
+      }
+    }
+
+    // 4a. Clean Chat Header + Claude/Codex-style Composer Box at bottom of Chat!
+    function fmtTokensTotal() {
+      const t = state.wsTokens || { input: 2610, output: 1230 };
+      return (t.input + t.output).toLocaleString("ru-RU");
+    }
+
+    function renderAgentHeader() {
+      if (!dialogHeader) return;
+      dialogHeader.innerHTML = "";
+      const bar = document.createElement("div");
+      bar.style.cssText =
+        "position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--t-bg-sheet);border-bottom:1px solid var(--t-border-rule);";
+      bar.innerHTML = `
+        <span style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Диалог с ИИ-помощником</span>
+        <button class="ws-token-pill" id="ws-hdr-tokens" title="Справочно: потрачено токенов на задачу (вход ${state.wsTokens.input.toLocaleString("ru-RU")} / выход ${state.wsTokens.output.toLocaleString("ru-RU")})">
+          <span>Потрачено: <b>~${fmtTokensTotal()} ток.</b></span>
+          <span style="opacity:0.7;">(справочно)</span>
+        </button>
+      `;
+      bar.querySelector("#ws-hdr-tokens").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openMetricModal("Потребление токенов");
+      });
+      dialogHeader.appendChild(bar);
+    }
+
+    // Ensure composer fills flex slot cleanly (no fixed top/height overriding flex layout!)
+    if (msgContainer && inputArea) {
+      msgContainer.style.height = "auto";
+      msgContainer.style.flex = "1";
+      inputArea.style.top = "0";
+      inputArea.style.height = "104px";
+    }
+
+    const MODE_META = {
+      manual: { icon: "✋", label: "Ручной", desc: "ИИ предлагает код, вы сами вставляете его в файл" },
+      approve: { icon: "🛡", label: "Агент · подтверждение", desc: "Агент готовит diff и ждёт вашего подтверждения" },
+      auto: { icon: "⚡", label: "Агент · Авто", desc: "Агент сам читает, правит файлы и запускает тесты" }
+    };
+
+    function renderClaudeStyleComposer() {
+      if (!inputArea) return;
+      const prevVal = inputArea.querySelector(".ws-composer-ta")?.value || "";
+      const cfg = AI.loadConfig();
+      const isLive = cfg.provider === "lmstudio";
+      const curM = MODE_META[state.wsAgentMode] || MODE_META.approve;
+
+      inputArea.innerHTML = "";
+      const shell = document.createElement("div");
+      shell.className = "ws-composer-shell";
+      shell.innerHTML = `
+        <div class="ws-composer-card">
+          <textarea class="ws-composer-ta" rows="2" placeholder="Что нужно сделать в проекте… (Enter — отправить)"></textarea>
+          <div class="ws-composer-foot">
+            <div class="ws-composer-left">
+              <div class="ws-mode-menu" id="ws-mode-menu">
+                ${Object.entries(MODE_META)
+                  .map(
+                    ([k, v]) => `
+                    <button class="ws-mode-opt ${state.wsAgentMode === k ? "active" : ""}" data-am="${k}">
+                      <span class="ws-mode-opt-title"><span>${v.icon} ${v.label}</span>${state.wsAgentMode === k ? '<span style="color:var(--t-action-primary);">✓</span>' : ""}</span>
+                      <span class="ws-mode-opt-desc">${v.desc}</span>
+                    </button>`
+                  )
+                  .join("")}
+              </div>
+              <button class="ws-cc-pill" id="ws-mode-trigger" title="Режим работы ИИ-агента">
+                <span>${curM.icon}</span>
+                <span>${curM.label}</span>
+                <span style="opacity:0.6;">▾</span>
+              </button>
+              <button class="ws-cc-pill" id="ws-lm-btn" title="Подключение к LM Studio через бэкенд server.py">
+                <span class="ws-api-dot ${isLive ? "live" : ""}"></span>
+                <span>${isLive ? escapeHtml(cfg.model) + " · LM Studio" : "Qwen 3.6 · заглушка"}</span>
+                <span style="opacity:0.6;">▾</span>
+              </button>
+            </div>
+            <div class="ws-composer-right">
+              <span class="ws-token-pill" id="ws-comp-tok" title="Вход: ${state.wsTokens.input.toLocaleString("ru-RU")} · Выход: ${state.wsTokens.output.toLocaleString("ru-RU")} (справочно)">~${fmtTokensTotal()} ток.</span>
+              <button class="ws-send-btn" id="ws-send-btn">Отправить ↑</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const ta = shell.querySelector(".ws-composer-ta");
+      ta.value = prevVal;
+      const menu = shell.querySelector("#ws-mode-menu");
+      const trigger = shell.querySelector("#ws-mode-trigger");
+
+      trigger.addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.classList.toggle("open");
+      });
+
+      shell.querySelectorAll("[data-am]").forEach((opt) => {
+        opt.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.wsAgentMode = opt.dataset.am;
+          persistState();
+          renderClaudeStyleComposer();
+          showToast("Режим чата: " + MODE_META[state.wsAgentMode].label);
+        });
+      });
+
+      shell.querySelector("#ws-lm-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.classList.remove("open");
+        openLMStudioModal(() => {
+          renderClaudeStyleComposer();
+        });
+      });
+
+      shell.querySelector("#ws-comp-tok").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openMetricModal("Потребление токенов");
+      });
+
+      const doSend = () => {
+        const val = ta.value.trim();
+        if (!val) {
+          showToast("Введите запрос или выберите быстрый промпт");
+          ta.focus();
+          return;
+        }
+        ta.value = "";
+        menu.classList.remove("open");
+        sendUserPrompt(val);
+      };
+
+      shell.querySelector("#ws-send-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        doSend();
+      });
+
+      ta.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          doSend();
+        }
+      });
+
+      // Close mode menu on outside click
+      document.addEventListener("click", () => menu.classList.remove("open"), { once: true });
+      inputArea.appendChild(shell);
+    }
+
+    // 4b. Live Streaming Chat + Agent Tool-Call Cards
+    let chatWrap = null;
+    let isStreaming = false;
+    if (msgContainer) {
+      msgContainer.innerHTML = "";
+      chatWrap = document.createElement("div");
+      chatWrap.className = "ws-live-scroll";
+      msgContainer.appendChild(chatWrap);
+    }
+
+    function applyCodePatch(newCode, msgObj, sourceLabel) {
+      if (!newCode) return;
+      if (newCode.includes("def deduplicate_orders")) {
+        state.wsCode = newCode;
+      } else {
+        // Patch snippet into function
+        state.wsCode =
+          `def deduplicate_orders(orders: list[dict]) -> list[dict]:\n    \"\"\"Убирает дубликаты по (user_id, sku, минута).\"\"\"\n    if not orders:\n        return []\n    seen = set()\n    result = []\n    for o in orders:\n        ${newCode.replace(/\n/g, "\n        ")}\n        if key not in seen:\n            seen.add(key)\n            result.append(o)\n    return result`;
+      }
+      if (msgObj) {
+        msgObj.inserted = true;
+        msgObj.toolStatus = "applied";
+      }
+      state.wsDirty = true;
+      state.wsLog.push({
+        time: nowHHMM(),
+        tag: sourceLabel || "Правка",
+        text: "Обновлён файл orders/dedupe.py"
+      });
+      persistState();
+      renderChat();
+      renderRightPane();
+    }
+
+    function runTestsSuite(fromAgent) {
+      const ev = AI.evaluateDedupeCode(state.wsCode);
+      state.wsRuns++;
+      state.wsDirty = true;
+      if (!fromAgent) state.wsVerifiedBeforeInsert = true;
+      state.wsLog.push({
+        time: nowHHMM(),
+        tag: fromAgent ? "Агент · Тесты" : "Тесты",
+        text: `Запуск #${state.wsRuns} — ${ev.passed} из ${ev.total} (${ev.allPassed ? "PASSED" : "FAILED"})`
+      });
+      persistState();
+      state.wsActiveTab = "tests";
+      renderRightPane();
+      updateRunsCounter();
+      showToast(ev.allPassed ? `✓ Запуск #${state.wsRuns}: все ${ev.passed}/${ev.total} тестов прошли` : `✕ Запуск #${state.wsRuns}: прошло ${ev.passed}/${ev.total} (есть падения)`);
+      return ev;
+    }
+
+    function renderChat() {
+      if (!chatWrap) return;
+      chatWrap.innerHTML = "";
+
+      state.wsMessages.forEach((m) => {
+        if (m.role === "user") {
+          const b = document.createElement("div");
+          b.className = "ws-msg-user";
+          b.textContent = m.text;
+          chatWrap.appendChild(b);
+          return;
+        }
+
+        const b = document.createElement("div");
+        b.className = "ws-msg-ai";
+        const srcTag = m.source ? ` · ${escapeHtml(m.source)}` : "";
+        b.innerHTML = `<div class="ws-ai-who">ИИ-помощник${srcTag}</div><div class="ws-ai-text">${fmtText(m.text)}</div>`;
+
+        // Agentic tool-call UI vs Manual insert UI
+        if (m.agentTools && m.agentTools.length) {
+          m.agentTools.forEach((tc) => {
+            const card = document.createElement("div");
+            card.className = "ws-tool-card";
+            const st = tc.status || "applied";
+            const stLbl =
+              st === "pending" ? "Ждёт подтверждения"
+              : st === "failed" ? "✕ Упало"
+              : st === "rejected" ? "Отклонено"
+              : "✓ Выполнено";
+            const stClass = st === "failed" ? "rejected" : st;
+            card.innerHTML = `
+              <div class="ws-tool-head">
+                <span class="ws-tool-name">${escapeHtml(tc.tool)} · ${escapeHtml(tc.target)}</span>
+                <span class="ws-tool-status ${stClass}">${stLbl}</span>
+              </div>
+              ${tc.summary ? `<div style="color:var(--t-text-muted);">${escapeHtml(tc.summary)}</div>` : ""}
+              ${tc.snippet ? `<div class="ws-code-box" style="padding:8px 10px;">${escapeHtml(tc.snippet)}</div>` : ""}
+            `;
+            if (st === "pending" && tc.fullCode) {
+              const acts = document.createElement("div");
+              acts.className = "ws-tool-actions";
+              const okBtn = document.createElement("button");
+              okBtn.className = "ws-btn-sm-primary";
+              okBtn.textContent = "✓ Применить правку";
+              okBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                tc.status = "applied";
+                state.wsManualReviewed = true;
+                applyCodePatch(tc.fullCode, m, "Агент · подтверждено");
+                showToast("✓ Правка агента применена к orders/dedupe.py");
+              });
+              const rejBtn = document.createElement("button");
+              rejBtn.className = "ws-btn-sm-ghost";
+              rejBtn.textContent = "✕ Отклонить";
+              rejBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                tc.status = "rejected";
+                state.wsManualReviewed = true;
+                persistState();
+                renderChat();
+                showToast("Правка отклонена");
+              });
+              acts.appendChild(okBtn);
+              acts.appendChild(rejBtn);
+              card.appendChild(acts);
+            }
+            b.appendChild(card);
+          });
+        } else if (m.code) {
+          const cb = document.createElement("div");
+          cb.className = "ws-code-box";
+          cb.textContent = m.snippet || m.code;
+          b.appendChild(cb);
+          const btn = document.createElement("button");
+          btn.className = "ws-insert-btn" + (m.inserted ? " inserted" : "");
+          btn.textContent = m.inserted ? "✓ Вставлено в orders/dedupe.py" : "↓ Вставить в orders/dedupe.py";
+          if (!m.inserted) {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              applyCodePatch(m.code, m, "Вставка вручную");
+              showToast("✓ Код вставлен в orders/dedupe.py");
+            });
+          }
+          b.appendChild(btn);
+        }
+
+        chatWrap.appendChild(b);
+      });
+
+      if (!isStreaming) {
+        const chips = document.createElement("div");
+        chips.className = "ws-quick-chips";
+        [
+          "Проверь крайние случаи и пустой список",
+          "Объясни сложность O(n)",
+          "Упрости код (вынеси _order_key)",
+          "Покажи баг 14/22 (убери срез [:16])"
+        ].forEach((promptTxt) => {
+          const c = document.createElement("button");
+          c.className = "ws-chip";
+          c.textContent = promptTxt;
+          c.addEventListener("click", (e) => {
+            e.stopPropagation();
+            sendUserPrompt(promptTxt);
+          });
+          chips.appendChild(c);
+        });
+        chatWrap.appendChild(chips);
+      }
+
+      chatWrap.scrollTop = chatWrap.scrollHeight;
+    }
+
+    async function sendUserPrompt(text) {
+      const clean = (text || "").trim();
+      if (!clean || isStreaming) return;
+      isStreaming = true;
+      state.wsDirty = true;
+
+      const modeNames = { manual: "Ручной", approve: "Агент · подтверждение", auto: "Агент · Авто" };
+      state.wsMessages.push({ time: nowHHMM(), role: "user", mode: modeNames[state.wsAgentMode], text: clean });
+      state.wsLog.push({ time: nowHHMM(), tag: "Промпт", text: clean.slice(0, 72) });
+      persistState();
+      renderChat();
+
+      // Live streaming bubble
+      const streamBox = document.createElement("div");
+      streamBox.className = "ws-msg-ai";
+      streamBox.innerHTML = `<div class="ws-ai-who">ИИ-помощник · ${modeNames[state.wsAgentMode]}…</div><div class="ws-ai-text" id="ws-stream-txt">▍</div>`;
+      chatWrap.appendChild(streamBox);
+      chatWrap.scrollTop = chatWrap.scrollHeight;
+      const streamTxt = streamBox.querySelector("#ws-stream-txt");
+
+      await AI.streamChat({
+        prompt: clean,
+        history: state.wsMessages.slice(0, -1),
+        currentCode: state.wsCode,
+        agentMode: state.wsAgentMode,
+        onToken(partial) {
+          streamTxt.innerHTML = fmtText(partial) + " ▍";
+          chatWrap.scrollTop = chatWrap.scrollHeight;
+        },
+        onDone(res) {
+          isStreaming = false;
+          const aiMsg = {
+            time: nowHHMM(),
+            role: "ai",
+            text: res.text,
+            code: res.code,
+            snippet: res.snippet || res.code,
+            source: res.source,
+            inserted: false,
+            agentTools: []
+          };
+
+          if (res.code && state.wsAgentMode === "approve") {
+            aiMsg.agentTools.push(
+              { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
+              { tool: "edit_file", target: "orders/dedupe.py", status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code }
+            );
+          } else if (res.code && state.wsAgentMode === "auto") {
+            applyCodePatch(res.code, null, "Авто-агент");
+            const testEv = runTestsSuite(true);
+            aiMsg.inserted = true;
+            aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? "✓ Авто-агент: тесты 22/22" : `⚠ Авто-агент: ${testEv.passed}/22` };
+            aiMsg.agentTools.push(
+              { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
+              { tool: "edit_file", target: "orders/dedupe.py", status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
+              { tool: "run_tests", target: "pytest tests/test_dedupe.py", status: testEv.allPassed ? "applied" : "failed", summary: `${testEv.passed}/${testEv.total} · ${testEv.duration}` }
+            );
+          }
+
+          state.wsMessages.push(aiMsg);
+          // Update token usage counter (realistic stub or real LM Studio usage)
+          const addIn = (res.usage && res.usage.input) || (540 + Math.round(clean.length * 1.4) + (state.wsAgentMode === "auto" ? 280 : 0));
+          const addOut = (res.usage && res.usage.output) || (190 + Math.round(((res.text || "").length + (res.code || "").length) * 0.45));
+          state.wsTokens.input += addIn;
+          state.wsTokens.output += addOut;
+          persistState();
+          renderAgentHeader();
+          renderClaudeStyleComposer();
+          renderChat();
+          renderRightPane();
+        }
+      });
+    }
+
+    // 4c. Right Pane (Editable Files IDE / Live Tests / Log)
+    const tabFiles = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Файлы"]') : null;
+    const tabTests = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Тесты"]') : null;
+    const tabLog = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Журнал"]') : null;
+
+    function updateRunsCounter() {
+      const runCountTxt = runsFooter ? runsFooter.querySelector(".ft") : null;
+      if (runCountTxt) runCountTxt.textContent = `Запусков: ${state.wsRuns}`;
+    }
+
+    function updateTabUnderline() {
+      const ev = AI.evaluateDedupeCode(state.wsCode);
+      [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
+        if (!el) return;
+        const act = state.wsActiveTab === key;
+        el.style.borderBottomWidth = act ? "2px" : "0px";
+        el.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
+        const txts = el.querySelectorAll(".ft");
+        if (txts[0]) {
+          txts[0].style.color = act ? "var(--t-text-primary)" : "var(--t-text-muted)";
+          txts[0].style.fontWeight = act ? "500" : "400";
+        }
+        if (key === "tests" && txts[1]) {
+          txts[1].textContent = `${ev.passed}/${ev.total}`;
+          txts[1].style.color = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
+        }
+        if (key === "log" && txts[1]) {
+          txts[1].textContent = String(state.wsLog.length);
+        }
+      });
+    }
+
+    function renderRightPane() {
+      if (!tabBody) return;
+      updateTabUnderline();
+      tabBody.innerHTML = "";
+      const view = document.createElement("div");
+      view.className = "ws-pane-view";
+
+      if (state.wsActiveTab === "files") {
+        const tabs = document.createElement("div");
+        tabs.className = "ws-file-tabs";
+        CAT.workspace.files.forEach((f, idx) => {
+          const b = document.createElement("button");
+          b.className = "ws-file-tab" + (state.wsActiveFile === idx ? " active" : "");
+          b.textContent = f.name + (idx === 0 ? " ✎" : "");
+          b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.wsActiveFile = idx;
+            renderRightPane();
+          });
+          tabs.appendChild(b);
+        });
+        view.appendChild(tabs);
+
+        const isMain = state.wsActiveFile === 0;
+        const activeF = CAT.workspace.files[state.wsActiveFile] || CAT.workspace.files[0];
+        const edWrap = document.createElement("div");
+        edWrap.className = "ws-editor-wrap";
+        edWrap.innerHTML = `
+          <div class="ws-editor-bar">
+            <span>${escapeHtml(activeF.name)} ${isMain ? "· редактируемый" : "· только чтение"}</span>
+            <div style="display:flex;gap:6px;">
+              ${isMain ? `<button class="ws-btn-sm-ghost" id="ws-reset-code" style="padding:2px 7px;font-size:11px;">Сбросить</button>` : ""}
+              <button class="ws-btn-sm-ghost" id="ws-copy-code" style="padding:2px 7px;font-size:11px;">Копировать</button>
+            </div>
+          </div>
+          <textarea class="ws-editor-ta" ${isMain ? "" : "readonly"} spellcheck="false"></textarea>
+        `;
+        const ta = edWrap.querySelector("textarea");
+        ta.value = isMain ? state.wsCode : activeF.code;
+        if (isMain) {
+          ta.addEventListener("input", () => {
+            state.wsCode = ta.value;
+            state.wsEditedManually = true;
+            state.wsDirty = true;
+            persistState();
+            updateTabUnderline();
+          });
+          edWrap.querySelector("#ws-reset-code").addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.wsCode = CAT.workspace.files[0].code;
+            persistState();
+            renderRightPane();
+            showToast("Код orders/dedupe.py сброшен");
+          });
+        }
+        edWrap.querySelector("#ws-copy-code").addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (navigator.clipboard) navigator.clipboard.writeText(ta.value).catch(() => {});
+          showToast("✓ Код скопирован");
+        });
+        view.appendChild(edWrap);
+      } else if (state.wsActiveTab === "tests") {
+        const ev = AI.evaluateDedupeCode(state.wsCode);
+        const col = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
+        view.innerHTML = `
+          <div>
+            <div style="font-size:28px;line-height:32px;font-weight:600;color:${col};">${ev.passed} из ${ev.total}</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.allPassed ? "Все тесты проекта прошли" : "Есть падения — исправьте orders/dedupe.py и перезапустите"} · ${ev.duration}</div>
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col};margin-top:4px;">${escapeHtml(ev.failedSummary)}</div>
+          </div>
+        `;
+        const list = document.createElement("div");
+        list.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+        ev.tests.forEach((t) => {
+          const r = document.createElement("div");
+          r.className = "ws-test-row";
+          if (!t.pass) r.style.background = "var(--t-pill-negative-bg)";
+          r.innerHTML = `
+            <div style="min-width:0;">
+              <div><span style="color:${t.pass ? "var(--t-status-positive)" : "var(--t-status-negative)"};margin-right:6px;">${t.pass ? "✓" : "✕"}</span>${escapeHtml(t.name)}</div>
+              ${!t.pass && t.err ? `<div style="font-size:11px;color:var(--t-pill-negative-ink);margin-top:3px;white-space:normal;">${escapeHtml(t.err)}</div>` : ""}
+            </div>
+            <span style="color:var(--t-text-faint);flex-shrink:0;">${t.ms}</span>
+          `;
+          list.appendChild(r);
+        });
+        view.appendChild(list);
+      } else {
+        const head = document.createElement("div");
+        head.style.cssText = "font-size:13px;color:var(--t-text-muted);";
+        head.textContent = `Хронология действий (${state.wsLog.length}) — идёт в итоговый отчёт`;
+        view.appendChild(head);
+        state.wsLog.slice().reverse().forEach((item) => {
+          const r = document.createElement("div");
+          r.className = "ws-log-row";
+          r.innerHTML = `<span class="ws-log-time">${escapeHtml(item.time)}</span><span class="ws-log-tag">${escapeHtml(item.tag)}</span><span style="color:var(--t-text-primary);">${escapeHtml(item.text)}</span>`;
+          view.appendChild(r);
+        });
+      }
+
+      tabBody.appendChild(view);
+    }
+
+    [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
+      if (!el) return;
+      el.classList.add("is-clickable");
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.wsActiveTab = key;
+        renderRightPane();
+      });
+    });
+
+    if (runsFooter) {
+      updateRunsCounter();
+      const runBtn = runsFooter.querySelector('[data-nm="Кнопка / Запустить тесты"]');
+      if (runBtn) {
+        runBtn.classList.add("is-clickable");
+        runBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const lbl = runBtn.querySelector(".ft");
+          if (lbl) lbl.textContent = "Запуск…";
+          setTimeout(() => {
+            if (lbl) lbl.textContent = "Запустить тесты";
+            runTestsSuite(false);
+          }, 480);
+        });
+      }
+    }
+
+    // 4d. Progressive Hints (clean scroll, zero overlap) + Collapse
+    if (condPanel) {
+      condPanel.classList.add("fn-scroll");
+      const hintBtn = condPanel.querySelector('[data-nm*="Подсказка"]');
+      if (hintBtn) {
+        hintBtn.classList.add("is-clickable");
+        hintBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const total = CAT.workspace.hints.length;
+          if (state.wsHintIdx >= total) {
+            showToast("Все 3 подсказки уже открыты");
+            return;
+          }
+          const nextHint = CAT.workspace.hints[state.wsHintIdx];
+          state.wsHintIdx++;
+          state.wsDirty = true;
+          persistState();
+          const left = total - state.wsHintIdx;
+          const lbl = hintBtn.querySelector(".ft");
+          if (lbl) lbl.textContent = left > 0 ? `Подсказка, осталось ${left}` : "Все подсказки открыты";
+
+          let maxBottom = 600;
+          Array.from(condPanel.children).forEach((ch) => {
+            const top = parseFloat(ch.style.top) || 0;
+            const h = ch.offsetHeight || parseFloat(ch.style.height) || 0;
+            if (ch.getAttribute("data-nm") === "Текст условия") {
+              Array.from(ch.children).forEach((sub) => {
+                const sb = top + (parseFloat(sub.style.top) || 0) + (sub.offsetHeight || parseFloat(sub.style.height) || 0);
+                if (sb > maxBottom) maxBottom = sb;
+              });
+            }
+            if (top + h > maxBottom) maxBottom = top + h;
+          });
+          const box = document.createElement("div");
+          box.style.cssText =
+            "position:absolute;left:20px;right:20px;padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);font-size:13.5px;line-height:20px;color:var(--t-text-primary);z-index:10;margin-bottom:20px;";
+          box.style.top = (maxBottom + 12) + "px";
+          box.textContent = nextHint;
+          condPanel.appendChild(box);
+          condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
+          showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
+        });
+      }
+
+      const collapseBtn = condPanel.querySelector('[data-nm="Кнопка / Свернуть"]');
+      if (collapseBtn && dialogPanel) {
+        collapseBtn.classList.add("is-clickable");
+        collapseBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.wsCollapsed = !state.wsCollapsed;
+          const lbl = collapseBtn.querySelector(".ft");
+          const bodyCond = condPanel.querySelector('[data-nm="Текст условия"]');
+          const condHeaderTitle = condPanel.firstElementChild ? condPanel.firstElementChild.querySelector(".ft") : null;
+          if (state.wsCollapsed) {
+            condPanel.style.width = "116px";
+            if (bodyCond) bodyCond.style.display = "none";
+            if (condHeaderTitle && condHeaderTitle !== lbl) condHeaderTitle.style.display = "none";
+            if (lbl) lbl.textContent = "Условие →";
+            collapseBtn.style.left = "8px";
+          } else {
+            condPanel.style.width = "300px";
+            if (bodyCond) bodyCond.style.display = "";
+            if (condHeaderTitle) condHeaderTitle.style.display = "";
+            if (lbl) lbl.textContent = "Свернуть";
+            collapseBtn.style.left = "";
+          }
+        });
+      }
+    }
+
+    renderAgentHeader();
+    renderClaudeStyleComposer();
+    renderChat();
+    renderRightPane();
+  }
+
+  // === 5. Live Rubric Builder (5.3) + Live Candidate Impact Preview + 30-Metric Library ===
+  function openLiveMetricLibraryModal(onDone) {
+    const backdrop = document.getElementById("rich-modal-backdrop");
+    if (!backdrop) return;
+
+    let activeGroup = "Рекомендуем";
+    let searchQuery = "";
+    const selectedSet = new Set();
+    const recommendedNames = ["Потребление токенов", "Граничные случаи", "Сохранение API", "Свои тесты"];
+
+    function renderLib() {
+      const inProfile = new Set(state.rubricMetrics.map((m) => m.name));
+      const q = searchQuery.trim().toLowerCase();
+      const allNames = Object.keys(CAT.metrics);
+
+      let listNames = [];
+      if (q) {
+        listNames = allNames.filter((nm) => {
+          const m = CAT.metrics[nm];
+          return nm.toLowerCase().includes(q) || m.group.toLowerCase().includes(q) || m.short.toLowerCase().includes(q) || m.what.toLowerCase().includes(q);
+        });
+      } else if (activeGroup === "Рекомендуем") {
+        listNames = recommendedNames;
+      } else {
+        listNames = allNames.filter((nm) => CAT.metrics[nm].group === activeGroup);
+      }
+
+      const grpBtns = CAT.groups
+        .map((g) => `<button class="ml-grp-btn${!q && activeGroup === g.name ? " active" : ""}" data-grp="${escapeHtml(g.name)}"><span>${escapeHtml(g.name)}</span><span style="color:var(--t-text-faint);font-size:12px;">${g.count}</span></button>`)
+        .join("");
+
+      const itemsHtml = listNames.length
+        ? listNames
+            .map((nm) => {
+              const m = CAT.metrics[nm];
+              const already = inProfile.has(nm);
+              const checked = already || selectedSet.has(nm);
+              return `
+                <div class="ml-item">
+                  <input type="checkbox" class="ml-chk" data-mname="${escapeHtml(nm)}" ${checked ? "checked" : ""} ${already ? "disabled" : ""} />
+                  <div class="ml-item-body">
+                    <div class="ml-item-title-row">
+                      <span class="ml-item-title">${escapeHtml(nm)}</span>
+                      <button class="q-badge-btn" data-qmetric="${escapeHtml(nm)}" title="Подробное описание, шкала и вопросы по метрике">?</button>
+                      ${already ? '<span class="ml-in-profile">В профиле</span>' : ""}
+                    </div>
+                    <div class="ml-item-desc">${escapeHtml(m.short)}</div>
+                  </div>
+                </div>`;
+            })
+            .join("")
+        : `<div style="padding:28px 12px;text-align:center;color:var(--t-text-muted);font-size:14px;">По запросу «${escapeHtml(searchQuery)}» метрики не найдены</div>`;
+
+      const selCount = selectedSet.size;
+      const canAdd = Math.max(0, 7 - state.rubricMetrics.length);
+
+      backdrop.innerHTML = `
+        <div class="ml-modal" onclick="event.stopPropagation()">
+          <div class="ml-top">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+              <div>
+                <div style="font-size:20px;font-weight:600;">Библиотека метрик</div>
+                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">31 метрика в 6 группах · В профиле ${state.rubricMetrics.length} из 7 (можно добавить ещё ${canAdd}). Нажмите <b>?</b> для описания и вопросов.</div>
+              </div>
+              <button class="rm-close" id="ml-close-btn">✕</button>
+            </div>
+            <input id="ml-search-inp" class="ml-search" type="text" value="${escapeHtml(searchQuery)}" placeholder="Найти метрику среди 31: токены, тесты, безопасность, запрос, API…" />
+          </div>
+          <div class="ml-split">
+            <div class="ml-groups">${grpBtns}</div>
+            <div class="ml-list">
+              <div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:var(--t-text-faint);margin-bottom:6px;">
+                ${q ? `Результаты поиска (${listNames.length})` : escapeHtml(activeGroup)}
+              </div>
+              ${itemsHtml}
+            </div>
+          </div>
+          <div class="ml-foot">
+            <div style="font-size:13px;color:var(--t-text-muted);">
+              ${selCount > 0 ? `Выбрано ${selCount}. Новые метрики получат вес по 10% — поправите в профиле.` : "Выберите метрики галочкой или откройте описание через «?»"}
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="rb-btn-outline" id="ml-cancel-btn">Отмена</button>
+              <button class="rm-btn-primary" id="ml-add-btn" ${selCount === 0 ? "disabled style='opacity:0.45;cursor:default;'" : ""}>Добавить${selCount > 0 ? " " + selCount : ""}</button>
+            </div>
+          </div>
+        </div>
+      `;
+      backdrop.classList.add("open");
+
+      const sInp = backdrop.querySelector("#ml-search-inp");
+      if (sInp) {
+        sInp.focus();
+        sInp.setSelectionRange(sInp.value.length, sInp.value.length);
+        sInp.addEventListener("input", () => { searchQuery = sInp.value; renderLib(); });
+      }
+      backdrop.querySelectorAll("[data-grp]").forEach((b) => {
+        b.addEventListener("click", () => { activeGroup = b.dataset.grp; searchQuery = ""; renderLib(); });
+      });
+      backdrop.querySelectorAll(".ml-chk").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const nm = chk.dataset.mname;
+          if (chk.checked) {
+            if (state.rubricMetrics.length + selectedSet.size >= 7) {
+              chk.checked = false;
+              showToast("В профиле максимум 7 метрик");
+              return;
+            }
+            selectedSet.add(nm);
+          } else {
+            selectedSet.delete(nm);
+          }
+          renderLib();
+        });
+      });
+      backdrop.querySelectorAll("[data-qmetric]").forEach((qb) => {
+        qb.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openMetricModal(qb.dataset.qmetric);
+          backdrop.querySelectorAll("[data-rm-close]").forEach((cb) => {
+            cb.addEventListener("click", (ev) => { ev.stopPropagation(); renderLib(); });
+          });
+        });
+      });
+      backdrop.querySelector("#ml-close-btn").addEventListener("click", closeRichModal);
+      backdrop.querySelector("#ml-cancel-btn").addEventListener("click", closeRichModal);
+      backdrop.querySelector("#ml-add-btn").addEventListener("click", () => {
+        selectedSet.forEach((nm) => {
+          if (!state.rubricMetrics.some((x) => x.name === nm)) state.rubricMetrics.push({ name: nm, weight: 10 });
+        });
+        persistState();
+        closeRichModal();
+        showToast(`Добавлено метрик: ${selectedSet.size}`);
+        if (onDone) onDone();
+      });
+    }
+
+    renderLib();
+  }
+
+  function enhanceRubricBuilder(root) {
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    if (!cols) return;
+    const stack = cols.firstElementChild;
+    if (!stack || stack.children.length < 1) return;
+    const metricsCardSlot = stack.children[0];
+    const impactCardSlot = stack.children[2] || stack.children[1] || null;
+
+    function computeCandidateNewScore(cand) {
+      const scoreByMetric = {
+        "Постановка запроса": cand.scores[0],
+        "Проверка ответа ИИ": cand.scores[1],
+        "Итерации и правки": cand.scores[2],
+        "Понимание решения": cand.scores[3],
+        "Эффективность": cand.scores[4]
+      };
+      const totalW = state.rubricMetrics.reduce((s, m) => s + (m.weight || 0), 0) || 100;
+      const weighted = state.rubricMetrics.reduce((acc, m) => {
+        const sc = scoreByMetric[m.name] !== undefined ? scoreByMetric[m.name] : 4;
+        return acc + (sc / 5) * (m.weight / totalW) * 100;
+      }, 0);
+      return Math.round(weighted * 0.67 + 95 * 0.33);
+    }
+
+    function renderLiveImpactCard() {
+      if (!impactCardSlot) return;
+      impactCardSlot.innerHTML = "";
+      const panel = document.createElement("div");
+      panel.id = "rb-live-impact";
+      panel.className = "rb-card";
+
+      const rows = CAT.comparisonCandidates
+        .map((c) => {
+          const next = computeCandidateNewScore(c);
+          const diff = next - c.score;
+          const diffStr = diff === 0 ? "0" : diff > 0 ? `+${diff}` : String(diff);
+          const diffCol = diff > 0 ? "var(--t-status-positive)" : diff < 0 ? "var(--t-status-negative)" : "var(--t-text-faint)";
+          const below = next < state.rubricThreshold;
+          return `
+            <div style="display:grid;grid-template-columns:1fr 120px 120px 90px;align-items:center;padding:10px 0;border-bottom:1px solid var(--t-border-rule);font-size:14px;">
+              <div>
+                <div style="font-weight:500;color:var(--t-text-primary);">${escapeHtml(c.name)} <span style="font-size:12.5px;color:var(--t-text-muted);font-weight:400;">· ${escapeHtml(c.role)}</span></div>
+                ${below ? `<span class="rt-badge warn" style="margin-top:3px;display:inline-block;">Ниже порога (${state.rubricThreshold})</span>` : `<span style="font-size:12px;color:var(--t-status-positive);">✓ Рекомендовать к интервью</span>`}
+              </div>
+              <div style="text-align:right;font-family:'IBM Plex Mono',monospace;color:var(--t-text-faint);">${c.score} / 100</div>
+              <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:700;color:var(--t-text-primary);">${next} / 100</div>
+              <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:600;color:${diffCol};">${diffStr}</div>
+            </div>`;
+        })
+        .join("");
+
+      panel.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <div>
+            <div class="rb-title">Как изменятся итоги (live)</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Меняйте веса метрик выше или порог — баллы кандидатов пересчитываются мгновенно.</div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--t-text-primary);font-weight:500;">
+            Порог рекомендации:
+            <input id="rb-thresh-inp" type="number" min="40" max="95" step="5" value="${state.rubricThreshold}" class="rb-weight-inp" />
+          </label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 120px 120px 90px;padding:6px 0;border-bottom:1px solid var(--t-border-default);font-size:12px;color:var(--t-text-faint);font-weight:600;text-transform:uppercase;">
+          <span>Кандидат</span>
+          <span style="text-align:right;">По стандарту</span>
+          <span style="text-align:right;">В этом профиле</span>
+          <span style="text-align:right;">Разница</span>
+        </div>
+        <div>${rows}</div>
+      `;
+
+      panel.querySelector("#rb-thresh-inp").addEventListener("change", (e) => {
+        state.rubricThreshold = Math.max(40, Math.min(95, parseInt(e.target.value, 10) || 75));
+        persistState();
+        renderLiveImpactCard();
+      });
+      impactCardSlot.appendChild(panel);
+    }
+
+    function renderRubricCard() {
+      const sum = state.rubricMetrics.reduce((acc, m) => acc + (parseInt(m.weight, 10) || 0), 0);
+      metricsCardSlot.innerHTML = "";
+      const card = document.createElement("div");
+      card.className = "rb-card";
+
+      const rowsHtml = state.rubricMetrics
+        .map((m, idx) => {
+          const info = CAT.metrics[m.name] || { short: "Метрика оценки" };
+          return `
+            <div class="rb-row">
+              <div class="rb-row-info">
+                <div class="rb-row-name-line">
+                  <span class="rb-row-name">${escapeHtml(m.name)}</span>
+                  <button class="q-badge-btn" data-rb-q="${escapeHtml(m.name)}" title="Описание, шкала и вопросы по метрике">?</button>
+                </div>
+                <div class="rb-row-short">${escapeHtml(info.short)}</div>
+              </div>
+              <div class="rb-weight-ctrl">
+                <button class="rb-step-btn" data-rb-dec="${idx}">−</button>
+                <input class="rb-weight-inp" type="number" min="0" max="100" step="5" value="${m.weight}" data-rb-inp="${idx}" />
+                <button class="rb-step-btn" data-rb-inc="${idx}">+</button>
+                <span style="font-size:13px;color:var(--t-text-faint);margin-left:2px;">%</span>
+                <button class="rb-del-btn" data-rb-del="${idx}" title="Убрать метрику">✕</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      card.innerHTML = `
+        <div class="rb-head">
+          <div class="rb-title">Метрики профиля (${state.rubricMetrics.length} / 7)</div>
+          <button class="cmp-open-link" id="rb-how-sum">Как считается итог</button>
+        </div>
+        <div>${rowsHtml}</div>
+        <div class="rb-footer">
+          <div>
+            ${sum === 100
+              ? `<span class="rb-sum-ok">✓ Сумма весов 100% — профиль можно сохранить</span>`
+              : `<span class="rb-sum-warn">Сумма весов ${sum}% (должно быть 100%)</span>`
+            }
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            ${sum !== 100 ? `<button class="rb-btn-outline" id="rb-balance">Выровнять до 100%</button>` : ""}
+            <button class="rb-btn-outline" id="rb-add-metric">+ Добавить метрику</button>
+          </div>
+        </div>
+      `;
+
+      card.querySelectorAll("[data-rb-q]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const nm = b.dataset.rbQ;
+          const found = state.rubricMetrics.find((x) => x.name === nm);
+          openMetricModal(nm, found ? { weight: found.weight } : null);
+        });
+      });
+      card.querySelectorAll("[data-rb-dec]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const i = +b.dataset.rbDec;
+          state.rubricMetrics[i].weight = Math.max(0, state.rubricMetrics[i].weight - 5);
+          persistState();
+          renderRubricCard();
+        });
+      });
+      card.querySelectorAll("[data-rb-inc]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const i = +b.dataset.rbInc;
+          state.rubricMetrics[i].weight = Math.min(100, state.rubricMetrics[i].weight + 5);
+          persistState();
+          renderRubricCard();
+        });
+      });
+      card.querySelectorAll("[data-rb-inp]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const i = +inp.dataset.rbInp;
+          state.rubricMetrics[i].weight = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+          persistState();
+          renderRubricCard();
+        });
+      });
+      card.querySelectorAll("[data-rb-del]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.rubricMetrics.length <= 1) {
+            showToast("В профиле должна остаться минимум 1 метрика");
+            return;
+          }
+          const removed = state.rubricMetrics.splice(+b.dataset.rbDel, 1)[0];
+          persistState();
+          renderRubricCard();
+          showToast(`Убрана метрика «${removed.name}»`);
+        });
+      });
+      const balBtn = card.querySelector("#rb-balance");
+      if (balBtn) {
+        balBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const n = state.rubricMetrics.length;
+          const base = Math.floor(100 / n);
+          let rem = 100 - base * n;
+          state.rubricMetrics.forEach((m) => {
+            m.weight = base + (rem > 0 ? 1 : 0);
+            if (rem > 0) rem--;
+          });
+          persistState();
+          renderRubricCard();
+          showToast("Веса автоматически выровнены до 100%");
+        });
+      }
+      card.querySelector("#rb-add-metric").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openLiveMetricLibraryModal(renderRubricCard);
+      });
+      card.querySelector("#rb-how-sum").addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.openOverlay("99:14184");
+      });
+
+      metricsCardSlot.appendChild(card);
+      renderLiveImpactCard();
+    }
+
+    const newProfBtn = root.querySelector('[data-nm="Кнопка / Новый профиль"]');
+    if (newProfBtn) {
+      newProfBtn.classList.add("is-clickable");
+      newProfBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.rubricMetrics = [
+          { name: "Постановка запроса", weight: 30 },
+          { name: "Проверка ответа ИИ", weight: 30 },
+          { name: "Граничные случаи", weight: 20 },
+          { name: "Понимание решения", weight: 20 }
+        ];
+        persistState();
+        renderRubricCard();
+        showToast("Создан новый профиль (4 метрики, 100%)");
+      });
+    }
+
+    renderRubricCard();
+  }
+
+  function enhanceStaticMetricLibraryModal(overlayRoot) {
+    overlayRoot.querySelectorAll('[data-nm^="Метрика / "]').forEach((box) => {
+      const nm = box.getAttribute("data-nm").replace("Метрика / ", "").trim();
+      if (!CAT.metrics[nm]) return;
+      const qBtn = document.createElement("button");
+      qBtn.className = "q-badge-btn";
+      qBtn.textContent = "?";
+      qBtn.title = `Описание, шкала и вопросы: ${nm}`;
+      qBtn.style.cssText = "position:absolute;right:12px;top:16px;z-index:20;";
+      qBtn.addEventListener("click", (e) => { e.stopPropagation(); openMetricModal(nm); });
+      box.appendChild(qBtn);
+    });
+    const searchBox = overlayRoot.querySelector('[data-nm="Поиск"] .fn-live-input');
+    if (searchBox) {
+      searchBox.addEventListener("focus", () => {
+        if (appApi) appApi.closeOverlay(true);
+        openLiveMetricLibraryModal();
+      });
+    }
+  }
+
+  // === 6. Live Search with Empty-State, Hiring State, Auth/Profile, 3.6 Answers ===
+  function enhanceLiveSearch(root) {
+    const searchWrap = root.querySelector('[data-nm="Поиск"]');
+    if (!searchWrap) return;
+    const inp = searchWrap.querySelector(".fn-live-input");
+    if (!inp) return;
+
+    const content = root.querySelector('[data-nm="Содержимое"]') || root;
+    let listBox = Array.from(content.querySelectorAll(".fn")).find((el) => {
+      const nm = el.getAttribute("data-nm") || "";
+      return nm.includes("Задачи банка") || nm.includes("Список") || nm.includes("Таблица");
+    });
+    if (!listBox) {
+      for (const b of Array.from(content.querySelectorAll(".fn"))) {
+        const directRows = Array.from(b.children).filter(
+          (ch) => ch.classList.contains("fn") && parseFloat(ch.style.width) > 700 && parseFloat(ch.style.height) >= 56 && parseFloat(ch.style.height) <= 95
+        );
+        if (directRows.length >= 3) { listBox = b; break; }
+      }
+    }
+    if (!listBox) return;
+
+    const rows = Array.from(listBox.children).filter((ch) => ch.classList.contains("fn") && parseFloat(ch.style.height) >= 48);
+    const origTops = rows.map((r) => parseFloat(r.style.top) || 0);
+    const rowStep = rows.length >= 2 ? origTops[1] - origTops[0] : 76;
+    const startY = origTops[0] || 0;
+
+    const emptyBox = document.createElement("div");
+    emptyBox.style.cssText =
+      "display:none;position:absolute;left:0;right:0;top:" + (startY + 12) + "px;padding:32px;text-align:center;border-radius:12px;border:1px dashed var(--t-border-default);color:var(--t-text-muted);font-size:14px;";
+    emptyBox.innerHTML = `<div style="margin-bottom:10px;">Ничего не найдено по вашему запросу</div><button class="rb-btn-outline" id="btn-clear-search">Сбросить поиск</button>`;
+    listBox.appendChild(emptyBox);
+    emptyBox.querySelector("#btn-clear-search").addEventListener("click", (e) => {
+      e.stopPropagation();
+      inp.value = "";
+      inp.dispatchEvent(new Event("input"));
+    });
+
+    inp.addEventListener("input", () => {
+      const q = inp.value.trim().toLowerCase();
+      let visIdx = 0;
+      rows.forEach((row) => {
+        const match = !q || row.textContent.toLowerCase().includes(q);
+        row.style.display = match ? "" : "none";
+        if (match) {
+          row.style.top = (startY + visIdx * rowStep) + "px";
+          visIdx++;
+        }
+      });
+      emptyBox.style.display = visIdx === 0 ? "block" : "none";
+    });
+  }
+
+  function enhanceCandidateReportExtras(root, screenId) {
+    const tabCand = root.querySelector('[data-nm="Вкладка / Путь кандидата"]');
+    const tabRef = root.querySelector('[data-nm="Вкладка / Эталонный путь"]');
+    const pathCard = root.querySelector('[data-nm="Путь решения"]');
+    if (tabCand && tabRef && pathCard) {
+      let refPanel = null;
+      const setTab = (mode) => {
+        const isRef = mode === "ref";
+        tabCand.style.borderBottomWidth = isRef ? "0px" : "2px";
+        tabCand.style.borderBottomColor = isRef ? "transparent" : "var(--t-action-primary)";
+        tabRef.style.borderBottomWidth = isRef ? "2px" : "0px";
+        tabRef.style.borderBottomColor = isRef ? "var(--t-action-primary)" : "transparent";
+
+        if (isRef) {
+          if (!refPanel) {
+            refPanel = document.createElement("div");
+            refPanel.className = "dyn-panel-overlay";
+            refPanel.style.top = (parseFloat(tabCand.parentElement.style.top || "180") + 52) + "px";
+            refPanel.style.left = "20px"; refPanel.style.right = "20px"; refPanel.style.bottom = "20px";
+            refPanel.innerHTML =
+              `<div style="font-size:13px;color:var(--t-text-muted);margin-bottom:4px;">Эталонный путь решения (5 шагов · ~13 мин):</div>` +
+              CAT.referencePath
+                .map((s) => `<div class="ws-log-row"><span class="ws-log-time">${escapeHtml(s.time)}</span><span style="color:var(--t-status-positive);font-weight:700;">✓</span><span style="color:var(--t-text-primary);">${escapeHtml(s.title)}</span></div>`)
+                .join("");
+            pathCard.appendChild(refPanel);
+          }
+          refPanel.style.display = "flex";
+        } else if (refPanel) {
+          refPanel.style.display = "none";
+        }
+      };
+      tabCand.classList.add("is-clickable");
+      tabRef.classList.add("is-clickable");
+      tabCand.addEventListener("click", (e) => { e.stopPropagation(); setTab("cand"); });
+      tabRef.addEventListener("click", (e) => { e.stopPropagation(); setTab("ref"); });
+    }
+
+    const addCommBtn = root.querySelector('[data-nm="Кнопка / Добавить комментарий"]');
+    if (addCommBtn) {
+      addCommBtn.classList.add("is-clickable");
+      addCommBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const card = addCommBtn.closest(".fn").parentElement;
+        const inp = card ? card.querySelector(".fn-live-input") : null;
+        const val = (inp && inp.value.trim()) || "Хорошая структура запросов; на интервью обсудить проверку ответа ИИ до вставки.";
+        if (inp) inp.value = "";
+        if (!state.candidateComments[screenId]) state.candidateComments[screenId] = [];
+        state.candidateComments[screenId].push(val);
+        persistState();
+        showToast("✓ Комментарий сохранён в отчёт кандидата");
+        if (appApi) appApi.reloadCurrent();
+      });
+    }
+
+    // Track Accept Assessment click
+    root.querySelectorAll('[data-nm*="Принять оценку"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.candidateDecisions[screenId] = "Оценка принята";
+        persistState();
+      });
+    });
+  }
+
+  function enhanceCandidatesListStatus(root) {
+    // Reflect persisted decisions/invites on 4.1 Кандидаты
+    const countAccepted = Object.keys(state.candidateDecisions).length;
+    const countInvited = state.invitedCandidates.length;
+    if (!countAccepted && !countInvited) return;
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    if (!content) return;
+    const banner = document.createElement("div");
+    banner.style.cssText =
+      "position:absolute;right:32px;top:36px;padding:6px 12px;border-radius:99px;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);font-size:12.5px;font-weight:500;";
+    const parts = [];
+    if (countAccepted) parts.push(`Решений принято: ${countAccepted}`);
+    if (countInvited) parts.push(`Новых приглашений: ${countInvited}`);
+    banner.textContent = "✓ " + parts.join(" · ");
+    content.appendChild(banner);
+  }
+
+  function enhanceInviteWizard(root) {
+    root.querySelectorAll('[data-nm*="Отправить приглашение"], [data-nm*="Пригласить"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const inputs = Array.from(root.querySelectorAll(".fn-live-input")).map((i) => i.value.trim()).filter(Boolean);
+        if (inputs.length) {
+          state.invitedCandidates.push({ label: inputs[0], date: nowHHMM() });
+          persistState();
+          showToast(`✓ Приглашение отправлено (${inputs[0]})`);
+        }
+      });
+    });
+  }
+
+  function enhancePostSubmitQuestions(root) {
+    // Screen 3.6 Два вопроса после сдачи: capture typed answers!
+    root.querySelectorAll('[data-nm*="Отправить"], [data-nm*="Завершить"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const vals = Array.from(root.querySelectorAll(".fn-live-input")).map((i) => i.value.trim()).filter(Boolean);
+        if (vals.length) {
+          state.interviewAnswers = vals;
+          persistState();
+          showToast("✓ Ответы на контрольные вопросы сохранены в отчёт");
+        }
+      });
+    });
+  }
+
+  function enhanceAuthAndProfile(root, screenId) {
+    const saveBtns = root.querySelectorAll('[data-nm="Кнопка / Сохранить"], [data-nm="Кнопка / Создать аккаунт"], [data-nm="Кнопка / Продолжить"], [data-nm="Кнопка / Войти"]');
+    saveBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const inputs = Array.from(root.querySelectorAll(".fn-live-input")).map((i) => i.value.trim()).filter(Boolean);
+        if (screenId === "1:3668") {
+          if (inputs[0]) {
+            state.userProfile.name = inputs[0];
+            state.userProfile.initials = inputs[0].split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+          }
+          if (inputs[1]) state.userProfile.team = inputs[1];
+          persistState();
+          syncSidebarAccount(root);
+          showToast("✓ Настройки профиля сохранены");
+        } else if (screenId === "1:1480" || screenId === "1:1534") {
+          if (inputs[0] && !inputs[0].includes("@")) {
+            state.userProfile.name = inputs[0];
+            state.userProfile.initials = inputs[0].split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+            persistState();
+          }
+        }
+      });
+    });
+  }
+
+  function enhanceTaskBankTabs(root) {
+    const tabsWrap = root.querySelector('[data-nm="Вкладки"]');
+    const listBox = root.querySelector('[data-nm="Задачи банка"]');
+    if (!tabsWrap || !listBox) return;
+
+    const tabs = Array.from(tabsWrap.querySelectorAll('[data-nm^="Вкладка / "]'));
+    const rows = Array.from(listBox.children).filter((ch) => ch.classList.contains("fn") && parseFloat(ch.style.height) >= 48);
+    const origTops = rows.map((r) => parseFloat(r.style.top) || 0);
+    const step = rows.length >= 2 ? origTops[1] - origTops[0] : 76;
+    const startY = origTops[0] || 0;
+
+    tabs.forEach((tab) => {
+      tab.classList.add("is-clickable");
+      const label = (tab.querySelector(".ft") || {}).textContent || "";
+      tab.addEventListener("click", (e) => {
+        e.stopPropagation();
+        tabs.forEach((t) => {
+          const act = t === tab;
+          t.style.borderBottomWidth = act ? "2px" : "0px";
+          t.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
+        });
+        const cat = label.trim().toLowerCase();
+        let vis = 0;
+        rows.forEach((row) => {
+          const match = cat === "все" || row.textContent.toLowerCase().includes(cat);
+          row.style.display = match ? "" : "none";
+          if (match) {
+            row.style.top = (startY + vis * step) + "px";
+            vis++;
+          }
+        });
+      });
+    });
+  }
+
+  function enhanceTaskEditor(root) {
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    if (!cols) return;
+    const leftCol = cols.firstElementChild;
+    const tabs = Array.from(root.querySelectorAll('[data-nm^="Вкладка / "]'));
+    let dynOverlay = null;
+
+    function switchEditorTab(name) {
+      tabs.forEach((t) => {
+        const lbl = ((t.querySelector(".ft") || {}).textContent || "").trim();
+        const act = lbl === name;
+        t.style.borderBottomWidth = act ? "2px" : "0px";
+        t.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
+      });
+      if (name === "Описание") {
+        if (dynOverlay) dynOverlay.style.display = "none";
+        return;
+      }
+      const info = CAT.editorTabs && CAT.editorTabs[name];
+      if (!info || !leftCol) return;
+      if (!dynOverlay) {
+        dynOverlay = document.createElement("div");
+        dynOverlay.className = "dyn-panel-overlay";
+        dynOverlay.style.top = "60px"; dynOverlay.style.left = "0"; dynOverlay.style.right = "0"; dynOverlay.style.bottom = "0";
+        leftCol.appendChild(dynOverlay);
+      }
+      let body = `<div style="font-size:13.5px;color:var(--t-text-muted);">${escapeHtml(info.subtitle)}</div>`;
+      if (info.files) {
+        body += info.files.map((f) => `<div><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:600;margin-bottom:6px;">${escapeHtml(f.name)} <span style="color:var(--t-text-faint);font-weight:400;">· ${escapeHtml(f.lines)}</span></div><div class="ws-code-box">${escapeHtml(f.code)}</div></div>`).join("");
+      } else if (info.steps) {
+        body += info.steps.map((s) => `<div class="ws-log-row"><span class="rm-q-num">${s.n}</span><span style="flex:1;color:var(--t-text-primary);">${escapeHtml(s.title)}</span><span style="font-size:12px;color:${s.done ? "var(--t-status-positive)" : "var(--t-status-warning)"};">${s.done ? "✓ Готов" : "Черновик"}</span></div>`).join("");
+      } else if (info.tests) {
+        body += info.tests.map((t) => `<div class="ws-log-row"><span style="color:var(--t-status-positive);font-weight:700;">✓</span><div style="flex:1;"><div style="font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:500;">${escapeHtml(t.name)}</div><div style="font-size:12.5px;color:var(--t-text-muted);margin-top:2px;">${escapeHtml(t.desc)}</div></div><span class="ml-in-profile">${escapeHtml(t.status)}</span></div>`).join("");
+      }
+      dynOverlay.innerHTML = body;
+      dynOverlay.style.display = "flex";
+    }
+
+    tabs.forEach((t) => {
+      t.classList.add("is-clickable");
+      const lbl = ((t.querySelector(".ft") || {}).textContent || "").trim();
+      t.addEventListener("click", (e) => { e.stopPropagation(); switchEditorTab(lbl); });
+    });
+
+    const mapCheck = {
+      "Пункт / Название и условие": "Описание",
+      "Пункт / Эталонное решение": "Эталонное решение",
+      "Пункт / Эталонный путь": "Эталонный путь",
+      "Пункт / Тесты": "Тесты"
+    };
+    Object.entries(mapCheck).forEach(([nm, targetTab]) => {
+      const el = root.querySelector(`[data-nm="${nm}"]`);
+      if (el) {
+        el.classList.add("is-clickable");
+        el.addEventListener("click", (e) => { e.stopPropagation(); switchEditorTab(targetTab); });
+      }
+    });
+
+    const draftBtn = root.querySelector('[data-nm="Кнопка / Сохранить черновик"]');
+    if (draftBtn) {
+      draftBtn.classList.add("is-clickable");
+      draftBtn.addEventListener("click", (e) => { e.stopPropagation(); showToast("✓ Черновик задачи сохранён"); });
+    }
+    const pubBtn = root.querySelector('[data-nm="Кнопка / Опубликовать"]');
+    if (pubBtn) {
+      pubBtn.classList.add("is-clickable");
+      pubBtn.addEventListener("click", (e) => { e.stopPropagation(); showToast("✓ Задача опубликована в банке задач"); });
+    }
+  }
+
+  // === 7. Command Palette (Ctrl+K) ===
+  function openCommandPalette() {
+    const bd = document.getElementById("cmdk-backdrop");
+    if (!bd) return;
+
+    const actions = [
+      { title: "Каталог задач (практика)", tag: "Экран", run: () => appApi.navigateTo("1:1671") },
+      { title: "Решение задачи · Агентская IDE (2.3)", tag: "IDE", run: () => appApi.navigateTo("1:3955") },
+      { title: "Разбор попытки · Радар и чат (2.4)", tag: "Отчёт", run: () => appApi.navigateTo("1:2542") },
+      { title: "Собеседование с таймером (3.5)", tag: "IDE", run: () => appApi.navigateTo("1:4039") },
+      { title: "Кандидаты (4.1)", tag: "Найм", run: () => appApi.navigateTo("1:4154") },
+      { title: "Отчёт · Алексей Морозов (78)", tag: "Отчёт", run: () => appApi.navigateTo("1:4757") },
+      { title: "Отчёт · Денис Ларин (92)", tag: "Отчёт", run: () => appApi.navigateTo("25:3577") },
+      { title: "Отчёт · Полина Орлова (82)", tag: "Отчёт", run: () => appApi.navigateTo("25:3851") },
+      { title: "Сравнение кандидатов · Общий радар (4.5)", tag: "Найм", run: () => appApi.navigateTo("65:8652") },
+      { title: "Банк задач (5.1)", tag: "Найм", run: () => appApi.navigateTo("1:5172") },
+      { title: "Редактор задачи (5.2)", tag: "Найм", run: () => appApi.navigateTo("1:5360") },
+      { title: "Конструктор оценки (5.3)", tag: "Метрики", run: () => appApi.navigateTo("1:5537") },
+      { title: "Открыть библиотеку 30 метрик", tag: "Метрики", run: () => openLiveMetricLibraryModal() },
+      { title: "Настроить LM Studio · Qwen 3.6 API", tag: "ИИ API", run: () => openLMStudioModal() },
+      { title: "Переключить светлую / тёмную тему", tag: "Тема", run: () => {
+        const curDark = document.getElementById("stage").classList.contains("theme-dark");
+        state.themeMode = curDark ? "light" : "dark";
+        persistState();
+        applyTheme(false);
+      }},
+      { title: "Сбросить все демо-данные", tag: "Сброс", run: resetDemo },
+      ...Object.keys(CAT.metrics).map((nm) => ({
+        title: `Метрика: ${nm}`,
+        tag: CAT.metrics[nm].group,
+        run: () => openMetricModal(nm)
+      }))
+    ];
+
+    let query = "";
+    let activeIdx = 0;
+
+    function closeCmdK() {
+      bd.classList.remove("open");
+      bd.innerHTML = "";
+    }
+
+    function renderCmdK() {
+      const q = query.trim().toLowerCase();
+      const matched = actions.filter((a) => !q || a.title.toLowerCase().includes(q) || a.tag.toLowerCase().includes(q)).slice(0, 14);
+      if (activeIdx >= matched.length) activeIdx = 0;
+
+      bd.innerHTML = `
+        <div class="cmdk-box" onclick="event.stopPropagation()">
+          <input id="cmdk-inp" class="cmdk-input" type="text" value="${escapeHtml(query)}" placeholder="Поиск по экранам, кандидатам, 30 метрикам, LM Studio…" />
+          <div class="cmdk-results">
+            ${matched.map((a, i) => `<button class="cmdk-item ${i === activeIdx ? "active" : ""}" data-ci="${i}"><span>${escapeHtml(a.title)}</span><span class="cmdk-tag">${escapeHtml(a.tag)}</span></button>`).join("")}
+            ${!matched.length ? `<div style="padding:18px;text-align:center;color:var(--t-text-muted);font-size:13.5px;">Ничего не найдено</div>` : ""}
+          </div>
+        </div>
+      `;
+      bd.classList.add("open");
+      const inp = bd.querySelector("#cmdk-inp");
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      inp.addEventListener("input", () => { query = inp.value; activeIdx = 0; renderCmdK(); });
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = Math.min(matched.length - 1, activeIdx + 1); renderCmdK(); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = Math.max(0, activeIdx - 1); renderCmdK(); }
+        else if (e.key === "Enter" && matched[activeIdx]) { e.preventDefault(); closeCmdK(); matched[activeIdx].run(); }
+        else if (e.key === "Escape") { e.preventDefault(); closeCmdK(); }
+      });
+      bd.querySelectorAll("[data-ci]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const act = matched[+btn.dataset.ci];
+          closeCmdK();
+          if (act) act.run();
+        });
+      });
+    }
+
+    bd.onclick = (e) => { if (e.target === bd) closeCmdK(); };
+    renderCmdK();
+  }
+
+  // Smooth brief calculation loader when transitioning from Finish Training modal -> 2.4 Report!
+  function runWithAnalysisLoader(targetScreenId) {
+    const loader = document.getElementById("calc-loader");
+    if (!loader || !appApi) {
+      if (appApi) appApi.navigateTo(targetScreenId);
+      return;
+    }
+    loader.classList.add("open");
+    setTimeout(() => {
+      loader.classList.remove("open");
+      appApi.navigateTo(targetScreenId, { transition: "dissolve" });
+    }, 680);
+  }
+
+  // === Master Lifecycle Hook ===
+  window.__PROTO_ENHANCE__ = {
+    init(api) {
+      appApi = api;
+      const backdrop = document.getElementById("rich-modal-backdrop");
+      if (backdrop) {
+        backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeRichModal(); });
+      }
+      window.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "л")) {
+          e.preventDefault();
+          openCommandPalette();
+        } else if (e.key === "Escape") {
+          closeRichModal();
+          const cmdk = document.getElementById("cmdk-backdrop");
+          if (cmdk) { cmdk.classList.remove("open"); cmdk.innerHTML = ""; }
+        }
+      });
+
+      const cBtn = document.getElementById("btn-corner-cmdk");
+      if (cBtn) cBtn.addEventListener("click", openCommandPalette);
+      const barCmdk = document.getElementById("btn-cmdk");
+      if (barCmdk) barCmdk.addEventListener("click", openCommandPalette);
+      const resetBtn = document.getElementById("btn-reset-demo");
+      if (resetBtn) resetBtn.addEventListener("click", resetDemo);
+    },
+
+    openCommandPalette,
+    resetDemo,
+
+    onScreenRender(screenId, rootEl, screenMeta) {
+      clearInterval(timerInterval);
+      applyTheme(screenMeta.dark);
+      bindGlobalThemeButtons(rootEl, screenMeta.dark);
+      syncSidebarAccount(rootEl);
+
+      // Reports with Radar + ? modals + Full AI Chat Transcript + Export
+      if (CAT.radarReports && CAT.radarReports[screenId]) {
+        injectSingleRadarHero(rootEl, screenId);
+        upgradeReportQuestionIcons(rootEl, screenId);
+        injectReportTranscriptCard(rootEl, screenId);
+      }
+      if (screenId === "99:14307" || screenId === "99:16164") {
+        injectAnnotatedCodeDiff(rootEl);
+      }
+      if (screenId === "65:8652") {
+        injectComparisonRadarHero(rootEl);
+      }
+      if (screenId === "1:3955" || screenId === "65:10492" || screenId === "1:4039") {
+        enhanceWorkspace(rootEl, screenId);
+      }
+      if (screenId === "1:5537" || screenId === "25:6871" || screenId === "25:6962") {
+        enhanceRubricBuilder(rootEl);
+      }
+      if (screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851") {
+        enhanceCandidateReportExtras(rootEl, screenId);
+      }
+      if (screenId === "1:4154") {
+        enhanceCandidatesListStatus(rootEl);
+      }
+      if (screenId === "1:4633" || screenId.startsWith("25:5")) {
+        enhanceInviteWizard(rootEl);
+      }
+      if (screenId === "1:3559") {
+        enhancePostSubmitQuestions(rootEl);
+      }
+      if (screenId === "1:5172") {
+        enhanceTaskBankTabs(rootEl);
+      }
+      if (screenId === "1:5360") {
+        enhanceTaskEditor(rootEl);
+      }
+      if (screenId === "1:3668" || screenId === "1:1424" || screenId === "1:1480" || screenId === "1:1534") {
+        enhanceAuthAndProfile(rootEl, screenId);
+      }
+
+      enhanceLiveSearch(rootEl);
+    },
+
+    onOverlayRender(modalId, modalEl) {
+      const libIds = ["99:8970", "99:9327", "99:9447", "99:9565", "99:9677", "99:9789", "99:9901"];
+      if (libIds.includes(modalId)) {
+        enhanceStaticMetricLibraryModal(modalEl);
+      }
+      // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
+      if (modalId === "1:4110") {
+        const ev = AI.evaluateDedupeCode(state.wsCode);
+        const userPromptsCount = state.wsMessages.filter((m) => m.role === "user").length;
+        modalEl.querySelectorAll(".ft").forEach((t) => {
+          const s = t.textContent.trim();
+          if (s.includes("22 из 22")) t.textContent = `${ev.passed} из ${ev.total}`;
+          else if (s === "2" && t.parentElement && t.parentElement.textContent.includes("Запуски")) t.textContent = String(state.wsRuns);
+          else if (s === "2" && t.parentElement && t.parentElement.textContent.includes("Запросов")) t.textContent = String(userPromptsCount);
+        });
+        const confirmBtn = modalEl.querySelector('[data-nm*="Завершить"]');
+        if (confirmBtn) {
+          const clone = confirmBtn.cloneNode(true);
+          confirmBtn.replaceWith(clone);
+          clone.classList.add("is-clickable");
+          clone.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (appApi) appApi.closeOverlay(true);
+            runWithAnalysisLoader("1:2542");
+          });
+        }
+      }
+    }
+  };
+})();

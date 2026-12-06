@@ -1,0 +1,18 @@
+# Local backend config & secrets
+backend_config.json
+.env
+.env.*
+
+# Python cache
+__pycache__/
+*.py[cod]
+.venv/
+
+# Raw Figma source exports
+*.fig
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
