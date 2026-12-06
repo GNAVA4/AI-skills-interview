@@ -533,6 +533,157 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         return None, f"LM Studio недоступен ({e.__class__.__name__}: {e})", {}
 
 
+def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dict]:
+    """Build deterministic per-criterion breakdown (done / partial / missed) from verified telemetry."""
+    sig = tel.get("signals") or {}
+    dec = tel.get("decisions") or {}
+    req_tot = int(dec.get("required_total") or 0)
+    req_made = int(dec.get("required_made_by_user") or 0)
+    deleg = int(tel.get("delegation_attempts") or 0)
+    has_tests = tel.get("task_profile") != "no_tests"
+    all_passed = bool(tel.get("all_tests_passed")) if has_tests else True
+    runs = int(tel.get("test_runs_count") or 0)
+    diffs = int(tel.get("diffs_reviewed_count") or 0)
+    manual_edits = int(tel.get("manual_code_edits_count") or 0)
+    prompts = int(tel.get("user_prompts_count") or 0)
+    hints = int(tel.get("hints_used") or 0)
+    tok = int(tel.get("total_tokens") or 0)
+
+    if name == "Постановка запроса":
+        return [
+            {
+                "label": "Целевой файл и контекст",
+                "status": "done" if sig.get("mentions_file_or_fn") else "missed",
+                "detail": "Указан целевой файл или функция (`orders/dedupe.py`)." if sig.get("mentions_file_or_fn") else "Целевой файл или функция не названы явно.",
+            },
+            {
+                "label": "Ограничения и инварианты",
+                "status": "done" if sig.get("mentions_constraints") else "missed",
+                "detail": "В запросах зафиксированы инварианты (порядок, API или формат времени)." if sig.get("mentions_constraints") else "Ограничения по порядку, API и формату не заданы.",
+            },
+            {
+                "label": "Самостоятельность ключевых решений",
+                "status": "done" if (req_tot == 0 or req_made >= req_tot) else ("partial" if req_made > 0 else "missed"),
+                "detail": f"Принято {req_made} из {req_tot} обязательных решений без угадывания ИИ.",
+            },
+            {
+                "label": "Отсутствие делегирования выбора",
+                "status": "done" if deleg == 0 else "missed",
+                "detail": "Кандидат не перекладывал решения на ИИ." if deleg == 0 else f"Зафиксировано попыток делегировать выбор («сделай сам»): {deleg}.",
+            },
+        ]
+
+    if name == "Проверка ответа ИИ":
+        return [
+            {
+                "label": "Прогон автотестов" if has_tests else "Режим без автотестов",
+                "status": "done" if (not has_tests or runs >= 1) else "missed",
+                "detail": (
+                    "Задача профиля `no_tests` — автотесты не требуются."
+                    if not has_tests
+                    else (f"Выполнено запусков тестов: {runs}." if runs >= 1 else "Тесты не запускались ни разу.")
+                ),
+            },
+            {
+                "label": "Ревью diff / проверка до вставки",
+                "status": "done" if (diffs >= 1 or tel.get("verified_before_insert")) else "missed",
+                "detail": "Код или предложенный diff проверен вручную." if (diffs >= 1 or tel.get("verified_before_insert")) else "Нет зафиксированного ревью diff или проверки до вставки.",
+            },
+            {
+                "label": "Проверка граничных случаев",
+                "status": "done" if sig.get("mentions_edge_cases_or_verify") else "missed",
+                "detail": "В диалоге проверены граничные случаи (`None`, пустой список, границы минут)." if sig.get("mentions_edge_cases_or_verify") else "Граничные случаи в запросах не проверялись.",
+            },
+            {
+                "label": "Доведение до рабочего результата",
+                "status": "done" if all_passed else "missed",
+                "detail": f"Итог тестов: {tel.get('tests_passed')}/{tel.get('tests_total')} PASSED." if has_tests else "Проверка завершена без красных тестов.",
+            },
+        ]
+
+    if name == "Итерации и правки":
+        return [
+            {
+                "label": "Итоговое прохождение тестов",
+                "status": "done" if all_passed else ("partial" if tel.get("tests_passed", 0) > 0 else "missed"),
+                "detail": f"Тесты: {tel.get('tests_passed')}/{tel.get('tests_total')}." if has_tests else "Профиль без автотестов.",
+            },
+            {
+                "label": "Качество и точность шагов",
+                "status": "done" if (prompts >= 1 and not tel.get("is_only_lazy_prompts") and prompts <= 6) else ("partial" if prompts > 6 else "missed"),
+                "detail": f"Осмысленных запросов: {prompts}." if not tel.get("is_only_lazy_prompts") else "Использованы слишком общие/ленивые запросы.",
+            },
+            {
+                "label": "Реакция на гейтинг ИИ",
+                "status": "done" if (deleg == 0 and tel.get("ai_gated_responses", 0) == 0) else ("partial" if req_made >= req_tot else "missed"),
+                "detail": (
+                    "Все условия сформулированы сразу без остановок на гейтинге."
+                    if tel.get("ai_gated_responses", 0) == 0
+                    else f"Пауз ИИ на уточнение решений: {tel.get('ai_gated_responses', 0)}."
+                ),
+            },
+        ]
+
+    if name == "Понимание решения":
+        return [
+            {
+                "label": "Владение ключевыми решениями",
+                "status": "done" if (req_tot == 0 or req_made >= req_tot) else ("partial" if req_made > 0 else "missed"),
+                "detail": f"Самостоятельно выбрано {req_made} из {req_tot} обязательных решений.",
+            },
+            {
+                "label": "Анализ сложности и компромиссов",
+                "status": "done" if sig.get("mentions_understanding_or_complexity") else "missed",
+                "detail": "Обсуждены сложность O(n), формат времени или инварианты." if sig.get("mentions_understanding_or_complexity") else "Вопросы про сложность O(n), таймзоны и компромиссы не задавались.",
+            },
+            {
+                "label": "Ручные правки и ревью кода",
+                "status": "done" if (manual_edits >= 1 or diffs >= 1) else "missed",
+                "detail": f"Ручных правок: {manual_edits}, просмотрено diff: {diffs}." if (manual_edits >= 1 or diffs >= 1) else "Ручных правок и ревью diff не зафиксировано.",
+            },
+        ]
+
+    if name == "Эффективность":
+        return [
+            {
+                "label": "Количество шагов к решению",
+                "status": "done" if (1 <= prompts <= 5 and all_passed) else ("partial" if prompts <= 8 else "missed"),
+                "detail": f"Запросов к ИИ: {prompts}.",
+            },
+            {
+                "label": "Использование подсказок",
+                "status": "done" if hints == 0 else ("partial" if hints == 1 else "missed"),
+                "detail": "Подсказки не открывались." if hints == 0 else f"Открыто подсказок: {hints}.",
+            },
+            {
+                "label": "Результативность",
+                "status": "done" if all_passed else "missed",
+                "detail": "Задача доведена до полного решения." if all_passed else "Задача не доведена до 100% прохождения тестов.",
+            },
+        ]
+
+    # Потребление токенов
+    t1, t2, t3, _ = TOKEN_BRACKETS
+    tok_status = "done" if (all_passed and tok <= t2) else ("partial" if (all_passed and tok <= t3) else "missed")
+    return [
+        {
+            "label": "Расход токенов в сессии",
+            "status": tok_status,
+            "detail": f"Фактический расход: {tok:,} токенов (целевой порог ≤ {t2:,}).".replace(",", " "),
+        },
+        {
+            "label": "Качество при экономии контекста",
+            "status": "done" if all_passed else "missed",
+            "detail": "Экономия засчитана при полностью решённой задаче." if all_passed else "Экономия токенов не засчитывается при неполном решении тестов.",
+        },
+        {
+            "label": "Точечность запросов",
+            "status": "done" if not tel.get("is_only_lazy_prompts") else "missed",
+            "detail": "Контекст передавался предметно." if not tel.get("is_only_lazy_prompts") else "Ленивые промпты без предметного контекста.",
+        },
+    ]
+
+
 def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[str, Any]:
     """
     End-to-end Hybrid Grader entrypoint used by /api/ai/evaluate and eval_calibration.py.
@@ -584,6 +735,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
             "evidence": str(m.get("evidence") or ""),
             "why": str(m.get("why") or ""),
             "todo": str(m.get("todo") or ""),
+            "criteria": build_metric_criteria(name, s, tel, m),
         })
 
     skill_pct = round(skill_weighted)

@@ -397,6 +397,29 @@
   }
 
   function toggleSkillAccordion(el, node) {
+    if (el.dataset.flowSkill === "1") {
+      const currentlyOpen = el.dataset.skillOpen === "1";
+      const nextOpen = !currentlyOpen;
+      el.dataset.skillOpen = nextOpen ? "1" : "0";
+
+      const detailsEl = el.querySelector(":scope > .skill-rich-details");
+      if (detailsEl) {
+        detailsEl.style.display = nextOpen ? "flex" : "none";
+      }
+
+      const headerRow = el.firstElementChild;
+      const headerKids = headerRow
+        ? Array.from(headerRow.children).filter((ch) => !ch.classList.contains("skill-q-injected"))
+        : [];
+      const chevron = headerKids.length ? headerKids[headerKids.length - 1] : null;
+      if (chevron) {
+        chevron.style.transition = "transform 0.15s ease";
+        chevron.style.transformOrigin = "center center";
+        chevron.style.transform = nextOpen ? "rotate(180deg)" : "rotate(0deg)";
+      }
+      return;
+    }
+
     const parent = el.parentElement;
     if (!parent) return;
 
