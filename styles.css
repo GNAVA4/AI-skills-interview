@@ -592,11 +592,13 @@ body.page-dark {
   border-radius: 14px;
   background: var(--t-bg-sheet);
   border: 1px solid var(--t-border-default);
-  padding: 22px 28px;
+  padding: 22px 24px;
   display: grid;
-  grid-template-columns: 1fr 470px;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 520px);
+  gap: 20px;
   align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
 }
 
@@ -609,6 +611,7 @@ body.page-dark {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .rh-meta {
@@ -659,6 +662,30 @@ body.page-dark {
   align-items: center;
   justify-content: center;
   height: 232px;
+  min-width: 0;
+  overflow: visible;
+}
+
+.ws-msg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.ws-msg-badge.warn {
+  background: var(--t-pill-warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--t-pill-warning-ink, #b45309);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.ws-msg-badge.ok {
+  background: var(--t-pill-positive-bg, rgba(16, 185, 129, 0.12));
+  color: var(--t-pill-positive-ink, #047857);
+  border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
 .rh-svg {

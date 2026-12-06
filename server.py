@@ -20,17 +20,22 @@ import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from assistant import apply_gate, load_task_spec, run_assistant_turn
+from grader import grade_attempt_with_llm
+from tasks.orders_dedupe.runner import run_real_tests
+
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "backend_config.json"
+STARTER_DEDUPE_FILE = BASE_DIR / "tasks" / "orders_dedupe" / "orders" / "dedupe.py"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8765"))
 
 DEFAULT_AI_CONFIG = {
-    "provider": "stub",  # "stub" | "lmstudio"
+    "provider": "lmstudio",  # "lmstudio" | "stub"
     "baseUrl": "http://127.0.0.1:1234/v1",
-    "model": "qwen3.6",
+    "model": "qwen3.6-35b-a3b",
     "apiKey": "lm-studio",
-    "temperature": 0.25,
+    "temperature": 0.2,
 }
 
 
@@ -357,6 +362,27 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json({"ok": True, "backend": "python-local", "config": cfg, "lmStudio": lm})
         if path == "/api/ai/config":
             return self._send_json(load_ai_config())
+        if path == "/api/task/starter":
+            code = STARTER_DEDUPE_FILE.read_text(encoding="utf-8") if STARTER_DEDUPE_FILE.exists() else ""
+            spec = load_task_spec()
+            public_decisions = [
+                {
+                    "id": d["id"],
+                    "title": d["title"],
+                    "question": d["question"],
+                    "options": d["options"],
+                    "required": bool(d.get("required")),
+                }
+                for d in spec.get("decisions", [])
+            ]
+            return self._send_json({
+                "ok": True,
+                "file": spec.get("file", "orders/dedupe.py"),
+                "code": code,
+                "taskProfile": spec.get("taskProfile", "debug_existing"),
+                "brief": spec.get("brief", ""),
+                "decisions": public_decisions,
+            })
         return super().do_GET()
 
     def do_POST(self):
@@ -375,11 +401,11 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json(probe_lm_studio(url))
 
         if path == "/api/workspace/run-tests":
-            res = evaluate_dedupe_code(body.get("code", ""))
+            res = run_real_tests(body.get("code", ""))
             return self._send_json(res)
 
         if path == "/api/ai/evaluate":
-            res = evaluate_attempt_backend(body)
+            res = grade_attempt_with_llm(body, load_ai_config())
             return self._send_json(res)
 
         if path == "/api/ai/chat":
@@ -399,94 +425,74 @@ class AppHandler(SimpleHTTPRequestHandler):
         history = body.get("history", [])
         current_code = body.get("currentCode", "")
         agent_mode = body.get("agentMode", "approve")
+        spec = load_task_spec()
+        profile = body.get("taskProfile") or spec.get("taskProfile", "debug_existing")
+        user_texts = [
+            str(m.get("text", "")).strip()
+            for m in (history or [])
+            if m.get("role") == "user" and str(m.get("text", "")).strip()
+        ]
+        if str(prompt or "").strip():
+            user_texts.append(str(prompt).strip())
 
         # === REAL LM STUDIO PROXY BRANCH (when provider == 'lmstudio') ===
         if cfg.get("provider") == "lmstudio":
-            url = cfg["baseUrl"].rstrip("/") + "/chat/completions"
-            sys_prompt = (
-                f"Ты ИИ-помощник разработчика в тренажёре промптинга (режим: {agent_mode}). "
-                "Задача: дедупликация заказов в orders/dedupe.py по (user_id, sku, created_at до минуты) с сохранением порядка и API. "
-                f"Текущий orders/dedupe.py:\n```python\n{current_code}\n```\n"
-                "Отвечай кратко на русском. Если предлагаешь правку файла, дай полный обновлённый код функции deduplicate_orders в блоке ```python ... ```."
-            )
-            api_msgs = [{"role": "system", "content": sys_prompt}]
-            for m in history[-6:]:
-                api_msgs.append({
-                    "role": "user" if m.get("role") == "user" else "assistant",
-                    "content": str(m.get("text", "")),
-                })
-            api_msgs.append({"role": "user", "content": prompt})
-
-            req_data = json.dumps({
-                "model": cfg.get("model", "qwen3.6"),
-                "messages": api_msgs,
-                "temperature": cfg.get("temperature", 0.25),
-                "stream": True,
-            }).encode("utf-8")
-
-            req = urllib.request.Request(
-                url,
-                data=req_data,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {cfg.get('apiKey', 'lm-studio')}",
-                },
-                method="POST",
-            )
             try:
-                full_text = ""
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    for raw_line in resp:
-                        line = raw_line.decode("utf-8", errors="replace").strip()
-                        if not line.startswith("data:"):
-                            continue
-                        payload = line[5:].strip()
-                        if payload == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(payload)
-                            delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content", "")
-                            if delta:
-                                full_text += delta
-                                self._sse_event("token", {"text": full_text})
-                        except Exception:
-                            pass
-
-                code = extract_python_block(full_text)
-                clean_text = re.sub(r"```(?:python|py)?[\s\S]*?```", "", full_text, flags=re.I).strip() or full_text
-                self._sse_event("done", {
-                    "text": clean_text,
-                    "code": code,
-                    "snippet": code,
-                    "toolSummary": f"Правка orders/dedupe.py от {cfg.get('model', 'qwen3.6')}" if code else None,
-                    "source": f"Backend → LM Studio ({cfg.get('model', 'qwen3.6')})",
-                })
+                res = run_assistant_turn(
+                    cfg,
+                    history,
+                    prompt,
+                    current_code,
+                    agent_mode,
+                    on_token=lambda t: self._sse_event("token", {"text": t}),
+                    task_profile=profile,
+                )
+                self._sse_event("done", res)
                 return
             except Exception:
-                # Graceful fallback to backend stub with notice
+                # Graceful fallback to backend stub with decision gate applied
                 plan = build_stub_agent_reply(prompt)
-                fallback_text = "[Бэкенд: LM Studio не запущен — ответ заглушки] " + plan["text"]
+                gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
+                fallback_text = "[Бэкенд: LM Studio не запущен — ответ заглушки] " + gated_stub["text"]
                 acc = ""
                 for i, w in enumerate(fallback_text.split(" ")):
                     acc += (" " if i else "") + w
                     self._sse_event("token", {"text": acc})
                     time.sleep(0.015)
-                self._sse_event("done", {**plan, "text": acc, "source": "Backend Stub (LM Studio offline)"})
+                self._sse_event("done", {
+                    **plan,
+                    "text": acc,
+                    "code": gated_stub["code"],
+                    "snippet": gated_stub["code"],
+                    "toolSummary": plan.get("toolSummary") if gated_stub["code"] else None,
+                    "source": "Backend Stub (LM Studio offline)",
+                    "gated": gated_stub["gated"],
+                    "pendingDecisions": gated_stub["pendingDecisions"],
+                    "decisionsMade": gated_stub["decisionsMade"],
+                })
                 return
 
-        # === BACKEND STUB STREAMING BRANCH (default) ===
+        # === BACKEND STUB STREAMING BRANCH (default fallback) ===
         plan = build_stub_agent_reply(prompt)
+        gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
         acc = ""
-        for i, w in enumerate(plan["text"].split(" ")):
+        for i, w in enumerate(gated_stub["text"].split(" ")):
             acc += (" " if i else "") + w
             self._sse_event("token", {"text": acc})
             time.sleep(0.018)
         in_tok = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
-        out_tok = 180 + int((len(plan["text"]) + len(plan.get("code") or "")) * 0.45)
+        out_tok = 180 + int((len(gated_stub["text"]) + len(gated_stub.get("code") or "")) * 0.45)
         self._sse_event("done", {
             **plan,
+            "text": acc,
+            "code": gated_stub["code"],
+            "snippet": gated_stub["code"],
+            "toolSummary": plan.get("toolSummary") if gated_stub["code"] else None,
             "source": "Backend Stub · Qwen 3.6 API",
             "usage": {"input": in_tok, "output": out_tok, "total": in_tok + out_tok},
+            "gated": gated_stub["gated"],
+            "pendingDecisions": gated_stub["pendingDecisions"],
+            "decisionsMade": gated_stub["decisionsMade"],
         })
 
 

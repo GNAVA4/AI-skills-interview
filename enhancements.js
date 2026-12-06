@@ -2,44 +2,26 @@
   const CAT = window.__METRICS_CATALOG__;
   const AI = window.__AI_CLIENT__;
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const STORAGE_KEY = "proto_product_state_v2";
+  const STORAGE_KEY = "proto_product_state_rd1";
 
   const DEFAULT_STATE = {
     themeMode: "auto",
     userProfile: { name: "Алексей Волков", team: "Команда «Заказы»", initials: "АВ" },
     rubricMetrics: [
-      { name: "Постановка запроса", weight: 25 },
+      { name: "Постановка запроса", weight: 20 },
       { name: "Проверка ответа ИИ", weight: 25 },
       { name: "Итерации и правки", weight: 20 },
       { name: "Понимание решения", weight: 15 },
-      { name: "Эффективность", weight: 15 }
+      { name: "Эффективность", weight: 10 },
+      { name: "Потребление токенов", weight: 10 }
     ],
     rubricThreshold: 75,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
-    wsMessages: [
-      { time: "02:10", role: "user", mode: "Ручной", text: "Убери дубликаты в orders/dedupe.py" },
-      {
-        time: "02:28",
-        role: "ai",
-        text: "Храню ключи уже встреченных заказов и пропускаю повторы. Порядок сохраняется.",
-        code: 'key = (o["user_id"], o["sku"], o["created_at"])',
-        inserted: true,
-        badge: { kind: "warn", text: "⚠ Вставлено без проверки" }
-      },
-      { time: "11:15", role: "user", mode: "Ручной", text: "Тест про одну минуту падает" },
-      {
-        time: "11:30",
-        role: "ai",
-        text: "Время хранится с секундами, поэтому ключи не совпадают. Обрежу время до минуты.",
-        code: 'ts_minute = str(o.get("created_at") or "")[:16]\nkey = (o["user_id"], o["sku"], ts_minute)',
-        inserted: true,
-        badge: { kind: "ok", text: "✓ Проверено тестами" }
-      }
-    ],
+    wsMessages: [],
     wsCode: CAT.workspace.files[0].code,
-    wsLog: CAT.workspace.initialLog.map((x) => ({ ...x })),
-    wsRuns: 2,
-    wsTokens: { input: 2610, output: 1230 },
+    wsLog: [],
+    wsRuns: 0,
+    wsTokens: { input: 0, output: 0 },
     wsHintIdx: 1,
     wsActiveTab: "tests",
     wsActiveFile: 0,
@@ -48,6 +30,8 @@
     wsVerifiedBeforeInsert: false,
     wsManualReviewed: false,
     wsEditedManually: false,
+    wsLastTestResult: null,
+    wsLastEvaluation: null,
     candidateComments: {},
     candidateDecisions: {},
     invitedCandidates: [],
@@ -245,6 +229,9 @@
       const formulaTxt = attemptInfo.weight
         ? `Вклад в навыковый балл: (${attemptInfo.score} / ${attemptInfo.max || 5}) × ${attemptInfo.weight}% = ${Math.round((attemptInfo.score / (attemptInfo.max || 5)) * attemptInfo.weight)} п.`
         : "";
+      const evidenceHtml = attemptInfo.evidence
+        ? `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--t-bg-subtle);border-left:3px solid ${col};font-size:12.5px;line-height:18px;color:var(--t-text-primary);"><span style="font-weight:600;color:var(--t-text-faint);display:block;font-size:11px;margin-bottom:2px;">Доказательство из сессии (LLM Judge)</span>${fmtText(attemptInfo.evidence)}</div>`
+        : "";
       const whyHtml = attemptInfo.why
         ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--t-border-default);font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtText(attemptInfo.why)}</div>`
         : "";
@@ -261,6 +248,7 @@
             </div>
             <div style="font-size:24px;font-weight:700;color:${col};flex-shrink:0;">${attemptInfo.score} / ${attemptInfo.max || 5}</div>
           </div>
+          ${evidenceHtml}
           ${whyHtml}
           ${todoHtml}
         </div>`;
@@ -449,35 +437,38 @@
   }
 
   function getEffectiveReport(screenId) {
-    // On 2.4 Разбор попытки, if user interacted in 2.3, compute LIVE dynamic evaluation!
-    if ((screenId === "1:2542" || screenId === "99:15900") && state.wsDirty && AI) {
-      return AI.computeAttemptEvaluation({
-        code: state.wsCode,
-        messages: state.wsMessages,
-        log: state.wsLog,
-        runs: state.wsRuns,
-        tokens: state.wsTokens,
-        hintIdx: state.wsHintIdx,
-        agentMode: state.wsAgentMode,
-        verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
-        manualReviewed: state.wsManualReviewed,
-        editedCodeManually: state.wsEditedManually,
-        dirty: state.wsDirty
-      });
+    // On 2.4 Разбор попытки, prefer real backend/Qwen 3.6 evaluation when available!
+    if (screenId === "1:2542" || screenId === "99:15900") {
+      if (state.wsLastEvaluation) return state.wsLastEvaluation;
+      if (state.wsDirty && AI) {
+        return AI.computeAttemptEvaluation({
+          code: state.wsCode,
+          messages: state.wsMessages,
+          log: state.wsLog,
+          runs: state.wsRuns,
+          tokens: state.wsTokens,
+          hintIdx: state.wsHintIdx,
+          agentMode: state.wsAgentMode,
+          verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
+          manualReviewed: state.wsManualReviewed,
+          editedCodeManually: state.wsEditedManually,
+          dirty: state.wsDirty
+        });
+      }
     }
     return CAT.radarReports ? CAT.radarReports[screenId] : null;
   }
 
   function buildSingleRadarSvg(report) {
-    const W = 456, H = 236, cx = 228, cy = 122, maxR = 76;
+    const W = 540, H = 236, cx = 270, cy = 122, maxR = 76;
     const axes = report.axes;
     const N = axes.length;
 
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("class", "rh-svg");
-    svg.setAttribute("width", String(W));
-    svg.setAttribute("height", String(H));
+    svg.setAttribute("width", "100%");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.style.cssText = "max-width:540px;height:auto;display:block;";
 
     for (let ring = 1; ring <= 5; ring++) {
       const r = (maxR * ring) / 5;
@@ -512,13 +503,23 @@
     dataPoly.setAttribute("stroke-linejoin", "round");
     svg.appendChild(dataPoly);
 
-    const labelOffsets = [
-      { dx: 0, dy: -16, anchor: "middle" },
-      { dx: 14, dy: -2, anchor: "start" },
-      { dx: 12, dy: 14, anchor: "start" },
-      { dx: -12, dy: 14, anchor: "end" },
-      { dx: -14, dy: -2, anchor: "end" }
-    ];
+    const labelOffsets =
+      N === 6
+        ? [
+            { dx: 0, dy: -16, anchor: "middle" },
+            { dx: 14, dy: -4, anchor: "start" },
+            { dx: 14, dy: 10, anchor: "start" },
+            { dx: 0, dy: 18, anchor: "middle" },
+            { dx: -14, dy: 10, anchor: "end" },
+            { dx: -14, dy: -4, anchor: "end" }
+          ]
+        : [
+            { dx: 0, dy: -16, anchor: "middle" },
+            { dx: 14, dy: -2, anchor: "start" },
+            { dx: 12, dy: 14, anchor: "start" },
+            { dx: -12, dy: 14, anchor: "end" },
+            { dx: -14, dy: -2, anchor: "end" }
+          ];
 
     dataPts.forEach(([x, y, ax], i) => {
       const col = scoreColorVar(ax.score, ax.max);
@@ -529,6 +530,7 @@
           max: ax.max,
           weight: ax.weight,
           candidate: report.candidate,
+          evidence: ax.evidence,
           why: ax.why,
           todo: ax.todo
         });
@@ -605,8 +607,40 @@
         el.textContent = `Итог ${report.score} = навыки ${report.skillPct} × ⅔ + тесты ${report.testPct} × ⅓`;
       }
     });
-    // Update the 5 skill rows' numeric score label & bars
-    const skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    // Update skill rows' numeric score label & bars; clone last row if report has 6 axes (e.g. Потребление токенов)
+    let skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    if (skillRows.length > 0 && report.axes.length > skillRows.length) {
+      const templateRow = skillRows[skillRows.length - 1];
+      const listParent = templateRow.parentElement;
+      const rowH = parseFloat(templateRow.style.height) || 49;
+      let nextTop = (parseFloat(templateRow.style.top) || 0) + rowH;
+      const extraCount = report.axes.length - skillRows.length;
+      for (let ei = skillRows.length; ei < report.axes.length; ei++) {
+        const ax = report.axes[ei];
+        const cloned = templateRow.cloneNode(true);
+        cloned.setAttribute("data-nm", `Навык / ${ax.name}`);
+        cloned.style.top = nextTop + "px";
+        // Update title text inside headerRow
+        const hdr = cloned.firstElementChild;
+        if (hdr) {
+          const titleEl = Array.from(hdr.querySelectorAll(".ft")).find((t) => !/^\d\/5$/.test(t.textContent.trim()));
+          if (titleEl) titleEl.textContent = ax.name;
+          const oldQ = hdr.querySelector(".skill-q-injected");
+          if (oldQ) oldQ.remove();
+        }
+        if (listParent) listParent.appendChild(cloned);
+        nextTop += rowH;
+      }
+      if (listParent && parseFloat(listParent.style.height)) {
+        listParent.style.height = (parseFloat(listParent.style.height) + extraCount * rowH) + "px";
+        const cardParent = listParent.parentElement;
+        if (cardParent && parseFloat(cardParent.style.height)) {
+          cardParent.style.height = (parseFloat(cardParent.style.height) + extraCount * rowH) + "px";
+        }
+      }
+      skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    }
+
     skillRows.forEach((row, idx) => {
       const ax = report.axes[idx];
       if (!ax) return;
@@ -615,8 +649,12 @@
         if (/^\d\/5$/.test(txt)) {
           t.textContent = `${ax.score}/5`;
           t.style.color = ax.score <= 2 ? "var(--t-status-negative)" : "var(--t-text-primary)";
+        } else if (ax.why && txt.startsWith("Почему такая оценка.")) {
+          t.textContent = "Почему такая оценка. " + ax.why;
+        } else if (ax.todo && txt.startsWith("Что сделать.")) {
+          t.textContent = "Что сделать. " + ax.todo;
         } else if (idx === 1 && ax.score >= 4 && txt.startsWith("Почему такая оценка.")) {
-          t.textContent = "Почему такая оценка. Вы проверили код тестами и ревью до финальной сдачи — все 22 теста прошли.";
+          t.textContent = "Почему такая оценка. Вы проверили код тестами и ревью до финальной сдачи.";
         } else if (idx === 1 && ax.score >= 4 && txt.startsWith("Что сделать.")) {
           t.textContent = "Что сделать. Отличная привычка — продолжайте проверять граничные случаи до интеграции.";
         }
@@ -708,15 +746,15 @@
       <div class="rh-radar-wrap"></div>
     `;
 
-    // Enrich report.axes with personalized why/todo from screen skill nodes so Radar clicks show it too!
+    // Enrich report.axes with personalized why/todo from screen skill nodes only if not already provided by LLM Judge!
     const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
     if (screenObj && screenObj.root) {
       const trs = [];
       findSkillPropsInTree(screenObj.root, trs);
       report.axes.forEach((ax, i) => {
         if (trs[i]) {
-          ax.why = trs[i].why || ax.why;
-          ax.todo = trs[i].todo || ax.todo;
+          ax.why = ax.why || trs[i].why;
+          ax.todo = ax.todo || trs[i].todo;
         }
       });
     }
@@ -1198,8 +1236,9 @@
           max: ax.max,
           weight: ax.weight,
           candidate: report.candidate,
-          why: r.why,
-          todo: r.todo
+          evidence: ax.evidence,
+          why: ax.why || r.why,
+          todo: ax.todo || r.todo
         });
       });
       headerRow.appendChild(qBtn);
@@ -1436,8 +1475,12 @@
       renderRightPane();
     }
 
-    function runTestsSuite(fromAgent) {
-      const ev = AI.evaluateDedupeCode(state.wsCode);
+    async function runTestsSuite(fromAgent) {
+      showToast("⏳ Запуск реальных Python-тестов...");
+      const ev = AI.runTestsBackend
+        ? await AI.runTestsBackend(state.wsCode)
+        : AI.evaluateDedupeCode(state.wsCode);
+      state.wsLastTestResult = ev;
       state.wsRuns++;
       state.wsDirty = true;
       if (!fromAgent) state.wsVerifiedBeforeInsert = true;
@@ -1471,6 +1514,12 @@
         b.className = "ws-msg-ai";
         const srcTag = m.source ? ` · ${escapeHtml(m.source)}` : "";
         b.innerHTML = `<div class="ws-ai-who">ИИ-помощник${srcTag}</div><div class="ws-ai-text">${fmtText(m.text)}</div>`;
+        if (m.badge && m.badge.text) {
+          const badgeEl = document.createElement("div");
+          badgeEl.className = "ws-msg-badge " + (m.badge.kind === "ok" ? "ok" : "warn");
+          badgeEl.textContent = m.badge.text;
+          b.appendChild(badgeEl);
+        }
 
         // Agentic tool-call UI vs Manual insert UI
         if (m.agentTools && m.agentTools.length) {
@@ -1596,8 +1645,9 @@
           streamTxt.innerHTML = fmtText(partial) + " ▍";
           chatWrap.scrollTop = chatWrap.scrollHeight;
         },
-        onDone(res) {
+        async onDone(res) {
           isStreaming = false;
+          const pendingDecs = Array.isArray(res.pendingDecisions) ? res.pendingDecisions : [];
           const aiMsg = {
             time: nowHHMM(),
             role: "ai",
@@ -1606,8 +1656,18 @@
             snippet: res.snippet || res.code,
             source: res.source,
             inserted: false,
+            gated: Boolean(res.gated),
+            pendingDecisions: pendingDecs,
             agentTools: []
           };
+
+          if (pendingDecs.length) {
+            const titles = pendingDecs.map((d) => d.title).filter(Boolean);
+            aiMsg.badge = {
+              kind: "warn",
+              text: "⏸ Ждёт вашего решения: " + titles.join(", ")
+            };
+          }
 
           if (res.code && state.wsAgentMode === "approve") {
             aiMsg.agentTools.push(
@@ -1616,9 +1676,9 @@
             );
           } else if (res.code && state.wsAgentMode === "auto") {
             applyCodePatch(res.code, null, "Авто-агент");
-            const testEv = runTestsSuite(true);
+            const testEv = await runTestsSuite(true);
             aiMsg.inserted = true;
-            aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? "✓ Авто-агент: тесты 22/22" : `⚠ Авто-агент: ${testEv.passed}/22` };
+            aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? `✓ Авто-агент: тесты ${testEv.passed}/${testEv.total}` : `⚠ Авто-агент: ${testEv.passed}/${testEv.total}` };
             aiMsg.agentTools.push(
               { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
               { tool: "edit_file", target: "orders/dedupe.py", status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
@@ -1652,7 +1712,7 @@
     }
 
     function updateTabUnderline() {
-      const ev = AI.evaluateDedupeCode(state.wsCode);
+      const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
       [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
         if (!el) return;
         const act = state.wsActiveTab === key;
@@ -1715,6 +1775,7 @@
         if (isMain) {
           ta.addEventListener("input", () => {
             state.wsCode = ta.value;
+            state.wsLastTestResult = null;
             state.wsEditedManually = true;
             state.wsDirty = true;
             persistState();
@@ -1723,6 +1784,7 @@
           edWrap.querySelector("#ws-reset-code").addEventListener("click", (e) => {
             e.stopPropagation();
             state.wsCode = CAT.workspace.files[0].code;
+            state.wsLastTestResult = null;
             persistState();
             renderRightPane();
             showToast("Код orders/dedupe.py сброшен");
@@ -1735,7 +1797,7 @@
         });
         view.appendChild(edWrap);
       } else if (state.wsActiveTab === "tests") {
-        const ev = AI.evaluateDedupeCode(state.wsCode);
+        const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
         const col = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
         view.innerHTML = `
           <div>
@@ -2634,18 +2696,44 @@
     renderCmdK();
   }
 
-  // Smooth brief calculation loader when transitioning from Finish Training modal -> 2.4 Report!
-  function runWithAnalysisLoader(targetScreenId) {
+  let evalInFlight = false;
+
+  // Smooth calculation loader + REAL backend Qwen 3.6 Hybrid Grader when finishing training!
+  async function runWithAnalysisLoader(targetScreenId) {
+    if (evalInFlight) return;
     const loader = document.getElementById("calc-loader");
-    if (!loader || !appApi) {
-      if (appApi) appApi.navigateTo(targetScreenId);
-      return;
-    }
-    loader.classList.add("open");
-    setTimeout(() => {
-      loader.classList.remove("open");
+    if (!appApi) return;
+    evalInFlight = true;
+    if (loader) loader.classList.add("open");
+    try {
+      if ((targetScreenId === "1:2542" || targetScreenId === "99:15900") && AI && AI.evaluateAttemptBackend) {
+        const res = await AI.evaluateAttemptBackend({
+          taskProfile: "debug_existing",
+          code: state.wsCode,
+          messages: state.wsMessages,
+          log: state.wsLog,
+          runs: state.wsRuns,
+          tokens: state.wsTokens,
+          hintIdx: state.wsHintIdx,
+          agentMode: state.wsAgentMode,
+          verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
+          manualReviewed: state.wsManualReviewed,
+          diffsReviewed: state.wsManualReviewed ? 1 : 0,
+          editedCodeManually: state.wsEditedManually,
+          manualEdits: state.wsEditedManually ? 1 : 0
+        });
+        state.wsLastEvaluation = res;
+        persistState();
+      } else {
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    } catch (err) {
+      console.warn("[evaluateAttemptBackend] failed:", err);
+    } finally {
+      evalInFlight = false;
+      if (loader) loader.classList.remove("open");
       appApi.navigateTo(targetScreenId, { transition: "dissolve" });
-    }, 680);
+    }
   }
 
   // === Master Lifecycle Hook ===
@@ -2734,7 +2822,7 @@
       }
       // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
       if (modalId === "1:4110") {
-        const ev = AI.evaluateDedupeCode(state.wsCode);
+        const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
         const userPromptsCount = state.wsMessages.filter((m) => m.role === "user").length;
         modalEl.querySelectorAll(".ft").forEach((t) => {
           const s = t.textContent.trim();
@@ -2748,7 +2836,9 @@
           confirmBtn.replaceWith(clone);
           clone.classList.add("is-clickable");
           clone.addEventListener("click", (e) => {
+            e.preventDefault();
             e.stopPropagation();
+            e.stopImmediatePropagation();
             if (appApi) appApi.closeOverlay(true);
             runWithAnalysisLoader("1:2542");
           });
