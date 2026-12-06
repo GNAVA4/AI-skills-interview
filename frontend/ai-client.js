@@ -8,11 +8,11 @@
    * Gracefully falls back to local offline stub when opened directly via file://.
    */
   const DEFAULT_CONFIG = {
-    provider: "stub", // 'stub' | 'lmstudio'
+    provider: "lmstudio", // 'lmstudio' | 'stub'
     baseUrl: "http://127.0.0.1:1234/v1",
-    model: "qwen3.6",
+    model: "qwen3.6-35b-a3b",
     apiKey: "lm-studio",
-    temperature: 0.25
+    temperature: 0.2
   };
 
   let cachedConfig = { ...DEFAULT_CONFIG };
@@ -174,6 +174,25 @@
 
     const tokObj = wsState.tokens || { input: 2610, output: 1230 };
     const tokTotal = (tokObj.input || 0) + (tokObj.output || 0);
+    const offlineCriteria = {
+      "Постановка запроса": [
+        { label: "Полнота постановки", status: promptScore >= 4 ? "done" : "partial", detail: `Запросов в сессии: ${userMsgs.length}.` },
+        { label: "Ограничения и крайние случаи", status: promptScore >= 5 ? "done" : "missed", detail: promptScore >= 5 ? "Граничные случаи и API упомянуты в запросе." : "Не все ограничения и граничные случаи зафиксированы сразу." }
+      ],
+      "Проверка ответа ИИ": [
+        { label: "Прогон автотестов", status: wsState.runs > 0 ? "done" : "missed", detail: `Запусков тестов: ${wsState.runs || 0}.` },
+        { label: "Проверка до вставки / ревью", status: (wsState.verifiedBeforeInsert || wsState.manualReviewed) ? "done" : "missed", detail: (wsState.verifiedBeforeInsert || wsState.manualReviewed) ? "Код проверен до интеграции." : "Не зафиксирована ручная проверка до вставки." }
+      ],
+      "Итерации и правки": [
+        { label: "Доведение до зелёных тестов", status: evalRes.allPassed ? "done" : "missed", detail: `Пройдено тестов: ${evalRes.passed} из ${evalRes.total}.` }
+      ],
+      "Понимание решения": [
+        { label: "Разбор логики и ручные правки", status: understandScore >= 4 ? "done" : "partial", detail: wsState.editedCodeManually ? "Есть ручные правки кода." : "Опирались на сгенерированные фрагменты без ручных правок." }
+      ],
+      "Эффективность": [
+        { label: "Путь к решению", status: effScore >= 4 ? "done" : "partial", detail: `Подсказок открыто: ${hintsUsed}, запросов: ${userMsgs.length}.` }
+      ]
+    };
     return {
       mode: "training",
       score: totalScore,
@@ -185,7 +204,7 @@
       tokens: { input: tokObj.input || 0, output: tokObj.output || 0, total: tokTotal },
       meta: `Python 3.11 · Сдано сегодня · Запросов: ${userMsgs.length} · Тесты: ${evalRes.passed}/${evalRes.total} · Токены: ${tokTotal.toLocaleString("ru-RU")} (справочно)`,
       verdict,
-      axes: names.map((n, i) => ({ name: n, score: scores[i], max: 5, weight: weights[i] })),
+      axes: names.map((n, i) => ({ name: n, score: scores[i], max: 5, weight: weights[i], criteria: offlineCriteria[n] || [] })),
       hasCustomChanges: Boolean(wsState.dirty)
     };
   }
@@ -254,6 +273,56 @@
     });
   }
 
+  async function runTestsBackend(code) {
+    if (isHttp) {
+      try {
+        const res = await fetch("/api/workspace/run-tests", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code })
+        });
+        if (res.ok) {
+          backendOnline = true;
+          return await res.json();
+        }
+      } catch (_) {}
+    }
+    return evaluateDedupeCode(code);
+  }
+
+  async function evaluateAttemptBackend(wsState) {
+    if (isHttp) {
+      try {
+        const tokIn = Number((wsState.tokens && wsState.tokens.input) || 0);
+        const tokOut = Number((wsState.tokens && wsState.tokens.output) || 0);
+        const res = await fetch("/api/ai/evaluate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskProfile: wsState.taskProfile || "debug_existing",
+            code: wsState.code,
+            messages: wsState.messages || [],
+            log: wsState.log || [],
+            runs: wsState.runs || 0,
+            tokens: { input: tokIn, output: tokOut, total: tokIn + tokOut },
+            hintIdx: wsState.hintIdx || 1,
+            agentMode: wsState.agentMode || "approve",
+            verifiedBeforeInsert: Boolean(wsState.verifiedBeforeInsert),
+            manualReviewed: Boolean(wsState.manualReviewed),
+            diffsReviewed: wsState.diffsReviewed || (wsState.manualReviewed ? 1 : 0),
+            editedCodeManually: Boolean(wsState.editedCodeManually),
+            manualEdits: wsState.manualEdits || (wsState.editedCodeManually ? 1 : 0)
+          })
+        });
+        if (res.ok) {
+          backendOnline = true;
+          return await res.json();
+        }
+      } catch (_) {}
+    }
+    return computeAttemptEvaluation(wsState);
+  }
+
   // Sync config from backend on load
   syncBackendConfig();
 
@@ -264,7 +333,9 @@
     syncBackendConfig,
     testLMStudioConnection,
     evaluateDedupeCode,
+    runTestsBackend,
     computeAttemptEvaluation,
+    evaluateAttemptBackend,
     streamChat,
     isBackendOnline: () => backendOnline
   };

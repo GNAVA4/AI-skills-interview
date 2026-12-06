@@ -16,3 +16,13 @@ __pycache__/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local agent memory, skills & instructions
+.project-brain/
+.agents/
+.claude/
+agents.md
+AGENTS.md
+
+# MS Office temporary lock files
+~$*.docx

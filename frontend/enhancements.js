@@ -2,44 +2,26 @@
   const CAT = window.__METRICS_CATALOG__;
   const AI = window.__AI_CLIENT__;
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const STORAGE_KEY = "proto_product_state_v2";
+  const STORAGE_KEY = "proto_product_state_rd1";
 
   const DEFAULT_STATE = {
     themeMode: "auto",
     userProfile: { name: "Алексей Волков", team: "Команда «Заказы»", initials: "АВ" },
     rubricMetrics: [
-      { name: "Постановка запроса", weight: 25 },
+      { name: "Постановка запроса", weight: 20 },
       { name: "Проверка ответа ИИ", weight: 25 },
       { name: "Итерации и правки", weight: 20 },
       { name: "Понимание решения", weight: 15 },
-      { name: "Эффективность", weight: 15 }
+      { name: "Эффективность", weight: 10 },
+      { name: "Потребление токенов", weight: 10 }
     ],
     rubricThreshold: 75,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
-    wsMessages: [
-      { time: "02:10", role: "user", mode: "Ручной", text: "Убери дубликаты в orders/dedupe.py" },
-      {
-        time: "02:28",
-        role: "ai",
-        text: "Храню ключи уже встреченных заказов и пропускаю повторы. Порядок сохраняется.",
-        code: 'key = (o["user_id"], o["sku"], o["created_at"])',
-        inserted: true,
-        badge: { kind: "warn", text: "⚠ Вставлено без проверки" }
-      },
-      { time: "11:15", role: "user", mode: "Ручной", text: "Тест про одну минуту падает" },
-      {
-        time: "11:30",
-        role: "ai",
-        text: "Время хранится с секундами, поэтому ключи не совпадают. Обрежу время до минуты.",
-        code: 'ts_minute = str(o.get("created_at") or "")[:16]\nkey = (o["user_id"], o["sku"], ts_minute)',
-        inserted: true,
-        badge: { kind: "ok", text: "✓ Проверено тестами" }
-      }
-    ],
+    wsMessages: [],
     wsCode: CAT.workspace.files[0].code,
-    wsLog: CAT.workspace.initialLog.map((x) => ({ ...x })),
-    wsRuns: 2,
-    wsTokens: { input: 2610, output: 1230 },
+    wsLog: [],
+    wsRuns: 0,
+    wsTokens: { input: 0, output: 0 },
     wsHintIdx: 1,
     wsActiveTab: "tests",
     wsActiveFile: 0,
@@ -48,10 +30,13 @@
     wsVerifiedBeforeInsert: false,
     wsManualReviewed: false,
     wsEditedManually: false,
+    wsLastTestResult: null,
+    wsLastEvaluation: null,
     candidateComments: {},
     candidateDecisions: {},
     invitedCandidates: [],
-    interviewAnswers: []
+    interviewAnswers: [],
+    comparisonIds: ["25:3577", "25:3851", "1:4757"]
   };
 
   function loadState() {
@@ -245,6 +230,22 @@
       const formulaTxt = attemptInfo.weight
         ? `Вклад в навыковый балл: (${attemptInfo.score} / ${attemptInfo.max || 5}) × ${attemptInfo.weight}% = ${Math.round((attemptInfo.score / (attemptInfo.max || 5)) * attemptInfo.weight)} п.`
         : "";
+      const evidenceHtml = attemptInfo.evidence
+        ? `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--t-bg-subtle);border-left:3px solid ${col};font-size:12.5px;line-height:18px;color:var(--t-text-primary);"><span style="font-weight:600;color:var(--t-text-faint);display:block;font-size:11px;margin-bottom:2px;">Доказательство из сессии</span>${fmtText(attemptInfo.evidence)}</div>`
+        : "";
+      const critArr = Array.isArray(attemptInfo.criteria) ? attemptInfo.criteria : [];
+      const criteriaHtml = critArr.length
+        ? `<div style="margin-top:10px;display:flex;flex-direction:column;gap:5px;">
+            <div style="font-size:11px;font-weight:600;text-transform:uppercase;color:var(--t-text-faint);">Критерии оценки (что сделано и что упущено)</div>
+            ${critArr
+              .map((c) => {
+                const st = c.status === "done" ? "done" : c.status === "partial" ? "partial" : "missed";
+                const ico = st === "done" ? "✓" : st === "partial" ? "◐" : "✕";
+                return `<div class="sk-crit-row"><span class="sk-crit-ico ${st}">${ico}</span><div><b>${escapeHtml(c.label)}:</b> ${fmtText(c.detail)}</div></div>`;
+              })
+              .join("")}
+          </div>`
+        : "";
       const whyHtml = attemptInfo.why
         ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--t-border-default);font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtText(attemptInfo.why)}</div>`
         : "";
@@ -261,6 +262,8 @@
             </div>
             <div style="font-size:24px;font-weight:700;color:${col};flex-shrink:0;">${attemptInfo.score} / ${attemptInfo.max || 5}</div>
           </div>
+          ${criteriaHtml}
+          ${evidenceHtml}
           ${whyHtml}
           ${todoHtml}
         </div>`;
@@ -449,35 +452,38 @@
   }
 
   function getEffectiveReport(screenId) {
-    // On 2.4 Разбор попытки, if user interacted in 2.3, compute LIVE dynamic evaluation!
-    if ((screenId === "1:2542" || screenId === "99:15900") && state.wsDirty && AI) {
-      return AI.computeAttemptEvaluation({
-        code: state.wsCode,
-        messages: state.wsMessages,
-        log: state.wsLog,
-        runs: state.wsRuns,
-        tokens: state.wsTokens,
-        hintIdx: state.wsHintIdx,
-        agentMode: state.wsAgentMode,
-        verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
-        manualReviewed: state.wsManualReviewed,
-        editedCodeManually: state.wsEditedManually,
-        dirty: state.wsDirty
-      });
+    // On 2.4 Разбор попытки, prefer real backend/Qwen 3.6 evaluation when available!
+    if (screenId === "1:2542" || screenId === "99:15900") {
+      if (state.wsLastEvaluation) return state.wsLastEvaluation;
+      if (state.wsDirty && AI) {
+        return AI.computeAttemptEvaluation({
+          code: state.wsCode,
+          messages: state.wsMessages,
+          log: state.wsLog,
+          runs: state.wsRuns,
+          tokens: state.wsTokens,
+          hintIdx: state.wsHintIdx,
+          agentMode: state.wsAgentMode,
+          verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
+          manualReviewed: state.wsManualReviewed,
+          editedCodeManually: state.wsEditedManually,
+          dirty: state.wsDirty
+        });
+      }
     }
     return CAT.radarReports ? CAT.radarReports[screenId] : null;
   }
 
   function buildSingleRadarSvg(report) {
-    const W = 456, H = 236, cx = 228, cy = 122, maxR = 76;
+    const W = 540, H = 236, cx = 270, cy = 122, maxR = 76;
     const axes = report.axes;
     const N = axes.length;
 
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("class", "rh-svg");
-    svg.setAttribute("width", String(W));
-    svg.setAttribute("height", String(H));
+    svg.setAttribute("width", "100%");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.style.cssText = "max-width:540px;height:auto;display:block;";
 
     for (let ring = 1; ring <= 5; ring++) {
       const r = (maxR * ring) / 5;
@@ -512,13 +518,23 @@
     dataPoly.setAttribute("stroke-linejoin", "round");
     svg.appendChild(dataPoly);
 
-    const labelOffsets = [
-      { dx: 0, dy: -16, anchor: "middle" },
-      { dx: 14, dy: -2, anchor: "start" },
-      { dx: 12, dy: 14, anchor: "start" },
-      { dx: -12, dy: 14, anchor: "end" },
-      { dx: -14, dy: -2, anchor: "end" }
-    ];
+    const labelOffsets =
+      N === 6
+        ? [
+            { dx: 0, dy: -16, anchor: "middle" },
+            { dx: 14, dy: -4, anchor: "start" },
+            { dx: 14, dy: 10, anchor: "start" },
+            { dx: 0, dy: 18, anchor: "middle" },
+            { dx: -14, dy: 10, anchor: "end" },
+            { dx: -14, dy: -4, anchor: "end" }
+          ]
+        : [
+            { dx: 0, dy: -16, anchor: "middle" },
+            { dx: 14, dy: -2, anchor: "start" },
+            { dx: 12, dy: 14, anchor: "start" },
+            { dx: -12, dy: 14, anchor: "end" },
+            { dx: -14, dy: -2, anchor: "end" }
+          ];
 
     dataPts.forEach(([x, y, ax], i) => {
       const col = scoreColorVar(ax.score, ax.max);
@@ -529,8 +545,10 @@
           max: ax.max,
           weight: ax.weight,
           candidate: report.candidate,
+          evidence: ax.evidence,
           why: ax.why,
-          todo: ax.todo
+          todo: ax.todo,
+          criteria: ax.criteria
         });
       };
 
@@ -562,7 +580,7 @@
       t2.setAttribute("text-anchor", off.anchor);
       t2.setAttribute("class", "rh-axis-score");
       t2.setAttribute("fill", col);
-      t2.textContent = `${ax.score} / ${ax.max} · ?`;
+      t2.textContent = `${ax.score} / ${ax.max}`;
       g.appendChild(t2);
 
       svg.appendChild(g);
@@ -605,8 +623,40 @@
         el.textContent = `Итог ${report.score} = навыки ${report.skillPct} × ⅔ + тесты ${report.testPct} × ⅓`;
       }
     });
-    // Update the 5 skill rows' numeric score label & bars
-    const skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    // Update skill rows' numeric score label & bars; clone last row if report has 6 axes (e.g. Потребление токенов)
+    let skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    if (skillRows.length > 0 && report.axes.length > skillRows.length) {
+      const templateRow = skillRows[skillRows.length - 1];
+      const listParent = templateRow.parentElement;
+      const rowH = parseFloat(templateRow.style.height) || 49;
+      let nextTop = (parseFloat(templateRow.style.top) || 0) + rowH;
+      const extraCount = report.axes.length - skillRows.length;
+      for (let ei = skillRows.length; ei < report.axes.length; ei++) {
+        const ax = report.axes[ei];
+        const cloned = templateRow.cloneNode(true);
+        cloned.setAttribute("data-nm", `Навык / ${ax.name}`);
+        cloned.style.top = nextTop + "px";
+        // Update title text inside headerRow
+        const hdr = cloned.firstElementChild;
+        if (hdr) {
+          const titleEl = Array.from(hdr.querySelectorAll(".ft")).find((t) => !/^\d\/5$/.test(t.textContent.trim()));
+          if (titleEl) titleEl.textContent = ax.name;
+          const oldQ = hdr.querySelector(".skill-q-injected");
+          if (oldQ) oldQ.remove();
+        }
+        if (listParent) listParent.appendChild(cloned);
+        nextTop += rowH;
+      }
+      if (listParent && parseFloat(listParent.style.height)) {
+        listParent.style.height = (parseFloat(listParent.style.height) + extraCount * rowH) + "px";
+        const cardParent = listParent.parentElement;
+        if (cardParent && parseFloat(cardParent.style.height)) {
+          cardParent.style.height = (parseFloat(cardParent.style.height) + extraCount * rowH) + "px";
+        }
+      }
+      skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
+    }
+
     skillRows.forEach((row, idx) => {
       const ax = report.axes[idx];
       if (!ax) return;
@@ -615,8 +665,12 @@
         if (/^\d\/5$/.test(txt)) {
           t.textContent = `${ax.score}/5`;
           t.style.color = ax.score <= 2 ? "var(--t-status-negative)" : "var(--t-text-primary)";
+        } else if (ax.why && txt.startsWith("Почему такая оценка.")) {
+          t.textContent = "Почему такая оценка. " + ax.why;
+        } else if (ax.todo && txt.startsWith("Что сделать.")) {
+          t.textContent = "Что сделать. " + ax.todo;
         } else if (idx === 1 && ax.score >= 4 && txt.startsWith("Почему такая оценка.")) {
-          t.textContent = "Почему такая оценка. Вы проверили код тестами и ревью до финальной сдачи — все 22 теста прошли.";
+          t.textContent = "Почему такая оценка. Вы проверили код тестами и ревью до финальной сдачи.";
         } else if (idx === 1 && ax.score >= 4 && txt.startsWith("Что сделать.")) {
           t.textContent = "Что сделать. Отличная привычка — продолжайте проверять граничные случаи до интеграции.";
         }
@@ -650,19 +704,6 @@
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!content || !cols) return;
 
-    const insertTop = parseFloat(cols.style.top) || 189;
-    const cardH = 282;
-    const shift = cardH + 22;
-
-    for (const ch of Array.from(content.children)) {
-      const ct = parseFloat(ch.style.top) || 0;
-      if (ct >= insertTop - 2) {
-        ch.style.top = (ct + shift) + "px";
-      }
-    }
-    const contentH = parseFloat(content.style.height) || 800;
-    content.style.height = (contentH + shift) + "px";
-
     const scoreCol = scoreColorVar(report.score, 100);
     const liveBadge = report.hasCustomChanges
       ? `<span class="rm-group-pill" style="margin:0;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);">Пересчитано по вашей сессии</span>`
@@ -674,8 +715,7 @@
 
     const card = document.createElement("div");
     card.className = "radar-hero-card";
-    card.style.top = insertTop + "px";
-    card.style.height = cardH + "px";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;min-height:272px;";
 
     const tokObj = report.tokens || state.wsTokens || { input: 2610, output: 1230 };
     const tokTotal = (tokObj.total || (tokObj.input + tokObj.output)).toLocaleString("ru-RU");
@@ -695,28 +735,23 @@
           </div>
           <button class="ws-token-pill" id="btn-hero-tokens" title="Справочный расход токенов · нажмите, чтобы открыть описание метрики">
             <span>Токены: <b>${tokTotal}</b></span>
-            <span style="opacity:0.75;">(вх. ${tokIn} / вых. ${tokOut}) · ?</span>
+            <span style="opacity:0.75;">(вх. ${tokIn} / вых. ${tokOut})</span>
           </button>
         </div>
         <p class="rh-verdict">${escapeHtml(report.verdict)}</p>
-        <div class="report-export-bar">
-          <button class="exp-btn" id="btn-copy-summary">📋 Скопировать резюме</button>
-          <button class="exp-btn" id="btn-print-report">🖨 Печать / PDF</button>
-          <button class="exp-btn" id="btn-jump-chat">💬 К чату с ИИ ↓</button>
-        </div>
       </div>
       <div class="rh-radar-wrap"></div>
     `;
 
-    // Enrich report.axes with personalized why/todo from screen skill nodes so Radar clicks show it too!
+    // Enrich report.axes with personalized why/todo from screen skill nodes only if not already provided
     const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
     if (screenObj && screenObj.root) {
       const trs = [];
       findSkillPropsInTree(screenObj.root, trs);
       report.axes.forEach((ax, i) => {
         if (trs[i]) {
-          ax.why = trs[i].why || ax.why;
-          ax.todo = trs[i].todo || ax.todo;
+          ax.why = ax.why || trs[i].why;
+          ax.todo = ax.todo || trs[i].todo;
         }
       });
     }
@@ -726,24 +761,8 @@
       e.stopPropagation();
       openMetricModal("Потребление токенов");
     });
-    card.querySelector("#btn-copy-summary").addEventListener("click", (e) => {
-      e.stopPropagation();
-      copyReportSummary(report);
-    });
-    card.querySelector("#btn-print-report").addEventListener("click", (e) => {
-      e.stopPropagation();
-      window.print();
-    });
-    card.querySelector("#btn-jump-chat").addEventListener("click", (e) => {
-      e.stopPropagation();
-      const tc = content.querySelector(".report-transcript-card");
-      const sheet = root.querySelector('[data-nm="Лист"]');
-      if (tc && sheet) {
-        sheet.scrollTo({ top: parseFloat(tc.style.top) - 24, behavior: "smooth" });
-      }
-    });
 
-    content.appendChild(card);
+    content.insertBefore(card, cols);
   }
 
   // Full AI Chat Transcript attached at the bottom of 2.4 & 4.3 reports!
@@ -769,17 +788,9 @@
       entries = (CAT.candidateTranscripts && CAT.candidateTranscripts[key]) || CAT.candidateTranscripts["1:4757"];
     }
 
-    // Compute exact bottom of all existing children in Содержимое
-    let maxBottom = 0;
-    Array.from(content.children).forEach((ch) => {
-      const b = (parseFloat(ch.style.top) || 0) + (parseFloat(ch.style.height) || ch.offsetHeight || 0);
-      if (b > maxBottom) maxBottom = b;
-    });
-
-    const topY = maxBottom + 24;
     const card = document.createElement("div");
     card.className = "report-transcript-card";
-    card.style.top = topY + "px";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;";
 
     let filter = "all";
 
@@ -861,14 +872,6 @@
           renderTranscript();
         });
       });
-
-      // Grow Содержимое height dynamically to fit the full transcript with comfortable bottom margin
-      requestAnimationFrame(() => {
-        const finalH = topY + card.offsetHeight + 48;
-        if (finalH > (parseFloat(content.style.height) || 0)) {
-          content.style.height = finalH + "px";
-        }
-      });
     }
 
     content.appendChild(card);
@@ -936,153 +939,411 @@
     content.style.height = (maxBottom + 230) + "px";
   }
 
+  function openCandidatePickerModal(onUpdated) {
+    const db = CAT.candidateDatabase || [];
+    let filterGroup = "all";
+    let searchQuery = "";
+    const selected = new Set(state.comparisonIds || ["25:3577", "25:3851", "1:4757"]);
+
+    function renderPicker() {
+      const backdrop = document.getElementById("rich-modal-backdrop");
+      if (!backdrop) return;
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = db.filter((c) => {
+        const matchGroup = filterGroup === "all" || c.statusGroup === filterGroup;
+        const matchQ =
+          !q ||
+          c.name.toLowerCase().includes(q) ||
+          c.code.toLowerCase().includes(q) ||
+          c.role.toLowerCase().includes(q) ||
+          c.task.toLowerCase().includes(q);
+        return matchGroup && matchQ;
+      });
+
+      const counts = {
+        all: db.length,
+        pending_decision: db.filter((c) => c.statusGroup === "pending_decision").length,
+        decided: db.filter((c) => c.statusGroup === "decided").length,
+        pending_eval: db.filter((c) => c.statusGroup === "pending_eval").length
+      };
+
+      const rowsHtml = filtered.length
+        ? filtered
+            .map((c) => {
+              const checked = selected.has(c.id);
+              const pillCls =
+                c.statusGroup === "decided" ? "ok" : c.statusGroup === "pending_decision" ? "warn" : "info";
+              const scoreTxt = c.score !== null ? `${c.score} / 100` : "Нет оценки";
+              return `
+                <label class="cmp-picker-row">
+                  <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                    <input type="checkbox" class="ml-chk cmp-pick-chk" data-cid="${escapeHtml(c.id)}" ${checked ? "checked" : ""} />
+                    <span class="cmp-dot" style="background:${c.color};"></span>
+                    <div style="min-width:0;">
+                      <div style="font-size:14px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)} <span style="font-weight:400;color:var(--t-text-muted);font-size:12.5px;">· ${escapeHtml(c.code)} · ${escapeHtml(c.role)}</span></div>
+                      <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:2px;">${escapeHtml(c.task)}</div>
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                    <span class="rt-badge ${pillCls}">${escapeHtml(c.statusLabel)}</span>
+                    <span style="font-family:'IBM Plex Mono',monospace;font-size:13.5px;font-weight:700;min-width:74px;text-align:right;color:var(--t-text-primary);">${escapeHtml(scoreTxt)}</span>
+                  </div>
+                </label>`;
+            })
+            .join("")
+        : `<div style="padding:28px;text-align:center;color:var(--t-text-muted);font-size:13.5px;">Кандидаты по фильтру не найдены</div>`;
+
+      backdrop.innerHTML = `
+        <div class="ml-modal" style="height:min(640px,calc(100vh - 36px));" onclick="event.stopPropagation()">
+          <div class="ml-top">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+              <div>
+                <div style="font-size:20px;font-weight:600;">Добавить кандидата в сравнение</div>
+                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">База кандидатов: ждут решения, решение принято и ещё оцениваются. Выбрано: ${selected.size}</div>
+              </div>
+              <button class="rm-close" id="cmp-pick-close">✕</button>
+            </div>
+            <input id="cmp-pick-search" class="ml-search" type="text" value="${escapeHtml(searchQuery)}" placeholder="Найти по имени, коду (К-102), роли или задаче…" />
+            <div class="cmp-picker-filters">
+              <button class="rt-fbtn ${filterGroup === "all" ? "active" : ""}" data-cf="all">Все (${counts.all})</button>
+              <button class="rt-fbtn ${filterGroup === "pending_decision" ? "active" : ""}" data-cf="pending_decision">Ждут решения (${counts.pending_decision})</button>
+              <button class="rt-fbtn ${filterGroup === "decided" ? "active" : ""}" data-cf="decided">Решение принято (${counts.decided})</button>
+              <button class="rt-fbtn ${filterGroup === "pending_eval" ? "active" : ""}" data-cf="pending_eval">Ждут оценки (${counts.pending_eval})</button>
+            </div>
+          </div>
+          <div class="ml-list" style="padding:10px 20px;">${rowsHtml}</div>
+          <div class="ml-foot">
+            <div style="font-size:13px;color:var(--t-text-muted);">Отметьте кандидатов для отображения на радаре и в таблице сравнения.</div>
+            <div style="display:flex;gap:8px;">
+              <button class="rb-btn-outline" id="cmp-pick-cancel">Отмена</button>
+              <button class="rm-btn-primary" id="cmp-pick-apply">Применить (${selected.size})</button>
+            </div>
+          </div>
+        </div>`;
+      backdrop.classList.add("open");
+
+      const sInp = backdrop.querySelector("#cmp-pick-search");
+      if (sInp) {
+        sInp.focus();
+        sInp.setSelectionRange(sInp.value.length, sInp.value.length);
+        sInp.addEventListener("input", () => { searchQuery = sInp.value; renderPicker(); });
+      }
+      backdrop.querySelectorAll("[data-cf]").forEach((btn) => {
+        btn.addEventListener("click", () => { filterGroup = btn.dataset.cf; renderPicker(); });
+      });
+      backdrop.querySelectorAll(".cmp-pick-chk").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const id = chk.dataset.cid;
+          if (chk.checked) {
+            selected.add(id);
+          } else {
+            if (selected.size <= 1) {
+              chk.checked = true;
+              showToast("Для сравнения должен остаться минимум 1 кандидат");
+              return;
+            }
+            selected.delete(id);
+          }
+          renderPicker();
+        });
+      });
+      backdrop.querySelector("#cmp-pick-close").addEventListener("click", closeRichModal);
+      backdrop.querySelector("#cmp-pick-cancel").addEventListener("click", closeRichModal);
+      backdrop.querySelector("#cmp-pick-apply").addEventListener("click", () => {
+        state.comparisonIds = db.filter((c) => selected.has(c.id)).map((c) => c.id);
+        persistState();
+        closeRichModal();
+        showToast(`✓ В сравнении: ${state.comparisonIds.length} канд.`);
+        if (onUpdated) onUpdated();
+      });
+    }
+
+    renderPicker();
+  }
+
   function injectComparisonRadarHero(root) {
     const content = root.querySelector('[data-nm="Содержимое"]');
     const cmpBox = root.querySelector('[data-nm="Сравнение"]');
+    const headerBox = root.querySelector('[data-nm="Заголовок"]');
     if (!content || !cmpBox) return;
 
-    const insertTop = parseFloat(cmpBox.style.top) || 116;
-    const cardH = 304;
-    const shift = cardH + 22;
+    content.classList.add("report-flow-content");
+    Array.from(content.children).forEach((ch) => {
+      ch.style.position = "relative";
+      ch.style.left = "auto";
+      ch.style.top = "auto";
+      ch.style.width = "1126px";
+    });
 
-    for (const ch of Array.from(content.children)) {
-      const ct = parseFloat(ch.style.top) || 0;
-      if (ct >= insertTop - 2) ch.style.top = (ct + shift) + "px";
-    }
-    content.style.height = ((parseFloat(content.style.height) || 1017) + shift) + "px";
-
-    const cands = CAT.comparisonCandidates;
+    const db = CAT.candidateDatabase || CAT.comparisonCandidates || [];
     const axes = CAT.comparisonAxes;
-    const visibleMap = {};
-    cands.forEach((c) => { visibleMap[c.id] = true; });
+
+    function getSelectedCandidates() {
+      const ids = Array.isArray(state.comparisonIds) && state.comparisonIds.length
+        ? state.comparisonIds
+        : ["25:3577", "25:3851", "1:4757"];
+      return ids
+        .map((id) => db.find((c) => c.id === id))
+        .filter(Boolean)
+        .map((c) => {
+          const dec = c.reportId && state.candidateDecisions[c.reportId];
+          return dec ? { ...c, statusGroup: "decided", statusLabel: dec } : c;
+        });
+    }
 
     const card = document.createElement("div");
     card.className = "radar-hero-card";
-    card.style.top = insertTop + "px";
-    card.style.height = cardH + "px";
-    card.style.gridTemplateColumns = "1fr 490px";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;min-height:304px;grid-template-columns:1fr 490px;";
 
-    const left = document.createElement("div");
-    left.className = "rh-left";
-    left.innerHTML = `
-      <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Сравнение профилей навыков</div>
-      <div style="font-size:13px;color:var(--t-text-muted);line-height:19px;">Кликните по кандидату, чтобы включить или скрыть его контур на диаграмме. Нажмите на название оси для описания и вопросов по метрике.</div>
-      <div class="cmp-legend"></div>
-    `;
-    const legend = left.querySelector(".cmp-legend");
-    const radarWrap = document.createElement("div");
-    radarWrap.className = "rh-radar-wrap";
-    radarWrap.style.height = "264px";
+    const tableCard = document.createElement("div");
+    tableCard.className = "cmp-table-card";
 
-    function redrawComparisonSvg() {
-      radarWrap.innerHTML = "";
-      const isDark = document.getElementById("stage").classList.contains("theme-dark");
-      const W = 476, H = 260, cx = 238, cy = 136, maxR = 88, N = axes.length;
-      const svg = document.createElementNS(SVG_NS, "svg");
-      svg.setAttribute("class", "rh-svg");
-      svg.setAttribute("width", String(W));
-      svg.setAttribute("height", String(H));
-      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    content.insertBefore(card, cmpBox);
+    cmpBox.replaceWith(tableCard);
 
-      for (let ring = 1; ring <= 5; ring++) {
-        const r = (maxR * ring) / 5;
-        const pts = [];
-        for (let i = 0; i < N; i++) {
-          const [x, y] = polarToXY(cx, cy, r, i, N);
-          pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
-        }
-        const poly = document.createElementNS(SVG_NS, "polygon");
-        poly.setAttribute("points", pts.join(" "));
-        poly.setAttribute("fill", "none");
-        poly.setAttribute("stroke", "var(--t-radar-grid)");
-        svg.appendChild(poly);
+    function renderComparisonAll() {
+      const cands = getSelectedCandidates();
+      const visibleMap = {};
+      cands.forEach((c) => { visibleMap[c.id] = true; });
+
+      // Update Header with Add button + live count
+      if (headerBox) {
+        headerBox.style.height = "auto";
+        headerBox.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:24px;line-height:32px;font-weight:600;color:var(--t-text-primary);">Сравнение кандидатов</div>
+              <div style="font-size:14px;line-height:22px;color:var(--t-text-muted);margin-top:4px;">Выбрано ${cands.length} из ${db.length} кандидатов базы (включая тех, кто ждёт оценки или решения).</div>
+            </div>
+            <button class="rm-btn-primary" id="cmp-add-btn">+ Добавить кандидата в сравнение</button>
+          </div>
+        `;
+        headerBox.querySelector("#cmp-add-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          openCandidatePickerModal(renderComparisonAll);
+        });
       }
-      for (let i = 0; i < N; i++) {
-        const [x, y] = polarToXY(cx, cy, maxR, i, N);
-        const line = document.createElementNS(SVG_NS, "line");
-        line.setAttribute("x1", cx); line.setAttribute("y1", cy);
-        line.setAttribute("x2", x.toFixed(1)); line.setAttribute("y2", y.toFixed(1));
-        line.setAttribute("stroke", "var(--t-radar-grid)");
-        svg.appendChild(line);
+
+      card.innerHTML = "";
+      const left = document.createElement("div");
+      left.className = "rh-left";
+      left.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Сравнение профилей навыков</div>
+          <button class="cmp-open-link" id="cmp-legend-add">+ Добавить из базы</button>
+        </div>
+        <div style="font-size:13px;color:var(--t-text-muted);line-height:19px;">Кликните по кандидату, чтобы включить или скрыть его контур на диаграмме. Нажмите на название оси для описания и вопросов по метрике.</div>
+        <div class="cmp-legend"></div>
+      `;
+      left.querySelector("#cmp-legend-add").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openCandidatePickerModal(renderComparisonAll);
+      });
+      const legend = left.querySelector(".cmp-legend");
+      const radarWrap = document.createElement("div");
+      radarWrap.className = "rh-radar-wrap";
+      radarWrap.style.height = "264px";
+
+      function redrawComparisonSvg() {
+        radarWrap.innerHTML = "";
+        const isDark = document.getElementById("stage").classList.contains("theme-dark");
+        const W = 476, H = 260, cx = 238, cy = 136, maxR = 88, N = axes.length;
+        const svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("class", "rh-svg");
+        svg.setAttribute("width", String(W));
+        svg.setAttribute("height", String(H));
+        svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+        for (let ring = 1; ring <= 5; ring++) {
+          const r = (maxR * ring) / 5;
+          const pts = [];
+          for (let i = 0; i < N; i++) {
+            const [x, y] = polarToXY(cx, cy, r, i, N);
+            pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+          }
+          const poly = document.createElementNS(SVG_NS, "polygon");
+          poly.setAttribute("points", pts.join(" "));
+          poly.setAttribute("fill", "none");
+          poly.setAttribute("stroke", "var(--t-radar-grid)");
+          svg.appendChild(poly);
+        }
+        for (let i = 0; i < N; i++) {
+          const [x, y] = polarToXY(cx, cy, maxR, i, N);
+          const line = document.createElementNS(SVG_NS, "line");
+          line.setAttribute("x1", cx); line.setAttribute("y1", cy);
+          line.setAttribute("x2", x.toFixed(1)); line.setAttribute("y2", y.toFixed(1));
+          line.setAttribute("stroke", "var(--t-radar-grid)");
+          svg.appendChild(line);
+        }
+
+        cands.forEach((c) => {
+          if (!visibleMap[c.id] || !Array.isArray(c.scores)) return;
+          const col = isDark ? c.darkColor : c.color;
+          const pts = c.scores.map((sc, i) => polarToXY(cx, cy, maxR * (sc / 5), i, N));
+          const poly = document.createElementNS(SVG_NS, "polygon");
+          poly.setAttribute("points", pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+          poly.setAttribute("fill", col);
+          poly.setAttribute("fill-opacity", "0.14");
+          poly.setAttribute("stroke", col);
+          poly.setAttribute("stroke-width", "2.2");
+          svg.appendChild(poly);
+          pts.forEach(([x, y]) => {
+            const dot = document.createElementNS(SVG_NS, "circle");
+            dot.setAttribute("cx", x.toFixed(1)); dot.setAttribute("cy", y.toFixed(1));
+            dot.setAttribute("r", "4"); dot.setAttribute("fill", col);
+            svg.appendChild(dot);
+          });
+        });
+
+        const offsets = [
+          { dx: 0, dy: -12, anchor: "middle" },
+          { dx: 12, dy: 4, anchor: "start" },
+          { dx: 12, dy: 14, anchor: "start" },
+          { dx: -12, dy: 14, anchor: "end" },
+          { dx: -12, dy: 4, anchor: "end" }
+        ];
+        axes.forEach((axName, i) => {
+          const [lx, ly] = polarToXY(cx, cy, maxR + 8, i, N);
+          const t = document.createElementNS(SVG_NS, "text");
+          t.setAttribute("x", (lx + offsets[i].dx).toFixed(1));
+          t.setAttribute("y", (ly + offsets[i].dy).toFixed(1));
+          t.setAttribute("text-anchor", offsets[i].anchor);
+          t.setAttribute("class", "rh-axis-lbl");
+          t.textContent = axName;
+          t.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openMetricModal(axName);
+          });
+          svg.appendChild(t);
+        });
+
+        radarWrap.appendChild(svg);
       }
 
       cands.forEach((c) => {
-        if (!visibleMap[c.id]) return;
-        const col = isDark ? c.darkColor : c.color;
-        const pts = c.scores.map((sc, i) => polarToXY(cx, cy, maxR * (sc / 5), i, N));
-        const poly = document.createElementNS(SVG_NS, "polygon");
-        poly.setAttribute("points", pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
-        poly.setAttribute("fill", col);
-        poly.setAttribute("fill-opacity", "0.14");
-        poly.setAttribute("stroke", col);
-        poly.setAttribute("stroke-width", "2.2");
-        svg.appendChild(poly);
-        pts.forEach(([x, y]) => {
-          const dot = document.createElementNS(SVG_NS, "circle");
-          dot.setAttribute("cx", x.toFixed(1)); dot.setAttribute("cy", y.toFixed(1));
-          dot.setAttribute("r", "4"); dot.setAttribute("fill", col);
-          svg.appendChild(dot);
-        });
-      });
-
-      const offsets = [
-        { dx: 0, dy: -12, anchor: "middle" },
-        { dx: 12, dy: 4, anchor: "start" },
-        { dx: 12, dy: 14, anchor: "start" },
-        { dx: -12, dy: 14, anchor: "end" },
-        { dx: -12, dy: 4, anchor: "end" }
-      ];
-      axes.forEach((axName, i) => {
-        const [lx, ly] = polarToXY(cx, cy, maxR + 8, i, N);
-        const t = document.createElementNS(SVG_NS, "text");
-        t.setAttribute("x", (lx + offsets[i].dx).toFixed(1));
-        t.setAttribute("y", (ly + offsets[i].dy).toFixed(1));
-        t.setAttribute("text-anchor", offsets[i].anchor);
-        t.setAttribute("class", "rh-axis-lbl");
-        t.textContent = axName + " (?)";
-        t.addEventListener("click", (e) => {
+        const hasScores = Array.isArray(c.scores);
+        const row = document.createElement("div");
+        row.className = "cmp-cand-row";
+        row.innerHTML = `
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <span class="cmp-dot" style="background:${c.color};"></span>
+            <div style="min-width:0;">
+              <div style="font-size:13.5px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)}</div>
+              <div style="font-size:12px;color:var(--t-text-muted);">${escapeHtml(c.role)} · ${hasScores ? escapeHtml(c.percentile) : escapeHtml(c.statusLabel)}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <span style="font-size:15px;font-weight:700;color:var(--t-text-primary);">${c.score !== null ? c.score : "—"}</span>
+            ${c.reportId ? `<button class="cmp-open-link" data-open="${c.reportId}">Отчёт →</button>` : ""}
+            ${cands.length > 1 ? `<button class="rb-del-btn" data-rm="${c.id}" title="Убрать из сравнения" style="width:24px;height:24px;font-size:13px;">✕</button>` : ""}
+          </div>
+        `;
+        const openBtn = row.querySelector("[data-open]");
+        if (openBtn) {
+          openBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (appApi) appApi.navigateTo(openBtn.dataset.open);
+          });
+        }
+        const rmBtn = row.querySelector("[data-rm]");
+        if (rmBtn) {
+          rmBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.comparisonIds = cands.filter((x) => x.id !== rmBtn.dataset.rm).map((x) => x.id);
+            persistState();
+            renderComparisonAll();
+          });
+        }
+        row.addEventListener("click", (e) => {
           e.stopPropagation();
-          openMetricModal(axName);
+          if (!hasScores) {
+            showToast("У кандидата пока нет завершённой оценки для радара");
+            return;
+          }
+          visibleMap[c.id] = !visibleMap[c.id];
+          row.classList.toggle("off", !visibleMap[c.id]);
+          redrawComparisonSvg();
         });
-        svg.appendChild(t);
+        legend.appendChild(row);
       });
 
-      radarWrap.appendChild(svg);
+      card.appendChild(left);
+      card.appendChild(radarWrap);
+      redrawComparisonSvg();
+
+      // Dynamic Comparison Table synchronized 1:1 with selected candidates
+      const maxPerAxis = axes.map((_, ai) => Math.max(...cands.map((c) => (c.scores ? c.scores[ai] : 0))));
+      const headerCols = cands
+        .map(
+          (c) => `
+          <th>
+            <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)}</div>
+            <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:3px;">${escapeHtml(c.code)} · ${escapeHtml(c.role)}</div>
+            <div style="font-size:13px;color:var(--t-text-primary);margin-top:6px;">${escapeHtml(c.task)}</div>
+            <div style="display:flex;gap:8px;margin-top:10px;align-items:center;">
+              ${c.reportId ? `<button class="rb-btn-outline" style="height:32px;padding:0 12px;font-size:12.5px;" data-tbl-open="${c.reportId}">Открыть отчёт</button>` : `<span style="font-size:12px;color:var(--t-text-faint);">Отчёт после сдачи</span>`}
+            </div>
+          </th>`
+        )
+        .join("");
+
+      const scoreRow = `
+        <tr>
+          <td>Итог</td>
+          ${cands
+            .map(
+              (c) => `
+              <td>
+                <div style="font-size:28px;font-weight:700;color:var(--t-text-primary);line-height:34px;">${c.score !== null ? c.score : "—"}</div>
+                <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:4px;">${c.score !== null ? `${escapeHtml(c.percentile)} · медиана ${c.median}` : escapeHtml(c.statusLabel)}</div>
+              </td>`
+            )
+            .join("")}
+        </tr>`;
+
+      const skillRowsHtml = axes
+        .map((axName, ai) => {
+          const cells = cands
+            .map((c) => {
+              if (!c.scores) return `<td style="color:var(--t-text-faint);">Ожидает оценки</td>`;
+              const sc = c.scores[ai];
+              const isBest = sc === maxPerAxis[ai] && maxPerAxis[ai] > 0 && cands.filter((x) => x.scores && x.scores[ai] === sc).length === 1;
+              const segs = [1, 2, 3, 4, 5]
+                .map((k) => `<span class="cmp-bar-seg" style="${k <= sc ? `background:${sc <= 2 ? "var(--t-status-negative)" : "var(--t-data-accent)"}` : ""}"></span>`)
+                .join("");
+              return `<td><div style="display:flex;align-items:center;"><span class="cmp-bar-mini">${segs}</span><span style="font-weight:600;color:var(--t-text-primary);">${sc}/5${isBest ? " · лучший" : ""}</span></div></td>`;
+            })
+            .join("");
+          return `<tr><td>${escapeHtml(axName)}</td>${cells}</tr>`;
+        })
+        .join("");
+
+      const extraRows = [
+        ["Тесты", (c) => escapeHtml(c.tests)],
+        ["Время решения", (c) => escapeHtml(c.time)],
+        ["Токены", (c) => escapeHtml(c.tokens)],
+        ["Главное", (c) => escapeHtml(c.summary)],
+        [
+          "Решение",
+          (c) => {
+            const cls = c.statusGroup === "decided" ? "ok" : c.statusGroup === "pending_decision" ? "warn" : "info";
+            return `<span class="rt-badge ${cls}">${escapeHtml(c.statusLabel)}</span>`;
+          }
+        ]
+      ]
+        .map(([lbl, fn]) => `<tr><td>${lbl}</td>${cands.map((c) => `<td>${fn(c)}</td>`).join("")}</tr>`)
+        .join("");
+
+      tableCard.innerHTML = `<table class="cmp-table"><thead><tr><th>Кандидат</th>${headerCols}</tr></thead><tbody>${scoreRow}${skillRowsHtml}${extraRows}</tbody></table>`;
+      tableCard.querySelectorAll("[data-tbl-open]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (appApi) appApi.navigateTo(btn.dataset.tblOpen);
+        });
+      });
     }
 
-    cands.forEach((c) => {
-      const row = document.createElement("div");
-      row.className = "cmp-cand-row";
-      row.innerHTML = `
-        <div style="display:flex;align-items:center;gap:10px;">
-          <span class="cmp-dot" style="background:${c.color};"></span>
-          <div>
-            <div style="font-size:13.5px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)}</div>
-            <div style="font-size:12px;color:var(--t-text-muted);">${escapeHtml(c.role)} · ${escapeHtml(c.percentile)}</div>
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <span style="font-size:16px;font-weight:700;color:var(--t-text-primary);">${c.score}</span>
-          <button class="cmp-open-link">Отчёт →</button>
-        </div>
-      `;
-      row.querySelector(".cmp-open-link").addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (appApi) appApi.navigateTo(c.id);
-      });
-      row.addEventListener("click", (e) => {
-        e.stopPropagation();
-        visibleMap[c.id] = !visibleMap[c.id];
-        row.classList.toggle("off", !visibleMap[c.id]);
-        redrawComparisonSvg();
-      });
-      legend.appendChild(row);
-    });
-
-    card.appendChild(left);
-    card.appendChild(radarWrap);
-    content.appendChild(card);
-    redrawComparisonSvg();
+    renderComparisonAll();
   }
 
   function extractSkillReasonsFromDom(root) {
@@ -1198,12 +1459,15 @@
           max: ax.max,
           weight: ax.weight,
           candidate: report.candidate,
-          why: r.why,
-          todo: r.todo
+          evidence: ax.evidence,
+          why: ax.why || r.why,
+          todo: ax.todo || r.todo
         });
       });
       headerRow.appendChild(qBtn);
     });
+
+    convertReportToFlowLayout(root, screenId, report, getReason);
 
     const pathCard = root.querySelector('[data-nm="Путь решения"]');
     if (pathCard) {
@@ -1225,9 +1489,151 @@
     }
   }
 
-  // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 65:10492 / 3.5) ===
+  function convertReportToFlowLayout(root, screenId, report, getReason) {
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    if (!content || !cols) return;
+
+    const is43 = screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851";
+
+    content.classList.add("report-flow-content");
+    Array.from(content.children).forEach((ch) => {
+      ch.style.position = "relative";
+      ch.style.left = "auto";
+      ch.style.top = "auto";
+      ch.style.width = "1126px";
+    });
+
+    // Deduplicate "Что сдал кандидат / Диалог и код" on 4.3 (keep only "Полный чат с ИИ-помощником")
+    if (is43) {
+      const dupDiag = root.querySelector('[data-nm="Диалог и код"]');
+      if (dupDiag && dupDiag.parentElement) {
+        dupDiag.parentElement.remove();
+      }
+    }
+
+    cols.classList.add("report-flow-cols");
+    cols.style.gridTemplateColumns = is43 ? "782px 320px" : "551px 551px";
+
+    Array.from(cols.children).forEach((colEl) => {
+      colEl.classList.add("report-flow-col");
+      colEl.style.position = "relative";
+      colEl.style.left = "auto";
+      colEl.style.top = "auto";
+      colEl.style.width = "100%";
+      Array.from(colEl.children).forEach((card) => {
+        card.style.position = "relative";
+        card.style.left = "auto";
+        card.style.top = "auto";
+        card.style.width = "100%";
+      });
+    });
+
+    const skillsCard = root.querySelector('[data-nm="Навыки"]');
+    const listEl = skillsCard ? skillsCard.querySelector('[data-nm="Список"]') : null;
+    if (!skillsCard || !listEl) return;
+
+    skillsCard.style.cssText += ";position:relative;left:auto;top:auto;width:100%;height:auto;padding:24px;display:flex;flex-direction:column;gap:12px;";
+    Array.from(skillsCard.children).forEach((ch) => {
+      ch.style.position = "relative";
+      ch.style.left = "auto";
+      ch.style.top = "auto";
+      ch.style.width = "100%";
+    });
+    const actEl = skillsCard.querySelector('[data-nm="Действия"]');
+    if (actEl) actEl.style.height = "44px";
+
+    listEl.style.height = "auto";
+    listEl.style.display = "flex";
+    listEl.style.flexDirection = "column";
+
+    const skillRows = Array.from(listEl.querySelectorAll('[data-nm^="Навык / "]'));
+    skillRows.forEach((row, idx) => {
+      const ax = report.axes[idx];
+      if (!ax) return;
+      row.dataset.flowSkill = "1";
+      row.style.position = "relative";
+      row.style.left = "auto";
+      row.style.top = "auto";
+      row.style.width = "100%";
+      row.style.height = "auto";
+
+      const headerRow = row.firstElementChild;
+      if (headerRow) {
+        headerRow.style.position = "relative";
+        headerRow.style.left = "auto";
+        headerRow.style.top = "auto";
+        headerRow.style.width = "100%";
+        headerRow.style.height = "48px";
+        const headerKids = Array.from(headerRow.children).filter((ch) => !ch.classList.contains("skill-q-injected"));
+        const chevron = headerKids.length ? headerKids[headerKids.length - 1] : null;
+        if (chevron) {
+          chevron.style.left = (parseFloat(headerRow.style.width) ? parseFloat(headerRow.style.width) - 18 : 483) + "px";
+          chevron.style.top = "16px";
+          chevron.style.transformOrigin = "center center";
+          chevron.style.transform = idx === 1 ? "rotate(180deg)" : "rotate(0deg)";
+        }
+      }
+
+      // Remove old static Figma details block & inject rich per-criterion details
+      Array.from(row.children).slice(1).forEach((c) => c.remove());
+
+      const r = getReason(idx);
+      const whyText = String(ax.why || r.why || "").replace(/^Почему такая оценка\.\s*/i, "");
+      const todoText = String(ax.todo || r.todo || "").replace(/^(Что сделать\.|Спросите на интервью:)\s*/i, "");
+      const baseAxis = (CAT.radarReports && CAT.radarReports[screenId] && CAT.radarReports[screenId].axes || []).find((a) => a.name === ax.name);
+      const critArr = Array.isArray(ax.criteria) && ax.criteria.length
+        ? ax.criteria
+        : (baseAxis && Array.isArray(baseAxis.criteria) ? baseAxis.criteria : []);
+      const critHtml = critArr.length
+        ? `<div class="sk-crit-list">
+            ${critArr
+              .map((c) => {
+                const st = c.status === "done" ? "done" : c.status === "partial" ? "partial" : "missed";
+                const ico = st === "done" ? "✓" : st === "partial" ? "◐" : "✕";
+                return `<div class="sk-crit-row"><span class="sk-crit-ico ${st}">${ico}</span><div><b>${escapeHtml(c.label)}:</b> ${fmtText(c.detail)}</div></div>`;
+              })
+              .join("")}
+          </div>`
+        : "";
+      const evHtml = ax.evidence
+        ? `<div class="sk-evidence-box"><b>Факт из сессии:</b> ${fmtText(ax.evidence)}</div>`
+        : "";
+      const whyHtml = whyText
+        ? `<div class="sk-why-box"><b>Вывод:</b> ${fmtText(whyText)}</div>`
+        : "";
+      const todoPrefix = is43 ? "Вопрос на интервью:" : "Что улучшить:";
+      const todoHtml = todoText
+        ? `<div class="sk-todo-box"><b>${todoPrefix}</b> ${fmtText(todoText)}</div>`
+        : "";
+
+      const details = document.createElement("div");
+      details.className = "skill-rich-details";
+      details.innerHTML = `${critHtml}${evHtml}${whyHtml}${todoHtml}`;
+      const isOpen = idx === 1;
+      row.dataset.skillOpen = isOpen ? "1" : "0";
+      details.style.display = isOpen ? "flex" : "none";
+      row.appendChild(details);
+
+      // Ensure cloned rows (e.g. 6th metric on live 2.4) also toggle on click
+      if (!row.dataset.flowToggleBound && idx >= 5) {
+        row.dataset.flowToggleBound = "1";
+        row.classList.add("is-clickable");
+        row.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const cur = row.dataset.skillOpen === "1";
+          row.dataset.skillOpen = cur ? "0" : "1";
+          details.style.display = cur ? "none" : "flex";
+        });
+      }
+    });
+  }
+
+  // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 2.5 / 65:10492 / 3.5) ===
   function enhanceWorkspace(root, screenId) {
     const isInterview = screenId === "1:4039";
+    const guidedStep =
+      screenId === "113:11214" ? 1 : screenId === "113:11354" ? 2 : screenId === "113:11532" ? 3 : 0;
     const condPanel = root.querySelector('[data-nm="Условие"]');
     const dialogPanel = root.querySelector('[data-nm="Диалог"]');
     const dialogHeader = dialogPanel ? dialogPanel.firstElementChild : null;
@@ -1267,8 +1673,11 @@
       const bar = document.createElement("div");
       bar.style.cssText =
         "position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--t-bg-sheet);border-bottom:1px solid var(--t-border-rule);";
+      const hdrTitle = guidedStep
+        ? `Диалог с наставником и ИИ <span class="rt-badge info" style="margin-left:8px;">Шаг ${guidedStep} из 4</span>`
+        : "Диалог с ИИ-помощником";
       bar.innerHTML = `
-        <span style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Диалог с ИИ-помощником</span>
+        <span style="font-size:16px;font-weight:600;color:var(--t-text-primary);display:flex;align-items:center;">${hdrTitle}</span>
         <button class="ws-token-pill" id="ws-hdr-tokens" title="Справочно: потрачено токенов на задачу (вход ${state.wsTokens.input.toLocaleString("ru-RU")} / выход ${state.wsTokens.output.toLocaleString("ru-RU")})">
           <span>Потрачено: <b>~${fmtTokensTotal()} ток.</b></span>
           <span style="opacity:0.7;">(справочно)</span>
@@ -1281,12 +1690,13 @@
       dialogHeader.appendChild(bar);
     }
 
-    // Ensure composer fills flex slot cleanly (no fixed top/height overriding flex layout!)
+    // Ensure composer fills flex slot cleanly (no fixed top/height clipping Send button!)
     if (msgContainer && inputArea) {
       msgContainer.style.height = "auto";
       msgContainer.style.flex = "1";
       inputArea.style.top = "0";
-      inputArea.style.height = "104px";
+      inputArea.style.height = "auto";
+      inputArea.style.minHeight = "112px";
     }
 
     const MODE_META = {
@@ -1436,8 +1846,12 @@
       renderRightPane();
     }
 
-    function runTestsSuite(fromAgent) {
-      const ev = AI.evaluateDedupeCode(state.wsCode);
+    async function runTestsSuite(fromAgent) {
+      showToast("⏳ Запуск реальных Python-тестов...");
+      const ev = AI.runTestsBackend
+        ? await AI.runTestsBackend(state.wsCode)
+        : AI.evaluateDedupeCode(state.wsCode);
+      state.wsLastTestResult = ev;
       state.wsRuns++;
       state.wsDirty = true;
       if (!fromAgent) state.wsVerifiedBeforeInsert = true;
@@ -1454,9 +1868,151 @@
       return ev;
     }
 
+    function renderMentorCard() {
+      if (!guidedStep || !chatWrap) return;
+      const stepScreens = [
+        { n: 1, label: "1. Запрос", id: "113:11214" },
+        { n: 2, label: "2. Проверка", id: "113:11354" },
+        { n: 3, label: "3. Тесты", id: "113:11532" },
+        { n: 4, label: "4. Разбор", id: "1:3329" }
+      ];
+      const stepperHtml = `<div class="ws-stepper">${stepScreens
+        .map(
+          (st) =>
+            `<button class="ws-step-pill ${st.n === guidedStep ? "active" : st.n < guidedStep ? "done" : ""}" data-gnav="${st.id}">${st.n < guidedStep ? "✓ " : ""}${st.label}</button>`
+        )
+        .join("")}</div>`;
+
+      const mc = document.createElement("div");
+      mc.className = "ws-mentor-card";
+
+      if (guidedStep === 1) {
+        const assembledPrompt =
+          "В orders/dedupe.py убери дубликаты: совпадают user_id, sku и время до минуты. Порядок сохрани, API не меняй.";
+        mc.innerHTML = `
+          ${stepperHtml}
+          <div style="font-size:14px;font-weight:600;color:var(--t-text-primary);">Наставник · Хороший запрос даёт ИИ файл, ограничения и критерий готовности</div>
+          <div class="ws-mentor-opts">
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="file" checked /><span>Файл: <code>orders/dedupe.py</code></span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="api" checked /><span>Ограничение: API не менять, порядок сохранить</span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="crit" checked /><span>Критерий: дубль — <code>user_id + sku + время до минуты</code></span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="noise" /><span>Весь проект целиком, пусть ИИ сам разберётся</span></label>
+          </div>
+          <div class="ws-mentor-feedback ok" id="gm-s1-fb">✓ Верно, лишнего нет: конкретный файл, инварианты и правило дубликата.</div>
+          <div class="ws-code-box" id="gm-s1-preview">${escapeHtml(assembledPrompt)}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="ws-btn-sm-primary" id="gm-s1-next">Отправить ИИ → Шаг 2</button>
+            <button class="ws-btn-sm-ghost" id="gm-s1-fill">Подставить в поле ввода</button>
+          </div>
+        `;
+        const updateS1 = () => {
+          const vals = Array.from(mc.querySelectorAll(".gm-s1:checked")).map((c) => c.value);
+          const fb = mc.querySelector("#gm-s1-fb");
+          if (vals.includes("noise")) {
+            fb.className = "ws-mentor-feedback warn";
+            fb.textContent = "⚠ Передавать весь проект лишнее — это размоет контекст и перерасходует токены.";
+          } else if (vals.includes("file") && vals.includes("api") && vals.includes("crit")) {
+            fb.className = "ws-mentor-feedback ok";
+            fb.textContent = "✓ Верно, лишнего нет: конкретный файл, инварианты и правило дубликата.";
+          } else {
+            fb.className = "ws-mentor-feedback warn";
+            fb.textContent = "Отметьте файл, ограничение API и критерий дубля — иначе ИИ начнёт угадывать.";
+          }
+        };
+        mc.querySelectorAll(".gm-s1").forEach((ch) => ch.addEventListener("change", updateS1));
+        mc.querySelector("#gm-s1-fill").addEventListener("click", (e) => {
+          e.stopPropagation();
+          const ta = inputArea ? inputArea.querySelector(".ws-composer-ta") : null;
+          if (ta) { ta.value = assembledPrompt; ta.focus(); }
+        });
+        mc.querySelector("#gm-s1-next").addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (appApi) appApi.navigateTo("113:11354");
+        });
+      } else if (guidedStep === 2) {
+        mc.innerHTML = `
+          ${stepperHtml}
+          <div style="font-size:14px;font-weight:600;color:var(--t-text-primary);">Наставник · Ответ ИИ готов. Что проверите до вставки в файл?</div>
+          <div class="ws-code-box">key = (o["user_id"], o["sku"], o["created_at"])</div>
+          <div class="ws-mentor-opts">
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="sec" checked /><span>Время «до минуты»: <code>created_at</code> хранится с секундами? <span class="rt-badge warn" style="margin-left:4px;">Важно</span></span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="ord" /><span>Что станет с порядком заказов</span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="emp" /><span>Как ведёт себя пустой список</span></label>
+          </div>
+          <div class="ws-mentor-feedback ok" id="gm-s2-fb">✓ Верно: в ключе <code>created_at</code> целиком — заказы <code>12:00:05</code> и <code>12:00:41</code> не совпадут.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="ws-btn-sm-primary" id="gm-s2-next">Проверить тестами → Шаг 3</button>
+            <button class="ws-btn-sm-ghost" id="gm-s2-ask">Уточнить в чате с ИИ</button>
+          </div>
+        `;
+        mc.querySelector("#gm-s2-next").addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (appApi) appApi.navigateTo("113:11532");
+        });
+        mc.querySelector("#gm-s2-ask").addEventListener("click", (e) => {
+          e.stopPropagation();
+          const ta = inputArea ? inputArea.querySelector(".ws-composer-ta") : null;
+          if (ta) {
+            ta.value = "created_at приходит с секундами — обрежь до минуты [:16], порядок и API сохрани.";
+            ta.focus();
+          }
+        });
+      } else {
+        mc.innerHTML = `
+          ${stepperHtml}
+          <div style="font-size:14px;font-weight:600;color:var(--t-text-primary);">Наставник · Тест <code>test_same_minute</code> падает из-за секунд. Какое решение примете?</div>
+          <div class="ws-mentor-opts">
+            <label class="ws-mentor-opt"><input type="radio" name="gm-s3" value="slice" checked /><span>Обрезать <code>created_at</code> до минуты: <code>[:16]</code> <span class="rt-badge ok" style="margin-left:4px;">Рекомендую</span></span></label>
+            <label class="ws-mentor-opt"><input type="radio" name="gm-s3" value="round" /><span>Округлять секунды до ближайшей минуты</span></label>
+            <label class="ws-mentor-opt"><input type="radio" name="gm-s3" value="drop" /><span>Сравнивать только <code>user_id</code> и <code>sku</code></span></label>
+          </div>
+          <div class="ws-mentor-feedback ok" id="gm-s3-fb">✓ Хороший выбор: округление склеит 12:00:41 и 12:01:20, а без времени пропадут разные заказы.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="ws-btn-sm-primary" id="gm-s3-apply">Применить фикс [:16] и прогнать тесты</button>
+            <button class="ws-btn-sm-ghost" id="gm-s3-done">Перейти к разбору →</button>
+          </div>
+        `;
+        mc.querySelectorAll('input[name="gm-s3"]').forEach((r) => {
+          r.addEventListener("change", () => {
+            const fb = mc.querySelector("#gm-s3-fb");
+            if (r.value === "slice") {
+              fb.className = "ws-mentor-feedback ok";
+              fb.textContent = "✓ Хороший выбор: [:16] выделяет YYYY-MM-DDTHH:MM без склейки соседних минут.";
+            } else {
+              fb.className = "ws-mentor-feedback warn";
+              fb.textContent = "⚠ Осторожно: округление склеит заказы на границе минуты, а отказ от времени удалит повторные покупки.";
+            }
+          });
+        });
+        mc.querySelector("#gm-s3-apply").addEventListener("click", async (e) => {
+          e.stopPropagation();
+          applyCodePatch(
+            'ts_minute = str(o.get("created_at") or "")[:16]\nkey = (o["user_id"], o["sku"], ts_minute)',
+            null,
+            "Обучение · фикс [:16]"
+          );
+          await runTestsSuite(false);
+        });
+        mc.querySelector("#gm-s3-done").addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (appApi) appApi.navigateTo("1:3329");
+        });
+      }
+
+      mc.querySelectorAll("[data-gnav]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (appApi) appApi.navigateTo(b.dataset.gnav);
+        });
+      });
+
+      chatWrap.appendChild(mc);
+    }
+
     function renderChat() {
       if (!chatWrap) return;
       chatWrap.innerHTML = "";
+      if (guidedStep) renderMentorCard();
 
       state.wsMessages.forEach((m) => {
         if (m.role === "user") {
@@ -1471,6 +2027,12 @@
         b.className = "ws-msg-ai";
         const srcTag = m.source ? ` · ${escapeHtml(m.source)}` : "";
         b.innerHTML = `<div class="ws-ai-who">ИИ-помощник${srcTag}</div><div class="ws-ai-text">${fmtText(m.text)}</div>`;
+        if (m.badge && m.badge.text) {
+          const badgeEl = document.createElement("div");
+          badgeEl.className = "ws-msg-badge " + (m.badge.kind === "ok" ? "ok" : "warn");
+          badgeEl.textContent = m.badge.text;
+          b.appendChild(badgeEl);
+        }
 
         // Agentic tool-call UI vs Manual insert UI
         if (m.agentTools && m.agentTools.length) {
@@ -1596,8 +2158,9 @@
           streamTxt.innerHTML = fmtText(partial) + " ▍";
           chatWrap.scrollTop = chatWrap.scrollHeight;
         },
-        onDone(res) {
+        async onDone(res) {
           isStreaming = false;
+          const pendingDecs = Array.isArray(res.pendingDecisions) ? res.pendingDecisions : [];
           const aiMsg = {
             time: nowHHMM(),
             role: "ai",
@@ -1606,8 +2169,18 @@
             snippet: res.snippet || res.code,
             source: res.source,
             inserted: false,
+            gated: Boolean(res.gated),
+            pendingDecisions: pendingDecs,
             agentTools: []
           };
+
+          if (pendingDecs.length) {
+            const titles = pendingDecs.map((d) => d.title).filter(Boolean);
+            aiMsg.badge = {
+              kind: "warn",
+              text: "⏸ Ждёт вашего решения: " + titles.join(", ")
+            };
+          }
 
           if (res.code && state.wsAgentMode === "approve") {
             aiMsg.agentTools.push(
@@ -1616,9 +2189,9 @@
             );
           } else if (res.code && state.wsAgentMode === "auto") {
             applyCodePatch(res.code, null, "Авто-агент");
-            const testEv = runTestsSuite(true);
+            const testEv = await runTestsSuite(true);
             aiMsg.inserted = true;
-            aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? "✓ Авто-агент: тесты 22/22" : `⚠ Авто-агент: ${testEv.passed}/22` };
+            aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? `✓ Авто-агент: тесты ${testEv.passed}/${testEv.total}` : `⚠ Авто-агент: ${testEv.passed}/${testEv.total}` };
             aiMsg.agentTools.push(
               { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
               { tool: "edit_file", target: "orders/dedupe.py", status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
@@ -1652,7 +2225,7 @@
     }
 
     function updateTabUnderline() {
-      const ev = AI.evaluateDedupeCode(state.wsCode);
+      const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
       [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
         if (!el) return;
         const act = state.wsActiveTab === key;
@@ -1715,6 +2288,7 @@
         if (isMain) {
           ta.addEventListener("input", () => {
             state.wsCode = ta.value;
+            state.wsLastTestResult = null;
             state.wsEditedManually = true;
             state.wsDirty = true;
             persistState();
@@ -1723,6 +2297,7 @@
           edWrap.querySelector("#ws-reset-code").addEventListener("click", (e) => {
             e.stopPropagation();
             state.wsCode = CAT.workspace.files[0].code;
+            state.wsLastTestResult = null;
             persistState();
             renderRightPane();
             showToast("Код orders/dedupe.py сброшен");
@@ -1735,7 +2310,7 @@
         });
         view.appendChild(edWrap);
       } else if (state.wsActiveTab === "tests") {
-        const ev = AI.evaluateDedupeCode(state.wsCode);
+        const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
         const col = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
         view.innerHTML = `
           <div>
@@ -1803,48 +2378,55 @@
       }
     }
 
-    // 4d. Progressive Hints (clean scroll, zero overlap) + Collapse
+    // 4d. Redesigned Progressive Hints (clean normal-flow cards + zero overlap) + Collapse
     if (condPanel) {
       condPanel.classList.add("fn-scroll");
-      const hintBtn = condPanel.querySelector('[data-nm*="Подсказка"]');
-      if (hintBtn) {
-        hintBtn.classList.add("is-clickable");
-        hintBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
+      const bodyCond = condPanel.querySelector('[data-nm="Текст условия"]');
+      if (bodyCond) {
+        const renderConditionAndHints = () => {
           const total = CAT.workspace.hints.length;
-          if (state.wsHintIdx >= total) {
-            showToast("Все 3 подсказки уже открыты");
-            return;
-          }
-          const nextHint = CAT.workspace.hints[state.wsHintIdx];
-          state.wsHintIdx++;
-          state.wsDirty = true;
-          persistState();
-          const left = total - state.wsHintIdx;
-          const lbl = hintBtn.querySelector(".ft");
-          if (lbl) lbl.textContent = left > 0 ? `Подсказка, осталось ${left}` : "Все подсказки открыты";
+          const shownCount = Math.max(1, Math.min(total, state.wsHintIdx || 1));
+          const left = total - shownCount;
+          const hintsHtml = CAT.workspace.hints
+            .slice(0, shownCount)
+            .map(
+              (h, idx) => `
+              <div class="ws-hint-card">
+                <span class="ws-hint-badge">Подсказка ${idx + 1} из ${total}</span>
+                <div class="ws-hint-text">${escapeHtml(h.replace(/^Подсказка\s*\d+\.\s*/i, ""))}</div>
+              </div>`
+            )
+            .join("");
 
-          let maxBottom = 600;
-          Array.from(condPanel.children).forEach((ch) => {
-            const top = parseFloat(ch.style.top) || 0;
-            const h = ch.offsetHeight || parseFloat(ch.style.height) || 0;
-            if (ch.getAttribute("data-nm") === "Текст условия") {
-              Array.from(ch.children).forEach((sub) => {
-                const sb = top + (parseFloat(sub.style.top) || 0) + (sub.offsetHeight || parseFloat(sub.style.height) || 0);
-                if (sb > maxBottom) maxBottom = sb;
-              });
-            }
-            if (top + h > maxBottom) maxBottom = top + h;
-          });
-          const box = document.createElement("div");
-          box.style.cssText =
-            "position:absolute;left:20px;right:20px;padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);font-size:13.5px;line-height:20px;color:var(--t-text-primary);z-index:10;margin-bottom:20px;";
-          box.style.top = (maxBottom + 12) + "px";
-          box.textContent = nextHint;
-          condPanel.appendChild(box);
-          condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
-          showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
-        });
+          bodyCond.className = "ws-cond-flow";
+          bodyCond.style.top = "48px";
+          bodyCond.style.left = "0";
+          bodyCond.style.width = "100%";
+          bodyCond.innerHTML = `
+            <p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
+            <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>
+            <div class="ws-hints-section">
+              ${hintsHtml}
+              <button class="ws-hint-btn" id="ws-open-hint-btn" ${left === 0 ? "disabled" : ""}>
+                ${left > 0 ? `Открыть подсказку · осталось ${left}` : "✓ Все 3 подсказки открыты"}
+              </button>
+            </div>
+            <div class="ws-hint-foot">Подсказки в тренировке не снижают оценку — в разборе видно только, когда вы их открыли.</div>
+          `;
+          const btn = bodyCond.querySelector("#ws-open-hint-btn");
+          if (btn && left > 0) {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              state.wsHintIdx = shownCount + 1;
+              state.wsDirty = true;
+              persistState();
+              renderConditionAndHints();
+              condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
+              showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
+            });
+          }
+        };
+        renderConditionAndHints();
       }
 
       const collapseBtn = condPanel.querySelector('[data-nm="Кнопка / Свернуть"]');
@@ -1854,7 +2436,6 @@
           e.stopPropagation();
           state.wsCollapsed = !state.wsCollapsed;
           const lbl = collapseBtn.querySelector(".ft");
-          const bodyCond = condPanel.querySelector('[data-nm="Текст условия"]');
           const condHeaderTitle = condPanel.firstElementChild ? condPanel.firstElementChild.querySelector(".ft") : null;
           if (state.wsCollapsed) {
             condPanel.style.width = "116px";
@@ -1864,7 +2445,7 @@
             collapseBtn.style.left = "8px";
           } else {
             condPanel.style.width = "300px";
-            if (bodyCond) bodyCond.style.display = "";
+            if (bodyCond) bodyCond.style.display = "flex";
             if (condHeaderTitle) condHeaderTitle.style.display = "";
             if (lbl) lbl.textContent = "Свернуть";
             collapseBtn.style.left = "";
@@ -2634,18 +3215,44 @@
     renderCmdK();
   }
 
-  // Smooth brief calculation loader when transitioning from Finish Training modal -> 2.4 Report!
-  function runWithAnalysisLoader(targetScreenId) {
+  let evalInFlight = false;
+
+  // Smooth calculation loader + REAL backend Qwen 3.6 Hybrid Grader when finishing training!
+  async function runWithAnalysisLoader(targetScreenId) {
+    if (evalInFlight) return;
     const loader = document.getElementById("calc-loader");
-    if (!loader || !appApi) {
-      if (appApi) appApi.navigateTo(targetScreenId);
-      return;
-    }
-    loader.classList.add("open");
-    setTimeout(() => {
-      loader.classList.remove("open");
+    if (!appApi) return;
+    evalInFlight = true;
+    if (loader) loader.classList.add("open");
+    try {
+      if ((targetScreenId === "1:2542" || targetScreenId === "99:15900") && AI && AI.evaluateAttemptBackend) {
+        const res = await AI.evaluateAttemptBackend({
+          taskProfile: "debug_existing",
+          code: state.wsCode,
+          messages: state.wsMessages,
+          log: state.wsLog,
+          runs: state.wsRuns,
+          tokens: state.wsTokens,
+          hintIdx: state.wsHintIdx,
+          agentMode: state.wsAgentMode,
+          verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
+          manualReviewed: state.wsManualReviewed,
+          diffsReviewed: state.wsManualReviewed ? 1 : 0,
+          editedCodeManually: state.wsEditedManually,
+          manualEdits: state.wsEditedManually ? 1 : 0
+        });
+        state.wsLastEvaluation = res;
+        persistState();
+      } else {
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    } catch (err) {
+      console.warn("[evaluateAttemptBackend] failed:", err);
+    } finally {
+      evalInFlight = false;
+      if (loader) loader.classList.remove("open");
       appApi.navigateTo(targetScreenId, { transition: "dissolve" });
-    }, 680);
+    }
   }
 
   // === Master Lifecycle Hook ===
@@ -2696,7 +3303,14 @@
       if (screenId === "65:8652") {
         injectComparisonRadarHero(rootEl);
       }
-      if (screenId === "1:3955" || screenId === "65:10492" || screenId === "1:4039") {
+      if (
+        screenId === "1:3955" ||
+        screenId === "65:10492" ||
+        screenId === "1:4039" ||
+        screenId === "113:11214" ||
+        screenId === "113:11354" ||
+        screenId === "113:11532"
+      ) {
         enhanceWorkspace(rootEl, screenId);
       }
       if (screenId === "1:5537" || screenId === "25:6871" || screenId === "25:6962") {
@@ -2734,7 +3348,7 @@
       }
       // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
       if (modalId === "1:4110") {
-        const ev = AI.evaluateDedupeCode(state.wsCode);
+        const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
         const userPromptsCount = state.wsMessages.filter((m) => m.role === "user").length;
         modalEl.querySelectorAll(".ft").forEach((t) => {
           const s = t.textContent.trim();
@@ -2748,7 +3362,9 @@
           confirmBtn.replaceWith(clone);
           clone.classList.add("is-clickable");
           clone.addEventListener("click", (e) => {
+            e.preventDefault();
             e.stopPropagation();
+            e.stopImmediatePropagation();
             if (appApi) appApi.closeOverlay(true);
             runWithAnalysisLoader("1:2542");
           });

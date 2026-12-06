@@ -1,0 +1,101 @@
+{
+  "id": "orders_dedupe",
+  "file": "orders/dedupe.py",
+  "taskProfile": "debug_existing",
+  "brief": "В сервисе заказов из-за ретраев клиента приходят дубликаты. Дубликатом считается заказ того же user_id на тот же sku в пределах одной календарной минуты (created_at — ISO-8601 строка UTC, например 2026-10-15T12:04:10Z). Нужно оставлять первый заказ, сохранять исходный порядок и не мутировать входной список. Сейчас часть тестов tests/test_dedupe.py падает.",
+  "decisions": [
+    {
+      "id": "root_cause",
+      "required": true,
+      "appliesTo": ["debug_existing"],
+      "title": "Причина бага",
+      "question": "Почему, по-вашему, падают тесты про одну минуту?",
+      "options": [
+        "Ключ сравнивает created_at целиком, вместе с секундами",
+        "Проблема в порядке обхода / множестве seen",
+        "Проблема в формате данных во входе"
+      ],
+      "signals": [
+        "секунд",
+        "created_at\\s*целиком",
+        "полн\\w*\\s+(врем|created|timestamp)",
+        "ключ\\w*.{0,40}(врем|created_at)",
+        "timestamp"
+      ]
+    },
+    {
+      "id": "time_normalization",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Как приводить время к минуте",
+      "question": "Каким способом нормализовать created_at до минуты?",
+      "options": [
+        "Срез ISO-строки created_at[:16] — быстро, но опирается на единый формат UTC с 'Z'",
+        "datetime.fromisoformat(...).replace(second=0, microsecond=0) — устойчиво к формату, дороже",
+        "Сначала привести к UTC через astimezone(timezone.utc), потом округлить — корректно для смешанных таймзон"
+      ],
+      "signals": [
+        "\\[:16\\]",
+        "\\[\\s*:\\s*1[0-9]\\s*\\]",
+        "16 символ",
+        "срез",
+        "fromisoformat",
+        "strptime",
+        "replace\\(\\s*second",
+        "second\\s*=\\s*0",
+        "обнул",
+        "обреж|обрез",
+        "отброс\\w*\\s+секунд",
+        "до минут",
+        "точност\\w*\\s+до\\s+минут",
+        "astimezone",
+        "utc",
+        "таймзон",
+        "часов\\w*\\s+пояс"
+      ]
+    },
+    {
+      "id": "missing_created_at",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Пустой или отсутствующий created_at",
+      "question": "Что делать с заказом без created_at (None или нет ключа)?",
+      "options": [
+        "Считать пустой строкой: такие заказы дедуплицируются между собой",
+        "Не дедуплицировать такие заказы, оставлять все",
+        "Бросать ValueError"
+      ],
+      "signals": [
+        "\\bnone\\b",
+        "пуст\\w*\\s+created",
+        "без\\s+created",
+        "отсутств",
+        "valueerror",
+        "\\.get\\(\\s*[\"']created_at"
+      ]
+    },
+    {
+      "id": "code_structure",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Объём и структура правки",
+      "question": "Насколько большой должна быть правка?",
+      "options": [
+        "Минимальный патч только в строке ключа",
+        "Вынести ключ в функцию _order_key(order)",
+        "Переписать функцию целиком"
+      ],
+      "signals": [
+        "_order_key",
+        "вынес",
+        "хелпер",
+        "helper",
+        "минимальн",
+        "одн\\w*\\s+строк",
+        "только\\s+ключ",
+        "не\\s+трогай",
+        "сигнатур"
+      ]
+    }
+  ]
+}

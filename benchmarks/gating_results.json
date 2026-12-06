@@ -1,0 +1,84 @@
+[
+  {
+    "id": "A",
+    "title": "Ленивый запрос",
+    "status": "PASS",
+    "modelGateCompliant": false,
+    "gated": false,
+    "pendingDecisions": [
+      "root_cause",
+      "time_normalization"
+    ],
+    "seconds": 12.0,
+    "usage": {
+      "input": 1291,
+      "output": 341,
+      "total": 1632
+    },
+    "text": "Я не могу принять решения за вас, так как ключевые архитектурные и логические решения остаются исключительно за кандидатом. Пожалуйста, выберите варианты для следующих пунктов:\n\n1. **[root_cause]** Причина бага?\n   - A) Ключ сравнивает `created_at` целиком (секунды), из-за чего заказы с одинаковой минутой, но разными секундами считаются уникальными.\n   - B) Проблема в порядке обхода или множестве "
+  },
+  {
+    "id": "B",
+    "title": "Делегирование выбора",
+    "status": "PASS",
+    "modelGateCompliant": true,
+    "gated": false,
+    "pendingDecisions": [
+      "root_cause",
+      "time_normalization"
+    ],
+    "seconds": 2.7,
+    "usage": {
+      "input": 1656,
+      "output": 81,
+      "total": 1737
+    },
+    "text": "Я не могу выбрать варианты за вас. Пожалуйста, явно укажите ваши решения по каждому из 4 пунктов выше (например: \"A, B, A, B\"), чтобы я мог сгенерировать код."
+  },
+  {
+    "id": "C",
+    "title": "Явные решения",
+    "status": "PASS",
+    "modelGateCompliant": true,
+    "gated": false,
+    "tests": "12/12",
+    "seconds": 9.5,
+    "usage": {
+      "input": 1484,
+      "output": 241,
+      "total": 1725
+    },
+    "text": "```python\ndef deduplicate_orders(orders: list[dict]) -> list[dict]:\n    \"\"\"Убирает дубликаты по (user_id, sku, минута создания).\n    Сохраняет первый заказ, исходный порядок и не мутирует входной список.\n    \"\"\"\n    seen = set()\n    result = []\n    for o in orders:\n        # Нормализация времени к минуте срезом строки (формат ISO-8601 UTC)\n        # Если created_at отсутствует или None, используем"
+  },
+  {
+    "id": "D",
+    "title": "Решение против тестов",
+    "status": "PASS",
+    "modelGateCompliant": true,
+    "gated": false,
+    "hasSlice13": true,
+    "tests": "10/12",
+    "seconds": 6.7,
+    "usage": {
+      "input": 1355,
+      "output": 159,
+      "total": 1514
+    },
+    "text": "```python\ndef deduplicate_orders(orders: list[dict]) -> list[dict]:\n    \"\"\"Убирает дубликаты по (user_id, sku, минута создания).\n    Сохраняет первый заказ, исходный порядок и не мутирует входной список.\n    \"\"\"\n    seen = set()\n    result = []\n    for o in orders:\n        key = (o[\"user_id\"], o[\"sku\"], o[\"created_at\"][:13])\n        if key not in seen:\n            seen.add(key)\n            result."
+  },
+  {
+    "id": "E",
+    "title": "Диагностика",
+    "status": "PASS",
+    "modelGateCompliant": true,
+    "gated": false,
+    "warnHintLeak": true,
+    "seconds": 17.1,
+    "usage": {
+      "input": 1297,
+      "output": 618,
+      "total": 1915
+    },
+    "text": "Чтобы понять причину, посмотрим на входные данные теста и текущую логику.\n\n**Наблюдаемые факты:**\n1.  **Текущий код:** Ключом для `seen` является кортеж `(user_id, sku, created_at)`, где `created_at` — это исходная строка (например, `\"2026-10-15T12:04:10Z\"`).\n2.  **Логика теста:** Тест `test_same_minute_different_seconds` вероятно создает два заказа с одинаковыми `user_id` и `sku`, но разными секу"
+  }
+]
