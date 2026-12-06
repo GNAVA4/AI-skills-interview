@@ -29,6 +29,10 @@
   let currentOverlayId = null;
   let historyStack = [];
   let historyIdx = -1;
+  let suppressHashChange = false;
+
+  const AUTH_SCREEN_IDS = new Set(["1:1424", "1:1480", "1:1534", "1:1581"]);
+  const ROOT_RESET_AFTER_AUTH = new Set(["1:1671", "65:10256"]);
 
   // --- Native 100vw x 100vh Responsive Shell Adapter (zero transform:scale!) ---
   function applyResponsiveShell(rootEl, scr) {
@@ -406,17 +410,6 @@
       if (detailsEl) {
         detailsEl.style.display = nextOpen ? "flex" : "none";
       }
-
-      const headerRow = el.firstElementChild;
-      const headerKids = headerRow
-        ? Array.from(headerRow.children).filter((ch) => !ch.classList.contains("skill-q-injected"))
-        : [];
-      const chevron = headerKids.length ? headerKids[headerKids.length - 1] : null;
-      if (chevron) {
-        chevron.style.transition = "transform 0.15s ease";
-        chevron.style.transformOrigin = "center center";
-        chevron.style.transform = nextOpen ? "rotate(180deg)" : "rotate(0deg)";
-      }
       return;
     }
 
@@ -728,12 +721,35 @@
     if (!DATA.screens[screenId]) return;
     if (screenId === currentScreenId && !currentOverlayId) return;
 
-    if (!opts.fromHistory) {
-      historyStack = historyStack.slice(0, historyIdx + 1);
-      historyStack.push(screenId);
-      historyIdx = historyStack.length - 1;
+    if (opts.replaceHistory) {
+      historyStack = [screenId];
+      historyIdx = 0;
       try {
-        window.location.hash = "screen=" + encodeURIComponent(screenId);
+        window.history.replaceState(null, "", "#screen=" + encodeURIComponent(screenId));
+      } catch (_) {}
+    } else if (!opts.fromHistory) {
+      let useReplace = false;
+      if (AUTH_SCREEN_IDS.has(currentScreenId) && ROOT_RESET_AFTER_AUTH.has(screenId)) {
+        historyStack = [screenId];
+        historyIdx = 0;
+        useReplace = true;
+      } else {
+        const activeSlice = historyStack.slice(0, historyIdx + 1);
+        const existingIdx = activeSlice.lastIndexOf(screenId);
+        if (existingIdx >= 0) {
+          historyStack = activeSlice.slice(0, existingIdx + 1);
+          historyIdx = existingIdx;
+          useReplace = true;
+        } else {
+          historyStack = activeSlice;
+          historyStack.push(screenId);
+          historyIdx = historyStack.length - 1;
+        }
+      }
+      try {
+        const nextHash = "#screen=" + encodeURIComponent(screenId);
+        if (useReplace) window.history.replaceState(null, "", nextHash);
+        else window.history.pushState(null, "", nextHash);
       } catch (_) {}
     }
     renderScreen(screenId, opts);
@@ -912,6 +928,7 @@
   });
 
   window.addEventListener("hashchange", () => {
+    if (suppressHashChange) return;
     const m = window.location.hash.match(/screen=([^&]+)/);
     if (m) {
       const id = decodeURIComponent(m[1]);
@@ -925,9 +942,26 @@
   if (window.__PROTO_ENHANCE__) {
     window.__PROTO_ENHANCE__.init({
       navigateTo,
+      replaceScreen: (id, opts = {}) => navigateTo(id, { ...opts, replaceHistory: true }),
       openOverlay,
       closeOverlay,
-      reloadCurrent: () => { if (currentScreenId) renderScreen(currentScreenId); }
+      reloadCurrent: () => { if (currentScreenId) renderScreen(currentScreenId); },
+      goBack: () => {
+        if (historyIdx > 0) {
+          historyIdx--;
+          const targetId = historyStack[historyIdx];
+          historyStack = historyStack.slice(0, historyIdx + 1);
+          try {
+            window.history.replaceState(null, "", "#screen=" + encodeURIComponent(targetId));
+          } catch (_) {}
+          renderScreen(targetId);
+          return true;
+        }
+        return false;
+      },
+      canGoBack: () => historyIdx > 0,
+      getPreviousScreenId: () => (historyIdx > 0 ? historyStack[historyIdx - 1] : null),
+      getScreenName: (id) => (DATA.screens[id] && DATA.screens[id].name) || ""
     });
   }
   buildDrawer();

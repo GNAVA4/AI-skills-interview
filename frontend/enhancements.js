@@ -36,7 +36,8 @@
     candidateDecisions: {},
     invitedCandidates: [],
     interviewAnswers: [],
-    comparisonIds: ["25:3577", "25:3851", "1:4757"]
+    comparisonIds: ["25:3577", "25:3851", "1:4757"],
+    wsPaneWidths: null
   };
 
   function loadState() {
@@ -474,8 +475,12 @@
     return CAT.radarReports ? CAT.radarReports[screenId] : null;
   }
 
+  function fmtBoldText(s) {
+    return fmtText(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  }
+
   function buildSingleRadarSvg(report) {
-    const W = 540, H = 236, cx = 270, cy = 122, maxR = 76;
+    const W = 400, H = 224, cx = 200, cy = 114, maxR = 66;
     const axes = report.axes;
     const N = axes.length;
 
@@ -483,7 +488,7 @@
     svg.setAttribute("class", "rh-svg");
     svg.setAttribute("width", "100%");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    svg.style.cssText = "max-width:540px;height:auto;display:block;";
+    svg.style.cssText = "max-width:400px;height:auto;display:block;";
 
     for (let ring = 1; ring <= 5; ring++) {
       const r = (maxR * ring) / 5;
@@ -521,19 +526,19 @@
     const labelOffsets =
       N === 6
         ? [
-            { dx: 0, dy: -16, anchor: "middle" },
-            { dx: 14, dy: -4, anchor: "start" },
-            { dx: 14, dy: 10, anchor: "start" },
-            { dx: 0, dy: 18, anchor: "middle" },
-            { dx: -14, dy: 10, anchor: "end" },
-            { dx: -14, dy: -4, anchor: "end" }
+            { dx: 0, dy: -14, anchor: "middle" },
+            { dx: 11, dy: -4, anchor: "start" },
+            { dx: 11, dy: 10, anchor: "start" },
+            { dx: 0, dy: 16, anchor: "middle" },
+            { dx: -11, dy: 10, anchor: "end" },
+            { dx: -11, dy: -4, anchor: "end" }
           ]
         : [
-            { dx: 0, dy: -16, anchor: "middle" },
-            { dx: 14, dy: -2, anchor: "start" },
-            { dx: 12, dy: 14, anchor: "start" },
-            { dx: -12, dy: 14, anchor: "end" },
-            { dx: -14, dy: -2, anchor: "end" }
+            { dx: 0, dy: -14, anchor: "middle" },
+            { dx: 11, dy: -2, anchor: "start" },
+            { dx: 10, dy: 14, anchor: "start" },
+            { dx: -10, dy: 14, anchor: "end" },
+            { dx: -11, dy: -2, anchor: "end" }
           ];
 
     dataPts.forEach(([x, y, ax], i) => {
@@ -1106,22 +1111,15 @@
       const visibleMap = {};
       cands.forEach((c) => { visibleMap[c.id] = true; });
 
-      // Update Header with Add button + live count
+      // Update Header (single Add button lives in the comparison radar card below)
       if (headerBox) {
         headerBox.style.height = "auto";
         headerBox.innerHTML = `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
-            <div>
-              <div style="font-size:24px;line-height:32px;font-weight:600;color:var(--t-text-primary);">Сравнение кандидатов</div>
-              <div style="font-size:14px;line-height:22px;color:var(--t-text-muted);margin-top:4px;">Выбрано ${cands.length} из ${db.length} кандидатов базы (включая тех, кто ждёт оценки или решения).</div>
-            </div>
-            <button class="rm-btn-primary" id="cmp-add-btn">+ Добавить кандидата в сравнение</button>
+          <div>
+            <div style="font-size:24px;line-height:32px;font-weight:600;color:var(--t-text-primary);">Сравнение кандидатов</div>
+            <div style="font-size:14px;line-height:22px;color:var(--t-text-muted);margin-top:4px;">Выбрано ${cands.length} из ${db.length} кандидатов базы (включая тех, кто ждёт оценки или решения).</div>
           </div>
         `;
-        headerBox.querySelector("#cmp-add-btn").addEventListener("click", (e) => {
-          e.stopPropagation();
-          openCandidatePickerModal(renderComparisonAll);
-        });
       }
 
       card.innerHTML = "";
@@ -1234,17 +1232,9 @@
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
             <span style="font-size:15px;font-weight:700;color:var(--t-text-primary);">${c.score !== null ? c.score : "—"}</span>
-            ${c.reportId ? `<button class="cmp-open-link" data-open="${c.reportId}">Отчёт →</button>` : ""}
             ${cands.length > 1 ? `<button class="rb-del-btn" data-rm="${c.id}" title="Убрать из сравнения" style="width:24px;height:24px;font-size:13px;">✕</button>` : ""}
           </div>
         `;
-        const openBtn = row.querySelector("[data-open]");
-        if (openBtn) {
-          openBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (appApi) appApi.navigateTo(openBtn.dataset.open);
-          });
-        }
         const rmBtn = row.querySelector("[data-rm]");
         if (rmBtn) {
           rmBtn.addEventListener("click", (e) => {
@@ -1399,72 +1389,9 @@
       return { why: dr.why || tr.why || "", todo: dr.todo || tr.todo || "" };
     };
 
-    // Hide any scattered Figma absolute '?' icons on 2.4 so we render ONE clean uniform right-aligned column everywhere!
+    // Hide any scattered Figma absolute '?' icons on 2.4 so we render ONE clean uniform row layout!
     root.querySelectorAll('[data-nm="Как считается"]').forEach((el) => {
       el.style.display = "none";
-    });
-
-    // Inject uniform right-aligned '?' buttons on ALL 5 skill rows (both 2.4 & 4.3!)
-    const skillRows = Array.from(root.querySelectorAll('[data-nm^="Навык / "]'));
-    skillRows.forEach((row, idx) => {
-      const ax = report.axes[idx];
-      if (!ax) return;
-      const headerRow = row.firstElementChild;
-      if (!headerRow || headerRow.querySelector(".skill-q-injected")) return;
-
-      const rowW = parseFloat(headerRow.style.width) || parseFloat(row.style.width) || 501;
-      const kids = Array.from(headerRow.children);
-
-      // Identify bar, warning icon (if any), score text ('4/5'), and chevron (last child)
-      const barEl = kids.find((ch) => parseFloat(ch.style.left) >= 165 && parseFloat(ch.style.height) <= 10);
-      const scoreEl = kids.find((ch) => ch.classList.contains("ft") && /^\d\/5$/.test(ch.textContent.trim()));
-      const warnEl = kids.find(
-        (ch) => ch !== barEl && ch !== scoreEl && ch !== kids[kids.length - 1] && parseFloat(ch.style.left) > 300 && parseFloat(ch.style.width) <= 20
-      );
-
-      // Reserve 26px cleanly on the right for the uniform '?' button (between score and chevron!)
-      const shiftLeft = 26;
-      if (scoreEl) {
-        scoreEl.style.left = (parseFloat(scoreEl.style.left) - shiftLeft) + "px";
-      }
-      if (warnEl) {
-        warnEl.style.left = (parseFloat(warnEl.style.left) - shiftLeft) + "px";
-      }
-      if (barEl) {
-        const newBarW = Math.max(100, parseFloat(barEl.style.width) - shiftLeft);
-        barEl.style.width = newBarW + "px";
-        const segs = Array.from(barEl.children);
-        if (segs.length === 5) {
-          const gap = 4;
-          const segW = Math.floor((newBarW - gap * 4) / 5);
-          segs.forEach((s, si) => {
-            s.style.left = (si * (segW + gap)) + "px";
-            s.style.width = segW + "px";
-          });
-        }
-      }
-
-      const qBtn = document.createElement("button");
-      qBtn.className = "q-badge-btn skill-q-injected";
-      qBtn.textContent = "?";
-      qBtn.title = `Как считается «${ax.name}», почему поставлена оценка ${ax.score}/5 и вопросы`;
-      // Placed uniformly on the right: [Score 4/5] [ ? ] [ ⌄ ]
-      const qLeft = Math.round(rowW - 44);
-      qBtn.style.cssText = `position:absolute;left:${qLeft}px;top:15px;width:18px;height:18px;font-size:11px;z-index:12;`;
-      qBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const r = getReason(idx);
-        openMetricModal(ax.name, {
-          score: ax.score,
-          max: ax.max,
-          weight: ax.weight,
-          candidate: report.candidate,
-          evidence: ax.evidence,
-          why: ax.why || r.why,
-          todo: ax.todo || r.todo
-        });
-      });
-      headerRow.appendChild(qBtn);
     });
 
     convertReportToFlowLayout(root, screenId, report, getReason);
@@ -1547,6 +1474,8 @@
     listEl.style.display = "flex";
     listEl.style.flexDirection = "column";
 
+    const chevronSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
     const skillRows = Array.from(listEl.querySelectorAll('[data-nm^="Навык / "]'));
     skillRows.forEach((row, idx) => {
       const ax = report.axes[idx];
@@ -1558,26 +1487,6 @@
       row.style.width = "100%";
       row.style.height = "auto";
 
-      const headerRow = row.firstElementChild;
-      if (headerRow) {
-        headerRow.style.position = "relative";
-        headerRow.style.left = "auto";
-        headerRow.style.top = "auto";
-        headerRow.style.width = "100%";
-        headerRow.style.height = "48px";
-        const headerKids = Array.from(headerRow.children).filter((ch) => !ch.classList.contains("skill-q-injected"));
-        const chevron = headerKids.length ? headerKids[headerKids.length - 1] : null;
-        if (chevron) {
-          chevron.style.left = (parseFloat(headerRow.style.width) ? parseFloat(headerRow.style.width) - 18 : 483) + "px";
-          chevron.style.top = "16px";
-          chevron.style.transformOrigin = "center center";
-          chevron.style.transform = idx === 1 ? "rotate(180deg)" : "rotate(0deg)";
-        }
-      }
-
-      // Remove old static Figma details block & inject rich per-criterion details
-      Array.from(row.children).slice(1).forEach((c) => c.remove());
-
       const r = getReason(idx);
       const whyText = String(ax.why || r.why || "").replace(/^Почему такая оценка\.\s*/i, "");
       const todoText = String(ax.todo || r.todo || "").replace(/^(Что сделать\.|Спросите на интервью:)\s*/i, "");
@@ -1585,6 +1494,51 @@
       const critArr = Array.isArray(ax.criteria) && ax.criteria.length
         ? ax.criteria
         : (baseAxis && Array.isArray(baseAxis.criteria) ? baseAxis.criteria : []);
+
+      const maxVal = ax.max || 5;
+      const segCls = ax.score <= 2 ? "bad" : ax.score === 3 ? "mid" : "good";
+      const segsHtml = Array.from({ length: maxVal }, (_, sIdx) =>
+        `<span class="sk-bar-seg ${sIdx < ax.score ? segCls : ""}"></span>`
+      ).join("");
+
+      const headerRow = row.firstElementChild;
+      if (headerRow) {
+        headerRow.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;";
+        headerRow.innerHTML = `
+          <div class="sk-row-head">
+            <div class="sk-row-title-wrap">
+              <span class="sk-row-title">${escapeHtml(ax.name)}</span>
+              ${ax.score <= 2 ? `<span class="sk-row-warn" title="Зона риска">!</span>` : ""}
+            </div>
+            <div class="sk-bar-5" aria-label="${ax.score} из ${maxVal}">${segsHtml}</div>
+            <div class="sk-row-right">
+              <span class="sk-row-score ${ax.score <= 2 ? "bad" : ""}">${ax.score}/${maxVal}</span>
+              <button class="q-badge-btn skill-q-injected" title="Как считается «${escapeHtml(ax.name)}», почему поставлена оценка ${ax.score}/${maxVal} и вопросы">?</button>
+              <span class="sk-row-chev">${chevronSvg}</span>
+            </div>
+          </div>
+        `;
+        const qBtn = headerRow.querySelector(".skill-q-injected");
+        if (qBtn) {
+          qBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openMetricModal(ax.name, {
+              score: ax.score,
+              max: maxVal,
+              weight: ax.weight,
+              candidate: report.candidate,
+              evidence: ax.evidence,
+              why: ax.why || r.why,
+              todo: ax.todo || r.todo,
+              criteria: critArr
+            });
+          });
+        }
+      }
+
+      // Remove old static Figma details block & inject rich per-criterion details
+      Array.from(row.children).slice(1).forEach((c) => c.remove());
+
       const critHtml = critArr.length
         ? `<div class="sk-crit-list">
             ${critArr
@@ -1627,6 +1581,175 @@
         });
       }
     });
+  }
+
+  function injectCodeBehaviorCard(root, screenId) {
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    if (!content) return;
+
+    const isTraining = screenId === "1:2542" || screenId === "99:15900";
+    let cbData = null;
+
+    if (isTraining) {
+      const liveTests =
+        (state.wsLastTestResult && Array.isArray(state.wsLastTestResult.tests) && state.wsLastTestResult.tests.length && state.wsLastTestResult) ||
+        (state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.tests) && state.wsLastEvaluation.tests.length && state.wsLastEvaluation) ||
+        null;
+      if (liveTests) {
+        const metaMap = CAT.codeBehaviorTestMeta || {};
+        const groupsOrder = [];
+        const groupsMap = {};
+        liveTests.tests.forEach((t) => {
+          const m = metaMap[t.name] || { group: "Автотесты проекта", desc: t.name };
+          if (!groupsMap[m.group]) {
+            groupsMap[m.group] = { name: m.group, tests: [] };
+            groupsOrder.push(groupsMap[m.group]);
+          }
+          groupsMap[m.group].tests.push({
+            name: t.name,
+            desc: m.desc,
+            pass: Boolean(t.pass),
+            ms: t.ms || "1ms",
+            err: t.err || ""
+          });
+        });
+        const total = liveTests.total || liveTests.tests.length || 12;
+        const passed = liveTests.passed !== undefined ? liveTests.passed : liveTests.tests.filter((x) => x.pass).length;
+        cbData = { maxPts: 33, pts: Math.round((passed / total) * 33), groups: groupsOrder };
+      }
+    }
+
+    if (!cbData && CAT.codeBehaviorReports) {
+      const key =
+        screenId === "99:15900" ? "1:2542"
+        : (screenId === "65:10840" || screenId === "1:4757") ? "1:2542"
+        : screenId;
+      cbData = CAT.codeBehaviorReports[key] || CAT.codeBehaviorReports["1:2542"];
+    }
+    if (!cbData) return;
+
+    const card = document.createElement("div");
+    card.className = "cb-card";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;";
+
+    const allTests = cbData.groups.flatMap((g) => g.tests);
+    const totalCount = allTests.length;
+    const passedCount = allTests.filter((t) => t.pass).length;
+    const failedCount = totalCount - passedCount;
+
+    let filter = "all";
+    let cardOpen = false;
+    const openGroups = new Set();
+    cbData.groups.forEach((g, idx) => {
+      if (g.tests.some((t) => !t.pass) || idx < 2) openGroups.add(g.name);
+    });
+
+    const chevSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const toggleChevSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+    function renderCB() {
+      const groupsHtml = cbData.groups
+        .map((g) => {
+          const gPass = g.tests.filter((t) => t.pass).length;
+          const gTotal = g.tests.length;
+          const gAllOk = gPass === gTotal;
+          const visTests = g.tests.filter((t) => {
+            if (filter === "failed") return !t.pass;
+            if (filter === "passed") return t.pass;
+            return true;
+          });
+          if (!visTests.length) return "";
+          const isOpen = openGroups.has(g.name) || filter === "failed";
+          const testsHtml = visTests
+            .map((t) => `
+              <div class="cb-test-row ${t.pass ? "" : "is-fail"}">
+                <div class="cb-test-left">
+                  <span class="cb-test-ico ${t.pass ? "pass" : "fail"}">${t.pass ? "✓" : "✕"}</span>
+                  <div class="cb-test-main">
+                    <div class="cb-test-desc">${escapeHtml(t.desc)}</div>
+                    <div class="cb-test-fn">${escapeHtml(t.name)}</div>
+                    ${!t.pass && t.err ? `<div class="cb-test-err">${escapeHtml(t.err)}</div>` : ""}
+                  </div>
+                </div>
+                <span class="cb-test-ms">${escapeHtml(t.ms || "1ms")}</span>
+              </div>`)
+            .join("");
+          return `
+            <div class="cb-group ${isOpen ? "open" : ""}" data-cb-group="${escapeHtml(g.name)}">
+              <button class="cb-group-head" type="button">
+                <span style="display:inline-flex;align-items:center;gap:8px;">
+                  <span class="cb-group-chev">${chevSvg}</span>
+                  <span>${escapeHtml(g.name)}</span>
+                </span>
+                <span class="cb-group-count ${gAllOk ? "all-ok" : "has-fail"}">${gPass}/${gTotal}</span>
+              </button>
+              <div class="cb-group-body">${testsHtml}</div>
+            </div>`;
+        })
+        .join("");
+
+      card.classList.toggle("is-collapsed", !cardOpen);
+      card.innerHTML = `
+        <div class="cb-head is-clickable" id="cb-head-toggle">
+          <div>
+            <div class="cb-title-row">
+              <span style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Поведение кода и тесты</span>
+              <span class="cb-pts-pill ${failedCount ? "has-fail" : ""}">${cbData.pts} / ${cbData.maxPts} б.</span>
+            </div>
+            <div class="cb-sub">Пройдено ${passedCount} из ${totalCount} автотестов · сгруппировано по проверяемым сценариям</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${cardOpen ? `
+              <div class="cb-filters">
+                <button class="rt-fbtn ${filter === "all" ? "active" : ""}" data-cbf="all">Все (${totalCount})</button>
+                <button class="rt-fbtn ${filter === "failed" ? "active" : ""}" data-cbf="failed">Провалены (${failedCount})</button>
+                <button class="rt-fbtn ${filter === "passed" ? "active" : ""}" data-cbf="passed">Пройдены (${passedCount})</button>
+              </div>` : ""}
+            <button type="button" class="cb-toggle-btn" id="cb-toggle-btn" aria-expanded="${cardOpen ? "true" : "false"}">
+              <span>${cardOpen ? "Скрыть" : "Показать тесты"}</span>
+              <span class="cb-toggle-chev">${toggleChevSvg}</span>
+            </button>
+          </div>
+        </div>
+        ${cardOpen ? `
+          <div class="cb-groups">
+            ${groupsHtml || `<div style="padding:18px;text-align:center;color:var(--t-text-muted);font-size:13.5px;">Нет тестов по выбранному фильтру</div>`}
+          </div>` : ""}
+      `;
+
+      const headToggle = card.querySelector("#cb-head-toggle");
+      if (headToggle) {
+        headToggle.addEventListener("click", (e) => {
+          e.stopPropagation();
+          cardOpen = !cardOpen;
+          renderCB();
+        });
+      }
+      card.querySelectorAll("[data-cbf]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          filter = b.dataset.cbf;
+          renderCB();
+        });
+      });
+      card.querySelectorAll(".cb-group-head").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const grp = btn.closest(".cb-group");
+          const gName = grp ? grp.dataset.cbGroup : "";
+          if (!gName) return;
+          if (openGroups.has(gName)) openGroups.delete(gName);
+          else openGroups.add(gName);
+          grp.classList.toggle("open", openGroups.has(gName));
+        });
+      });
+    }
+
+    const transcriptCard = content.querySelector(".report-transcript-card");
+    if (transcriptCard) content.insertBefore(card, transcriptCard);
+    else content.appendChild(card);
+
+    renderCB();
   }
 
   // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 2.5 / 65:10492 / 3.5) ===
@@ -2105,7 +2228,7 @@
         chatWrap.appendChild(b);
       });
 
-      if (!isStreaming) {
+      if (guidedStep && !isStreaming) {
         const chips = document.createElement("div");
         chips.className = "ws-quick-chips";
         [
@@ -2398,6 +2521,29 @@
             )
             .join("");
 
+          const dedupeTask = (CAT.tasksCatalog || []).find((t) => t.title === "Сервис заказов: дедупликация");
+          const whatHtml = dedupeTask
+            ? `<details class="task-tests-card" style="padding:10px 12px;">
+                <summary class="task-tests-title" style="cursor:pointer;font-size:13.5px;list-style:none;">
+                  <span>Что проверяет эта задача</span>
+                  <span style="font-size:11.5px;color:var(--t-text-muted);font-weight:500;">▾</span>
+                </summary>
+                <ul class="task-tests-list" style="margin-top:8px;font-size:12.5px;line-height:18px;padding-left:16px;">
+                  ${dedupeTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
+                </ul>
+              </details>`
+            : "";
+
+          const hintsSectionHtml = guidedStep
+            ? `<div class="ws-hints-section">
+                ${hintsHtml}
+                <button class="ws-hint-btn" id="ws-open-hint-btn" ${left === 0 ? "disabled" : ""}>
+                  ${left > 0 ? `Открыть подсказку · осталось ${left}` : "✓ Все 3 подсказки открыты"}
+                </button>
+              </div>
+              <div class="ws-hint-foot">Подсказки в обучении помогают пошагово разобрать подход к задаче.</div>`
+            : "";
+
           bodyCond.className = "ws-cond-flow";
           bodyCond.style.top = "48px";
           bodyCond.style.left = "0";
@@ -2405,13 +2551,8 @@
           bodyCond.innerHTML = `
             <p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
             <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>
-            <div class="ws-hints-section">
-              ${hintsHtml}
-              <button class="ws-hint-btn" id="ws-open-hint-btn" ${left === 0 ? "disabled" : ""}>
-                ${left > 0 ? `Открыть подсказку · осталось ${left}` : "✓ Все 3 подсказки открыты"}
-              </button>
-            </div>
-            <div class="ws-hint-foot">Подсказки в тренировке не снижают оценку — в разборе видно только, когда вы их открыли.</div>
+            ${whatHtml}
+            ${hintsSectionHtml}
           `;
           const btn = bodyCond.querySelector("#ws-open-hint-btn");
           if (btn && left > 0) {
@@ -2430,28 +2571,154 @@
       }
 
       const collapseBtn = condPanel.querySelector('[data-nm="Кнопка / Свернуть"]');
+      const condHeader = condPanel.firstElementChild;
+      if (condHeader) {
+        condHeader.style.width = "100%";
+      }
       if (collapseBtn && dialogPanel) {
+        collapseBtn.style.left = "auto";
+        collapseBtn.style.right = "12px";
         collapseBtn.classList.add("is-clickable");
         collapseBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           state.wsCollapsed = !state.wsCollapsed;
           const lbl = collapseBtn.querySelector(".ft");
-          const condHeaderTitle = condPanel.firstElementChild ? condPanel.firstElementChild.querySelector(".ft") : null;
+          const condHeaderTitle = condHeader ? condHeader.querySelector(".ft") : null;
           if (state.wsCollapsed) {
             condPanel.style.width = "116px";
             if (bodyCond) bodyCond.style.display = "none";
             if (condHeaderTitle && condHeaderTitle !== lbl) condHeaderTitle.style.display = "none";
             if (lbl) lbl.textContent = "Условие →";
+            collapseBtn.style.right = "auto";
             collapseBtn.style.left = "8px";
           } else {
-            condPanel.style.width = "300px";
+            const restoredW = (state.wsPaneWidths && state.wsPaneWidths.left) || 300;
+            condPanel.style.width = restoredW + "px";
             if (bodyCond) bodyCond.style.display = "flex";
             if (condHeaderTitle) condHeaderTitle.style.display = "";
             if (lbl) lbl.textContent = "Свернуть";
-            collapseBtn.style.left = "";
+            collapseBtn.style.left = "auto";
+            collapseBtn.style.right = "12px";
           }
         });
       }
+    }
+
+    // 4e. Resizable Workspace Splitters (Condition | Dialog | Right Pane)
+    if (condPanel && dialogPanel && rightPanel && condPanel.parentElement === dialogPanel.parentElement) {
+      const sheetEl = condPanel.parentElement;
+      const rightTabsWrap = rightPanel.querySelector('[data-nm="Вкладки"]');
+      if (rightTabsWrap) {
+        rightTabsWrap.style.width = "calc(100% - 24px)";
+        rightTabsWrap.style.left = "12px";
+        rightTabsWrap.style.display = "flex";
+        rightTabsWrap.style.alignItems = "center";
+        rightTabsWrap.style.gap = "14px";
+        Array.from(rightTabsWrap.children).forEach((tEl) => {
+          tEl.style.position = "relative";
+          tEl.style.left = "auto";
+          tEl.style.top = "auto";
+          tEl.style.width = "auto";
+          tEl.style.flexShrink = "0";
+          tEl.style.padding = "0 4px";
+          tEl.style.display = "inline-flex";
+          tEl.style.alignItems = "center";
+          tEl.style.gap = "5px";
+          Array.from(tEl.querySelectorAll(".fn, .ft")).forEach((sub) => {
+            sub.style.position = "relative";
+            sub.style.left = "auto";
+            sub.style.top = "auto";
+            sub.style.width = "auto";
+            sub.style.height = "auto";
+            sub.style.whiteSpace = "nowrap";
+            sub.style.flexShrink = "0";
+          });
+        });
+      }
+
+      const applyPaneWidths = (lw, rw) => {
+        const sheetW = sheetEl.clientWidth || window.innerWidth || 1424;
+        const minDialog = 300;
+        if (lw !== null && lw !== undefined) {
+          const curR = rightPanel.getBoundingClientRect().width || 400;
+          const maxL = Math.max(180, Math.min(560, sheetW - curR - minDialog - 16));
+          condPanel.style.width = Math.max(180, Math.min(maxL, Math.round(lw))) + "px";
+        }
+        if (rw !== null && rw !== undefined) {
+          const curL = condPanel.getBoundingClientRect().width || 300;
+          const maxR = Math.max(260, Math.min(720, sheetW - curL - minDialog - 16));
+          rightPanel.style.width = Math.max(260, Math.min(maxR, Math.round(rw))) + "px";
+        }
+      };
+
+      if (state.wsPaneWidths && !state.wsCollapsed) {
+        applyPaneWidths(state.wsPaneWidths.left, state.wsPaneWidths.right);
+      }
+
+      const makeResizer = (side) => {
+        const handle = document.createElement("div");
+        handle.className = "ws-resizer";
+        handle.dataset.wsResizer = side;
+        handle.title = "Потяните, чтобы изменить ширину окна (двойной клик — сброс)";
+
+        handle.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          state.wsPaneWidths = null;
+          state.wsCollapsed = false;
+          persistState();
+          condPanel.style.width = "300px";
+          rightPanel.style.width = "clamp(340px, 28vw, 480px)";
+          showToast("Ширина окон сброшена по умолчанию");
+        });
+
+        handle.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const startX = e.clientX;
+          const startLeftW = condPanel.getBoundingClientRect().width;
+          const startRightW = rightPanel.getBoundingClientRect().width;
+          handle.classList.add("active");
+          document.body.classList.add("ws-resizing");
+
+          if (side === "left" && state.wsCollapsed) {
+            state.wsCollapsed = false;
+            const bodyCondEl = condPanel.querySelector('[data-nm="Текст условия"]');
+            const cBtn = condPanel.querySelector('[data-nm="Кнопка / Свернуть"]');
+            const cLbl = cBtn ? cBtn.querySelector(".ft") : null;
+            const cTitle = condPanel.firstElementChild ? condPanel.firstElementChild.querySelector(".ft") : null;
+            if (bodyCondEl) bodyCondEl.style.display = "flex";
+            if (cTitle) cTitle.style.display = "";
+            if (cLbl) cLbl.textContent = "Свернуть";
+            if (cBtn) { cBtn.style.left = "auto"; cBtn.style.right = "12px"; }
+          }
+
+          const onMove = (ev) => {
+            const dx = ev.clientX - startX;
+            if (side === "left") applyPaneWidths(startLeftW + dx, null);
+            else applyPaneWidths(null, startRightW - dx);
+          };
+
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            handle.classList.remove("active");
+            document.body.classList.remove("ws-resizing");
+            state.wsPaneWidths = {
+              left: Math.round(condPanel.getBoundingClientRect().width),
+              right: Math.round(rightPanel.getBoundingClientRect().width)
+            };
+            persistState();
+          };
+
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+
+        return handle;
+      };
+
+      sheetEl.insertBefore(makeResizer("left"), dialogPanel);
+      sheetEl.insertBefore(makeResizer("right"), rightPanel);
     }
 
     renderAgentHeader();
@@ -3031,6 +3298,8 @@
   }
 
   function enhanceTaskBankTabs(root) {
+    // When smart catalog flow is active, tabs are handled cleanly by applyFilters()
+    if (CAT.tasksCatalog) return;
     const tabsWrap = root.querySelector('[data-nm="Вкладки"]');
     const listBox = root.querySelector('[data-nm="Задачи банка"]');
     if (!tabsWrap || !listBox) return;
@@ -3255,6 +3524,440 @@
     }
   }
 
+  // === 8. "What This Problem Tests" + Cosine Similarity Task Filter + Universal Back ===
+  const DOMAIN_SYNONYMS = {
+    дедуплик: ["дубликат", "повтор", "уникальн", "dedup", "окн", "минут"],
+    дубликат: ["дедуплик", "повтор", "уникальн", "dedup"],
+    времен: ["минут", "секунд", "таймзон", "window", "дат", "utc", "часов"],
+    окн: ["минут", "времен", "секунд", "window"],
+    гонк: ["race", "параллел", "асинхрон", "конкурент", "синхрон", "состоян"],
+    race: ["гонк", "параллел", "асинхрон", "конкурент"],
+    асинхрон: ["гонк", "race", "параллел", "клик", "запрос"],
+    утечк: ["leakage", "leak", "будущ", "фолд", "cv", "валидац", "ml"],
+    leakage: ["утечк", "будущ", "фолд", "ml"],
+    ml: ["модел", "признак", "датасет", "pandas", "отток", "утечк", "метрик"],
+    sql: ["запрос", "индекс", "explain", "когорт", "оконн", "баз", "join"],
+    индекс: ["sql", "explain", "медлен", "оптимиз", "concurrently"],
+    csv: ["excel", "utf", "bom", "кодировк", "выгруз", "экранир", "аналитик"],
+    кодировк: ["utf", "bom", "csv", "excel"],
+    лог: ["парсер", "regex", "регуляр", "строк", "поток"],
+    тест: ["кейс", "гранич", "edge", "qa", "валидац", "unit", "отлад"],
+    отлад: ["баг", "трейсбек", "стектрейс", "падающ", "тест"],
+    форм: ["регистрац", "email", "парол", "валидац", "xss"],
+    корзин: ["состоян", "гонк", "промокод", "остатк", "фронтенд"]
+  };
+
+  function stemToken(w) {
+    let s = w.toLowerCase().replace(/ё/g, "е");
+    if (s.length > 5 && /[а-я]/.test(s)) {
+      s = s.replace(/(иями|ями|ами|ость|ение|ание|ция|ный|ная|ное|ные|ого|ему|ими|ыми|ить|ать|ять|ешь|ете|ут|ют|ой|ий|ый|ая|ое|ые|ов|ев|ей|ам|ям|ах|ях|ом|ем|у|ю|е|и|а|о|ы)$/, "");
+    } else if (s.length > 5 && /^[a-z]+$/.test(s)) {
+      s = s.replace(/(ing|tion|ment|ness|able|ies|es|ed|s)$/, "");
+    }
+    return s;
+  }
+
+  function buildTermFreqVector(text, weight = 1) {
+    const vec = Object.create(null);
+    const cleaned = String(text || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+    if (!cleaned) return vec;
+    const words = cleaned.split(/\s+/).filter((w) => w.length >= 2);
+    const add = (k, v) => {
+      if (!k) return;
+      vec[k] = (vec[k] || 0) + v;
+    };
+    words.forEach((w) => {
+      const st = stemToken(w);
+      add("w:" + st, weight);
+      if (w !== st) add("w:" + w, weight * 0.5);
+      // Domain synonyms expansion
+      Object.keys(DOMAIN_SYNONYMS).forEach((k) => {
+        if (st.startsWith(k) || w.startsWith(k)) {
+          DOMAIN_SYNONYMS[k].forEach((syn) => add("w:" + syn, weight * 0.55));
+        }
+      });
+      // Character 3-grams for partial word / typo tolerance
+      if (st.length >= 3) {
+        for (let i = 0; i <= st.length - 3; i++) {
+          add("g:" + st.slice(i, i + 3), weight * 0.18);
+        }
+      }
+    });
+    return vec;
+  }
+
+  function mergeVectors(dst, src, mult = 1) {
+    for (const k in src) {
+      dst[k] = (dst[k] || 0) + src[k] * mult;
+    }
+    return dst;
+  }
+
+  function cosineSim(v1, v2) {
+    let dot = 0, n1 = 0, n2 = 0;
+    for (const k in v1) {
+      const a = v1[k];
+      n1 += a * a;
+      if (v2[k]) dot += a * v2[k];
+    }
+    for (const k in v2) {
+      const b = v2[k];
+      n2 += b * b;
+    }
+    if (!n1 || !n2) return 0;
+    return dot / (Math.sqrt(n1) * Math.sqrt(n2));
+  }
+
+  function computeTaskSimilarity(query, task) {
+    if (!query || !query.trim() || !task) return { score: 0, bestBullet: "" };
+    const qVec = buildTermFreqVector(query, 1.0);
+    const dVec = Object.create(null);
+    mergeVectors(dVec, buildTermFreqVector(task.title, 2.0));
+    mergeVectors(dVec, buildTermFreqVector((task.skills || []).join(" "), 1.7));
+    mergeVectors(dVec, buildTermFreqVector((task.testsWhat || []).join(" "), 1.5));
+    mergeVectors(dVec, buildTermFreqVector(task.keywords || "", 1.1));
+    mergeVectors(dVec, buildTermFreqVector(task.track || "", 0.8));
+
+    let sim = cosineSim(qVec, dVec);
+    // Exact substring boost for crisp UX
+    const qLow = query.trim().toLowerCase();
+    const hay = [task.title, ...(task.skills || []), ...(task.testsWhat || []), task.keywords || ""].join(" ").toLowerCase();
+    if (hay.includes(qLow)) sim = Math.min(0.99, sim + 0.25);
+
+    let bestBullet = "";
+    let bestBulletSim = -1;
+    (task.testsWhat || []).forEach((b) => {
+      const bSim = cosineSim(qVec, buildTermFreqVector(b, 1.0));
+      if (bSim > bestBulletSim) {
+        bestBulletSim = bSim;
+        bestBullet = b;
+      }
+    });
+    return { score: Math.min(0.99, sim), bestBullet };
+  }
+
+  function enhanceTaskCatalogSmartFilter(root, screenId) {
+    const isCatalog =
+      screenId === "1:1671" ||
+      screenId === "65:10256" ||
+      screenId === "1:5172" ||
+      screenId === "1:1246" ||
+      screenId === "65:10096" ||
+      screenId.startsWith("99:10") ||
+      screenId.startsWith("99:11") ||
+      screenId.startsWith("99:12") ||
+      screenId.startsWith("99:13");
+    if (!isCatalog || !CAT.tasksCatalog) return;
+
+    const content = root.querySelector('[data-nm="Содержимое"]') || root;
+    const rows = Array.from(content.querySelectorAll('[data-nm^="Строка / "]'));
+    if (!rows.length) return;
+
+    const listBox = rows[0].parentElement;
+    if (!listBox) return;
+
+    root.dataset.smartCatalogBound = "1";
+
+    // Keep listBox as clean vertical flow so silent semantic filtering & re-ordering never overlap
+    listBox.style.height = "auto";
+    listBox.style.display = "flex";
+    listBox.style.flexDirection = "column";
+    listBox.style.paddingBottom = "24px";
+    const listHeader = Array.from(listBox.children).find((ch) => !ch.getAttribute("data-nm"));
+    if (listHeader) {
+      listHeader.style.position = "relative";
+      listHeader.style.left = "auto";
+      listHeader.style.top = "auto";
+    }
+
+    const rowRecords = rows.map((row, origIdx) => {
+      const nmTitle = (row.getAttribute("data-nm") || "").replace("Строка / ", "").trim();
+      const task = CAT.tasksCatalog.find((t) => t.title === nmTitle) || null;
+      row.style.position = "relative";
+      row.style.left = "auto";
+      row.style.top = "auto";
+      return { row, task, origIdx };
+    });
+
+    const titleInp = root.querySelector('[data-nm="Поиск"] .fn-live-input');
+    const tabsWrap = root.querySelector('[data-nm="Вкладки"]');
+    let activeTrack = "все";
+
+    if (tabsWrap && screenId === "1:5172") {
+      const allTabs = Array.from(tabsWrap.querySelectorAll('[data-nm^="Вкладка / "]'));
+      allTabs.forEach((tab) => {
+        tab.classList.add("is-clickable");
+        const lbl = ((tab.querySelector(".ft") || {}).textContent || "").trim().toLowerCase();
+        tab.addEventListener("click", (e) => {
+          e.stopPropagation();
+          allTabs.forEach((t) => {
+            const act = t === tab;
+            t.style.borderBottomWidth = act ? "2px" : "0px";
+            t.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
+          });
+          activeTrack = lbl.startsWith("все") ? "все" : lbl;
+          applyFilters();
+        });
+      });
+    }
+
+    const emptyBox = document.createElement("div");
+    emptyBox.style.cssText = "display:none;padding:28px;text-align:center;border-radius:12px;border:1px dashed var(--t-border-default);color:var(--t-text-muted);font-size:14px;margin-top:8px;";
+    emptyBox.textContent = "Нет задач, подходящих под выбранные фильтры";
+    listBox.appendChild(emptyBox);
+
+    function applyFilters() {
+      const q = titleInp ? titleInp.value.trim() : "";
+      const qLow = q.toLowerCase();
+
+      const scored = rowRecords.map((rec) => {
+        const trackOk = activeTrack === "все" || !rec.task || rec.task.track.toLowerCase().includes(activeTrack);
+        if (!trackOk) return { ...rec, visible: false, sim: 0 };
+        if (!q) return { ...rec, visible: true, sim: 0 };
+        const textMatch = rec.row.textContent.toLowerCase().includes(qLow);
+        const sim = rec.task ? computeTaskSimilarity(q, rec.task).score : 0;
+        return { ...rec, visible: textMatch || sim >= 0.08, sim };
+      });
+
+      const visRows = scored.filter((r) => r.visible);
+      if (q) {
+        visRows.sort((a, b) => (b.sim - a.sim) || (a.origIdx - b.origIdx));
+      } else {
+        visRows.sort((a, b) => a.origIdx - b.origIdx);
+      }
+
+      const visSet = new Set(visRows.map((r) => r.row));
+      rowRecords.forEach((rec) => {
+        if (!visSet.has(rec.row)) {
+          rec.row.style.display = "none";
+        }
+      });
+
+      visRows.forEach((rec) => {
+        rec.row.style.display = "";
+        listBox.appendChild(rec.row);
+      });
+
+      listBox.appendChild(emptyBox);
+      emptyBox.style.display = visRows.length === 0 ? "block" : "none";
+    }
+
+    if (titleInp) titleInp.addEventListener("input", applyFilters);
+  }
+
+  function enhanceInviteTaskSmartFilter(root) {
+    if (!CAT.tasksCatalog) return;
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    if (!cols || cols.children.length < 2) return;
+    const leftCol = cols.children[0];
+    const rightCol = cols.children[1];
+
+    // Add "Что проверяет выбранная задача" card below preview in rightCol
+    const selectedTitleEl = Array.from(rightCol.querySelectorAll(".ft")).find((t) =>
+      t.textContent.includes("Приглашение решить задачу:")
+    );
+    const activeTitle = selectedTitleEl
+      ? selectedTitleEl.textContent.replace("Приглашение решить задачу:", "").trim()
+      : "Сервис заказов: дедупликация";
+    const activeTask = CAT.tasksCatalog.find((t) => activeTitle.includes(t.title)) || CAT.tasksCatalog[9];
+    if (activeTask && rightCol) {
+      const card = document.createElement("div");
+      card.className = "task-tests-card";
+      card.style.cssText = "position:relative;margin-top:322px;width:100%;";
+      card.innerHTML = `
+        <div class="task-tests-title">
+          <span>Что проверяет выбранная задача</span>
+          <span class="rt-badge info">${escapeHtml(activeTask.track)}</span>
+        </div>
+        <ul class="task-tests-list">${activeTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
+      `;
+      rightCol.style.height = "auto";
+      rightCol.appendChild(card);
+    }
+
+    // Add compact smart filter inside leftCol to highlight matching tasks
+    const taskCards = Array.from(leftCol.children).filter((ch) => {
+      const txt = ch.textContent || "";
+      return CAT.tasksCatalog.some((t) => txt.includes(t.title));
+    });
+    if (taskCards.length >= 2) {
+      const box = document.createElement("div");
+      box.className = "smart-filter-box";
+      box.style.cssText = "position:relative;margin-bottom:10px;padding:10px 12px;";
+      box.innerHTML = `
+        <div class="smart-filter-head">
+          <span class="smart-filter-title" style="font-size:12.5px;">Найти задачу по теме или навыку</span>
+        </div>
+        <input id="inv-smart-inp" class="smart-filter-inp" style="height:32px;font-size:12.5px;" type="text" placeholder="Что хотите проверить: дедупликация, SQL, гонки, CSV…" />
+      `;
+      leftCol.style.display = "flex";
+      leftCol.style.flexDirection = "column";
+      leftCol.style.gap = "8px";
+      leftCol.style.height = "auto";
+      Array.from(leftCol.children).forEach((ch) => {
+        ch.style.position = "relative";
+        ch.style.left = "auto";
+        ch.style.top = "auto";
+      });
+      leftCol.insertBefore(box, taskCards[0]);
+
+      const inp = box.querySelector("#inv-smart-inp");
+      inp.addEventListener("input", () => {
+        const q = inp.value.trim();
+        taskCards.forEach((tc) => {
+          const task = CAT.tasksCatalog.find((t) => tc.textContent.includes(t.title));
+          if (!q || !task) {
+            tc.style.opacity = "1";
+            return;
+          }
+          const { score } = computeTaskSimilarity(q, task);
+          tc.style.opacity = score >= 0.08 ? "1" : "0.35";
+        });
+      });
+    }
+  }
+
+  function injectWhatProblemTestsOnCondition(root, screenId) {
+    if ((screenId !== "1:1872" && screenId !== "1:1371") || !CAT.tasksCatalog) return;
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    if (!cols) return;
+    const leftCol = cols.firstElementChild;
+    if (!leftCol) return;
+    const task = CAT.tasksCatalog.find((t) => t.title === "Сервис заказов: дедупликация");
+    if (!task) return;
+
+    const skillsHtml = task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("");
+    const card = document.createElement("div");
+    card.className = "task-tests-card";
+    const curH = parseFloat(leftCol.style.height) || 412;
+    card.style.cssText = `position:relative;margin-top:${curH + 16}px;width:100%;box-sizing:border-box;`;
+    card.innerHTML = `
+      <div class="task-tests-title">
+        <span>Что проверяет эта задача</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${skillsHtml}</div>
+      </div>
+      <ul class="task-tests-list">${task.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
+    `;
+    leftCol.style.height = "auto";
+    leftCol.appendChild(card);
+    cols.style.height = "auto";
+  }
+
+  const NO_BACK_SCREENS = new Set([
+    "1:1246", "65:10096",
+    "1:1424", "1:1480", "1:1534", "1:1581",
+    "99:12631", "99:12795", "99:12959", "99:13123", "99:13287",
+    "99:13451", "99:13611", "99:13771", "99:13931"
+  ]);
+
+  const DEFAULT_PARENT_SCREEN = {
+    "1:1371": "1:1246",
+    "1:1872": "1:1671",
+    "1:3955": "1:1872",
+    "65:10492": "1:1872",
+    "113:11214": "1:1872",
+    "113:11354": "113:11214",
+    "113:11532": "113:11354",
+    "1:3329": "113:11532",
+    "1:2542": "1:1992",
+    "99:15900": "1:1992",
+    "99:14307": "1:2542",
+    "99:16164": "99:15900",
+    "114:12321": "1:1992",
+    "1:2432": "1:2313",
+    "1:1612": "1:2313",
+    "1:3442": "1:1612",
+    "1:4039": "1:3442",
+    "1:3559": "1:4039",
+    "114:12178": "1:2313",
+    "1:4348": "1:4154",
+    "1:4633": "1:4348",
+    "1:4757": "1:4154",
+    "65:10840": "1:4154",
+    "25:3577": "1:4154",
+    "25:3851": "1:4154",
+    "65:8652": "1:4154",
+    "1:5360": "1:5172",
+    "25:6871": "1:5537",
+    "25:6962": "1:5537"
+  };
+
+  function injectUniversalBackButton(root, screenId, screenMeta) {
+    if (!screenMeta || screenMeta.modal || !appApi || NO_BACK_SCREENS.has(screenId)) return;
+    const kids = Array.from(root.children);
+    if (kids.length < 2) return;
+    const k0w = parseFloat(kids[0].style.width) || 0;
+    const k0h = parseFloat(kids[0].style.height) || 0;
+    const k1h = parseFloat(kids[1].style.height) || 0;
+
+    const hasHistory = appApi.canGoBack && appApi.canGoBack();
+    const fallbackParent = DEFAULT_PARENT_SCREEN[screenId];
+    if (!hasHistory && !fallbackParent) return;
+
+    const triggerBack = (e) => {
+      e.stopPropagation();
+      if (appApi.goBack && appApi.goBack()) return;
+      if (fallbackParent) {
+        if (appApi.replaceScreen) appApi.replaceScreen(fallbackParent);
+        else appApi.navigateTo(fallbackParent, { replaceHistory: true });
+      }
+    };
+
+    // Archetype A: Dashboard (240px sidebar + mainArea, note applyResponsiveShell sets mainArea.style.width = "auto")
+    if (k0w === 240 && kids[1].children.length >= 2) {
+      const topBar = kids[1].children[0];
+      if (!topBar || topBar.querySelector(".uni-back-btn")) return;
+
+      // Shift existing left-side breadcrumbs so "← Назад" never overlaps them
+      Array.from(topBar.children).forEach((ch) => {
+        const l = parseFloat(ch.style.left);
+        if (!isNaN(l) && l < 500) {
+          ch.style.left = (l + 96) + "px";
+        }
+      });
+
+      const prevId = appApi.getPreviousScreenId ? appApi.getPreviousScreenId() : null;
+      const prevName = prevId && appApi.getScreenName ? appApi.getScreenName(prevId) : "";
+      const btn = document.createElement("button");
+      btn.className = "uni-back-btn";
+      btn.type = "button";
+      btn.style.cssText = "left:16px;top:9px;";
+      btn.title = prevName ? `Вернуться: ${prevName}` : "Назад на предыдущий экран";
+      btn.innerHTML = "<span>←</span><span>Назад</span>";
+      btn.addEventListener("click", triggerBack);
+      topBar.appendChild(btn);
+      return;
+    }
+
+    // Archetype C: Guest / Auth screens (56px topBar)
+    if (k0h === 56) {
+      const topBar = kids[0];
+      const innerNav = topBar.firstElementChild || topBar;
+      if (!innerNav || innerNav.querySelector(".uni-back-btn")) return;
+      const btn = document.createElement("button");
+      btn.className = "uni-back-btn";
+      btn.type = "button";
+      btn.style.cssText = "left:372px;top:13px;";
+      btn.innerHTML = "<span>←</span><span>Назад</span>";
+      btn.addEventListener("click", triggerBack);
+      innerNav.appendChild(btn);
+      return;
+    }
+
+    // Archetype B: Workspace screens (48px topBar) — bind history-first back on top-left arrow
+    if (k0h === 48 && k1h === 852) {
+      const topBar = kids[0];
+      const backBox = topBar ? topBar.children[0] : null;
+      if (backBox) {
+        const clone = backBox.cloneNode(true);
+        backBox.replaceWith(clone);
+        clone.classList.add("is-clickable");
+        clone.title = "Назад на предыдущий экран";
+        clone.addEventListener("click", triggerBack);
+      }
+    }
+  }
+
   // === Master Lifecycle Hook ===
   window.__PROTO_ENHANCE__ = {
     init(api) {
@@ -3290,12 +3993,14 @@
       applyTheme(screenMeta.dark);
       bindGlobalThemeButtons(rootEl, screenMeta.dark);
       syncSidebarAccount(rootEl);
+      injectUniversalBackButton(rootEl, screenId, screenMeta);
 
-      // Reports with Radar + ? modals + Full AI Chat Transcript + Export
+      // Reports with Radar + ? modals + Code Behavior + Full AI Chat Transcript
       if (CAT.radarReports && CAT.radarReports[screenId]) {
         injectSingleRadarHero(rootEl, screenId);
         upgradeReportQuestionIcons(rootEl, screenId);
         injectReportTranscriptCard(rootEl, screenId);
+        injectCodeBehaviorCard(rootEl, screenId);
       }
       if (screenId === "99:14307" || screenId === "99:16164") {
         injectAnnotatedCodeDiff(rootEl);
@@ -3322,6 +4027,9 @@
       if (screenId === "1:4154") {
         enhanceCandidatesListStatus(rootEl);
       }
+      if (screenId === "1:4348" || screenId === "25:5168" || screenId === "25:5585" || screenId === "25:5446" || screenId === "25:5307") {
+        enhanceInviteTaskSmartFilter(rootEl);
+      }
       if (screenId === "1:4633" || screenId.startsWith("25:5")) {
         enhanceInviteWizard(rootEl);
       }
@@ -3338,7 +4046,11 @@
         enhanceAuthAndProfile(rootEl, screenId);
       }
 
-      enhanceLiveSearch(rootEl);
+      injectWhatProblemTestsOnCondition(rootEl, screenId);
+      enhanceTaskCatalogSmartFilter(rootEl, screenId);
+      if (!rootEl.dataset.smartCatalogBound) {
+        enhanceLiveSearch(rootEl);
+      }
     },
 
     onOverlayRender(modalId, modalEl) {
