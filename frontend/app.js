@@ -47,9 +47,23 @@
 
     // Archetype A: DASHBOARD (240px Sidebar + Flex Main Area)
     if (k0w === 240 && k1w === 1200) {
+      rootEl.classList.add("shell-dashboard");
       rootEl.style.cssText += ";position:relative;left:0;top:0;width:100%;height:100%;display:flex;flex-direction:row;overflow:hidden;";
       const sidebar = kids[0];
       const mainArea = kids[1];
+      sidebar.classList.add("app-sidebar");
+      mainArea.classList.add("app-main");
+
+      const backdrop = document.createElement("div");
+      backdrop.className = "mobile-sidebar-backdrop";
+      backdrop.addEventListener("click", () => rootEl.classList.remove("mobile-nav-open"));
+      rootEl.appendChild(backdrop);
+
+      sidebar.addEventListener("click", (e) => {
+        if (window.innerWidth <= 900 && e.target.closest(".is-clickable")) {
+          rootEl.classList.remove("mobile-nav-open");
+        }
+      });
 
       sidebar.style.position = "relative";
       sidebar.style.left = "0";
@@ -81,14 +95,27 @@
       const topBar = mainArea.children[0];
       const sheet = mainArea.children[1];
       if (topBar) {
+        topBar.classList.add("app-topbar");
         topBar.style.position = "relative";
         topBar.style.left = "0";
         topBar.style.top = "0";
         topBar.style.width = "100%";
         topBar.style.height = "48px";
         topBar.style.flexShrink = "0";
+
+        const menuBtn = document.createElement("button");
+        menuBtn.type = "button";
+        menuBtn.className = "mobile-menu-btn";
+        menuBtn.setAttribute("aria-label", "Открыть меню");
+        menuBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M2.5 4.5H15.5M2.5 9H15.5M2.5 13.5H15.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+        menuBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          rootEl.classList.toggle("mobile-nav-open");
+        });
+        topBar.appendChild(menuBtn);
       }
       if (sheet) {
+        sheet.classList.add("app-sheet");
         sheet.style.position = "relative";
         sheet.style.left = "0";
         sheet.style.top = "0";
@@ -122,9 +149,12 @@
 
     // Archetype B: FULL-SCREEN IDE / WORKSPACE (48px Header + 3-Pane Flex IDE)
     if (k0h === 48 && k1h === 852) {
+      rootEl.classList.add("shell-workspace");
       rootEl.style.cssText += ";position:relative;left:0;top:0;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;";
       const topBar = kids[0];
       const fieldsWrap = kids[1];
+      topBar.classList.add("ws-topbar");
+      fieldsWrap.classList.add("ws-fields-wrap");
 
       topBar.style.position = "relative";
       topBar.style.left = "0";
@@ -138,8 +168,13 @@
         const l = parseFloat(ch.style.left) || 0;
         const w = parseFloat(ch.style.width) || 0;
         if (l > 950) {
+          ch.classList.add("ws-topbar-right");
           ch.style.left = "auto";
           ch.style.right = Math.max(8, Math.round(1440 - (l + w))) + "px";
+        } else if (l < 60 && w <= 60) {
+          ch.classList.add("ws-topbar-back");
+        } else {
+          ch.classList.add("ws-topbar-title");
         }
       });
 
@@ -155,6 +190,8 @@
 
       const sheet = fieldsWrap.firstElementChild;
       if (sheet) {
+        sheet.classList.add("ws-sheet");
+        sheet.dataset.mobilePane = "dialog";
         sheet.style.position = "relative";
         sheet.style.left = "0";
         sheet.style.top = "0";
@@ -170,6 +207,26 @@
           const cond = panes[0];
           const dialog = panes[1];
           const right = panes[2];
+          cond.classList.add("ws-pane-cond");
+          dialog.classList.add("ws-pane-dialog");
+          right.classList.add("ws-pane-right");
+
+          const mobileTabs = document.createElement("div");
+          mobileTabs.className = "ws-mobile-tabs";
+          mobileTabs.innerHTML = `
+            <button type="button" class="ws-mobile-tab" data-pane="cond">Условие</button>
+            <button type="button" class="ws-mobile-tab active" data-pane="dialog">Диалог</button>
+            <button type="button" class="ws-mobile-tab" data-pane="right">Файлы и тесты <span class="ws-mobile-tab-badge"></span></button>
+          `;
+          mobileTabs.querySelectorAll(".ws-mobile-tab").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const pane = btn.dataset.pane;
+              sheet.dataset.mobilePane = pane;
+              mobileTabs.querySelectorAll(".ws-mobile-tab").forEach((b) => b.classList.toggle("active", b === btn));
+            });
+          });
+          fieldsWrap.insertBefore(mobileTabs, sheet);
 
           cond.style.position = "relative";
           cond.style.left = "0";
@@ -252,9 +309,12 @@
 
     // Archetype C: GUEST / AUTH / CENTERED FLOW (56px Topbar + Scrollable Centered Body)
     if (k0h === 56) {
+      rootEl.classList.add("shell-centered");
       rootEl.style.cssText += ";position:relative;left:0;top:0;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;";
       const topBar = kids[0];
       const body = kids[1];
+      topBar.classList.add("centered-topbar");
+      body.classList.add("centered-body");
 
       topBar.style.position = "relative";
       topBar.style.left = "0";
@@ -265,6 +325,7 @@
 
       // Center topbar inner container up to 1440px, with right actions pinned inside it
       const innerNav = document.createElement("div");
+      innerNav.className = "centered-inner-nav";
       innerNav.style.cssText = "position:relative;width:100%;max-width:1440px;height:100%;margin:0 auto;";
       Array.from(topBar.children).forEach((ch) => {
         const l = parseFloat(ch.style.left) || 0;
@@ -283,7 +344,7 @@
       topBar.appendChild(innerNav);
 
       const scroller = document.createElement("div");
-      scroller.className = "fn-scroll";
+      scroller.className = "fn-scroll centered-scroller";
       scroller.style.cssText = "position:relative;flex:1;width:100%;overflow-y:auto;overflow-x:auto;";
       body.style.position = "relative";
       body.style.left = "auto";

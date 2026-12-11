@@ -29,6 +29,8 @@
     wsHintIdx: 1,
     wsActiveTab: "tests",
     wsActiveFile: 0,
+    wsOpenFolders: {},
+    wsExplorerOpen: true,
     wsCollapsed: false,
     wsDirty: false,
     wsVerifiedBeforeInsert: false,
@@ -724,7 +726,7 @@
 
     const card = document.createElement("div");
     card.className = "radar-hero-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;min-height:272px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;min-height:272px;";
 
     const tokObj = report.tokens || state.wsTokens || { input: 2610, output: 1230 };
     const tokTotal = (tokObj.total || (tokObj.input + tokObj.output)).toLocaleString("ru-RU");
@@ -799,7 +801,7 @@
 
     const card = document.createElement("div");
     card.className = "report-transcript-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;";
 
     let filter = "all";
 
@@ -1081,7 +1083,8 @@
       ch.style.position = "relative";
       ch.style.left = "auto";
       ch.style.top = "auto";
-      ch.style.width = "1126px";
+      ch.style.width = "100%";
+      ch.style.maxWidth = "1126px";
     });
 
     const db = CAT.candidateDatabase || CAT.comparisonCandidates || [];
@@ -1101,8 +1104,8 @@
     }
 
     const card = document.createElement("div");
-    card.className = "radar-hero-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;min-height:304px;grid-template-columns:1fr 490px;";
+    card.className = "radar-hero-card is-comparison";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;min-height:304px;";
 
     const tableCard = document.createElement("div");
     tableCard.className = "cmp-table-card";
@@ -1432,7 +1435,8 @@
       ch.style.position = "relative";
       ch.style.left = "auto";
       ch.style.top = "auto";
-      ch.style.width = "1126px";
+      ch.style.width = "100%";
+      ch.style.maxWidth = "1126px";
     });
 
     // Deduplicate "Что сдал кандидат / Диалог и код" on 4.3 (keep only "Полный чат с ИИ-помощником")
@@ -1443,8 +1447,7 @@
       }
     }
 
-    cols.classList.add("report-flow-cols");
-    cols.style.gridTemplateColumns = is43 ? "782px 320px" : "551px 551px";
+    cols.classList.add("report-flow-cols", is43 ? "is-43" : "is-24");
 
     Array.from(cols.children).forEach((colEl) => {
       colEl.classList.add("report-flow-col");
@@ -1543,6 +1546,21 @@
       // Remove old static Figma details block & inject rich per-criterion details
       Array.from(row.children).slice(1).forEach((c) => c.remove());
 
+      let doneCount = 0;
+      let partialCount = 0;
+      let missedCount = 0;
+      critArr.forEach((c) => {
+        if (c.status === "done") doneCount++;
+        else if (c.status === "partial") partialCount++;
+        else missedCount++;
+      });
+
+      const chipsParts = [];
+      if (doneCount) chipsParts.push(`<span class="sk-chip-done">${doneCount} ✓</span>`);
+      if (partialCount) chipsParts.push(`<span class="sk-chip-partial">${partialCount} ◐</span>`);
+      if (missedCount) chipsParts.push(`<span class="sk-chip-missed">${missedCount} ✕</span>`);
+      const chipsHtml = chipsParts.join(`<span class="sk-chip-sep">·</span>`);
+
       const critHtml = critArr.length
         ? `<div class="sk-crit-list">
             ${critArr
@@ -1558,16 +1576,69 @@
         ? `<div class="sk-evidence-box"><b>Факт из сессии:</b> ${fmtText(ax.evidence)}</div>`
         : "";
       const whyHtml = whyText
-        ? `<div class="sk-why-box"><b>Вывод:</b> ${fmtText(whyText)}</div>`
+        ? `<div class="sk-why-clean">${fmtText(whyText)}</div>`
         : "";
       const todoPrefix = is43 ? "Вопрос на интервью:" : "Что улучшить:";
       const todoHtml = todoText
-        ? `<div class="sk-todo-box"><b>${todoPrefix}</b> ${fmtText(todoText)}</div>`
+        ? `<div class="sk-takeaway-line"><b>${todoPrefix}</b> ${fmtText(todoText)}</div>`
+        : "";
+
+      const hasDeepDetails = Boolean(critHtml || evHtml);
+      const deepWrapHtml = hasDeepDetails
+        ? `<div class="sk-detail-wrap">
+            <button type="button" class="sk-detail-toggle" aria-expanded="false">
+              <span class="sk-detail-toggle-label">Детальный разбор</span>
+              ${chipsHtml ? `<span class="sk-detail-chips">${chipsHtml}</span>` : ""}
+              <span class="sk-detail-chev">${chevronSvg}</span>
+            </button>
+            <div class="sk-detail-panel" style="display:none;">
+              <div class="sk-detail-panel-head">
+                <span class="sk-detail-panel-title">Критерии и факты сессии</span>
+                <button type="button" class="sk-detail-close">Свернуть</button>
+              </div>
+              ${critHtml}
+              ${evHtml}
+            </div>
+          </div>`
         : "";
 
       const details = document.createElement("div");
       details.className = "skill-rich-details";
-      details.innerHTML = `${critHtml}${evHtml}${whyHtml}${todoHtml}`;
+      details.innerHTML = `${whyHtml}${todoHtml}${deepWrapHtml}`;
+      details.addEventListener("click", (e) => e.stopPropagation());
+
+      if (hasDeepDetails) {
+        const detWrap = details.querySelector(".sk-detail-wrap");
+        const detToggle = details.querySelector(".sk-detail-toggle");
+        const detToggleLbl = details.querySelector(".sk-detail-toggle-label");
+        const detPanel = details.querySelector(".sk-detail-panel");
+        const detClose = details.querySelector(".sk-detail-close");
+
+        const setDetailOpen = (open) => {
+          if (!detWrap || !detPanel || !detToggle) return;
+          detWrap.classList.toggle("is-detail-open", open);
+          detToggle.setAttribute("aria-expanded", open ? "true" : "false");
+          if (detToggleLbl) {
+            detToggleLbl.textContent = open ? "Скрыть детальный разбор" : "Детальный разбор";
+          }
+          detPanel.style.display = open ? "flex" : "none";
+        };
+
+        if (detToggle) {
+          detToggle.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const isCurrentlyOpen = detWrap && detWrap.classList.contains("is-detail-open");
+            setDetailOpen(!isCurrentlyOpen);
+          });
+        }
+        if (detClose) {
+          detClose.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setDetailOpen(false);
+          });
+        }
+      }
+
       const isOpen = idx === 1;
       row.dataset.skillOpen = isOpen ? "1" : "0";
       details.style.display = isOpen ? "flex" : "none";
@@ -1646,7 +1717,7 @@
 
     const card = document.createElement("div");
     card.className = "cb-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;";
 
     const allTests = cbData.groups.flatMap((g) => g.tests);
     const totalCount = allTests.length;
@@ -1771,7 +1842,7 @@
     if (isTraining && state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.comprehensionAnswers) && state.wsLastEvaluation.comprehensionAnswers.length) {
       const qaCard = document.createElement("div");
       qaCard.className = "cb-card";
-      qaCard.style.cssText = "position:relative;left:auto;top:auto;width:1126px;margin-top:16px;padding:18px 22px;";
+      qaCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;margin-top:16px;padding:18px 22px;";
       const itemsHtml = state.wsLastEvaluation.comprehensionAnswers
         .map((a, idx) => `
           <div style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);margin-top:10px;">
@@ -2381,6 +2452,39 @@
     const tabFiles = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Файлы"]') : null;
     const tabTests = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Тесты"]') : null;
     const tabLog = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Журнал"]') : null;
+    const rightTabsStrip =
+      (tabFiles && tabFiles.parentElement) ||
+      (rightPanel ? rightPanel.querySelector('[data-nm="Вкладки"] [data-nm="Вкладки"]') : null);
+    const rightTabsOuter = rightTabsStrip ? rightTabsStrip.parentElement : null;
+
+    if (rightTabsOuter) {
+      rightTabsOuter.style.position = "relative";
+      rightTabsOuter.style.left = "0";
+      rightTabsOuter.style.top = "0";
+      rightTabsOuter.style.width = "100%";
+      rightTabsOuter.style.height = "45px";
+      rightTabsOuter.style.borderBottom = "1px solid var(--t-border-default)";
+      rightTabsOuter.style.boxSizing = "border-box";
+    }
+    if (rightTabsStrip) {
+      rightTabsStrip.classList.add("ws-right-tabbar");
+    }
+    [tabFiles, tabTests, tabLog].forEach((tEl) => {
+      if (!tEl) return;
+      tEl.classList.add("ws-right-tab");
+      const txts = tEl.querySelectorAll(".ft");
+      txts.forEach((sub, sIdx) => {
+        sub.style.position = "relative";
+        sub.style.left = "auto";
+        sub.style.top = "auto";
+        sub.style.width = "auto";
+        sub.style.height = "auto";
+        sub.style.whiteSpace = "nowrap";
+        if (sIdx === 1 && (tEl === tabTests || tEl === tabLog)) {
+          sub.classList.add("ws-tab-count");
+        }
+      });
+    });
 
     function updateRunsCounter() {
       const runCountTxt = runsFooter ? runsFooter.querySelector(".ft") : null;
@@ -2392,8 +2496,9 @@
       [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
         if (!el) return;
         const act = state.wsActiveTab === key;
-        el.style.borderBottomWidth = act ? "2px" : "0px";
-        el.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
+        el.classList.toggle("is-active", act);
+        el.style.borderBottomWidth = "";
+        el.style.borderBottomColor = "";
         const txts = el.querySelectorAll(".ft");
         if (txts[0]) {
           txts[0].style.color = act ? "var(--t-text-primary)" : "var(--t-text-muted)";
@@ -2407,6 +2512,29 @@
           txts[1].textContent = String(state.wsLog.length);
         }
       });
+      const mobileRightTab = root.querySelector('.ws-mobile-tab[data-pane="right"]');
+      if (mobileRightTab) {
+        const badge = mobileRightTab.querySelector(".ws-mobile-tab-badge");
+        if (badge) badge.textContent = `${ev.passed}/${ev.total}`;
+      }
+    }
+
+    function buildFileTree(taskFiles) {
+      const rootNode = { folders: new Map(), files: [] };
+      taskFiles.forEach((f, idx) => {
+        const parts = String(f.name || "").split("/").filter(Boolean);
+        if (!parts.length) return;
+        let cur = rootNode;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const seg = parts[i];
+          if (!cur.folders.has(seg)) {
+            cur.folders.set(seg, { name: seg, path: parts.slice(0, i + 1).join("/"), folders: new Map(), files: [] });
+          }
+          cur = cur.folders.get(seg);
+        }
+        cur.files.push({ file: f, idx, basename: parts[parts.length - 1] });
+      });
+      return rootNode;
     }
 
     function renderRightPane() {
@@ -2422,20 +2550,93 @@
             ? state.wsTaskMeta.files
             : CAT.workspace.files;
         if (state.wsActiveFile >= taskFiles.length) state.wsActiveFile = 0;
-        const tabs = document.createElement("div");
-        tabs.className = "ws-file-tabs";
-        taskFiles.forEach((f, idx) => {
-          const b = document.createElement("button");
-          b.className = "ws-file-tab" + (state.wsActiveFile === idx ? " active" : "");
-          b.textContent = f.name + (idx === 0 ? " ✎" : "");
-          b.addEventListener("click", (e) => {
-            e.stopPropagation();
-            state.wsActiveFile = idx;
-            renderRightPane();
-          });
-          tabs.appendChild(b);
+
+        if (!state.wsOpenFolders || typeof state.wsOpenFolders !== "object") {
+          state.wsOpenFolders = {};
+        }
+        const explorerOpen = state.wsExplorerOpen !== false;
+
+        const explorer = document.createElement("div");
+        explorer.className = "ws-explorer";
+
+        const folderSvg = `<svg class="ws-tree-ico" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M1.75 3.5C1.75 2.81 2.31 2.25 3 2.25H6.15C6.53 2.25 6.89 2.43 7.12 2.73L7.85 3.75H13C13.69 3.75 14.25 4.31 14.25 5V12.25C14.25 12.94 13.69 13.5 13 13.5H3C2.31 13.5 1.75 12.94 1.75 12.25V3.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`;
+        const fileSvg = `<svg class="ws-tree-ico" width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3.5 2.25H9.4L12.75 5.6V13.25C12.75 13.66 12.41 14 12 14H3.5C3.09 14 2.75 13.66 2.75 13.25V3C2.75 2.59 3.09 2.25 3.5 2.25Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.25 2.5V5.75H12.5" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`;
+        const chevSvg = `<svg class="ws-tree-chev" width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+        const expHead = document.createElement("button");
+        expHead.type = "button";
+        expHead.className = "ws-explorer-head" + (explorerOpen ? " is-open" : "");
+        expHead.innerHTML = `
+          <span class="ws-explorer-title">${folderSvg}<span>Файлы проекта</span></span>
+          <span class="ws-explorer-meta">
+            <span class="ws-explorer-count">${taskFiles.length}</span>
+            ${chevSvg}
+          </span>
+        `;
+        expHead.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.wsExplorerOpen = !explorerOpen;
+          persistState();
+          renderRightPane();
         });
-        view.appendChild(tabs);
+        explorer.appendChild(expHead);
+
+        if (explorerOpen) {
+          const treeEl = document.createElement("div");
+          treeEl.className = "ws-explorer-tree";
+          const treeData = buildFileTree(taskFiles);
+
+          const renderTreeBranch = (node, container, depth) => {
+            const folders = Array.from(node.folders.values()).sort((a, b) => a.name.localeCompare(b.name));
+            folders.forEach((fNode) => {
+              const isOpen = state.wsOpenFolders[fNode.path] !== false;
+              const fBtn = document.createElement("button");
+              fBtn.type = "button";
+              fBtn.className = "ws-tree-folder" + (isOpen ? " is-open" : "");
+              fBtn.style.paddingLeft = `${10 + depth * 14}px`;
+              fBtn.innerHTML = `${chevSvg}${folderSvg}<span class="ws-tree-name">${escapeHtml(fNode.name)}</span>`;
+              fBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                state.wsOpenFolders[fNode.path] = !isOpen;
+                persistState();
+                renderRightPane();
+              });
+              container.appendChild(fBtn);
+
+              if (isOpen) {
+                const subWrap = document.createElement("div");
+                subWrap.className = "ws-tree-children";
+                renderTreeBranch(fNode, subWrap, depth + 1);
+                container.appendChild(subWrap);
+              }
+            });
+
+            const files = node.files.slice().sort((a, b) => a.basename.localeCompare(b.basename));
+            files.forEach((item) => {
+              const isAct = state.wsActiveFile === item.idx;
+              const isEditable = item.idx === 0;
+              const fileBtn = document.createElement("button");
+              fileBtn.type = "button";
+              fileBtn.className = "ws-tree-file" + (isAct ? " active" : "");
+              fileBtn.style.paddingLeft = `${24 + depth * 14}px`;
+              fileBtn.title = item.file.name;
+              fileBtn.innerHTML = `
+                <span class="ws-tree-file-main">${fileSvg}<span class="ws-tree-name">${escapeHtml(item.basename)}</span></span>
+                <span class="ws-tree-badge ${isEditable ? "edit" : "ro"}">${isEditable ? "✎" : "RO"}</span>
+              `;
+              fileBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                state.wsActiveFile = item.idx;
+                renderRightPane();
+              });
+              container.appendChild(fileBtn);
+            });
+          };
+
+          renderTreeBranch(treeData, treeEl, 0);
+          explorer.appendChild(treeEl);
+        }
+        view.appendChild(explorer);
 
         const isMain = state.wsActiveFile === 0;
         const activeF = taskFiles[state.wsActiveFile] || taskFiles[0];
@@ -2577,14 +2778,18 @@
           const curTaskInfo = RUNNABLE_TASKS.find((t) => t.id === curTaskId) || RUNNABLE_TASKS[0];
           const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.catalogTitle);
           const whatHtml = activeCatalogTask
-            ? `<details class="task-tests-card" style="padding:10px 12px;">
-                <summary class="task-tests-title" style="cursor:pointer;font-size:13.5px;list-style:none;">
+            ? `<details class="ws-what-details">
+                <summary class="ws-what-summary">
                   <span>Что проверяет эта задача</span>
-                  <span style="font-size:11.5px;color:var(--t-text-muted);font-weight:500;">▾</span>
+                  <span class="ws-what-chev" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
                 </summary>
-                <ul class="task-tests-list" style="margin-top:8px;font-size:12.5px;line-height:18px;padding-left:16px;">
-                  ${activeCatalogTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
-                </ul>
+                <div class="ws-what-body">
+                  <ul class="task-tests-list ws-what-list">
+                    ${activeCatalogTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
+                  </ul>
+                </div>
               </details>`
             : "";
 
@@ -2751,34 +2956,6 @@
     // 4e. Resizable Workspace Splitters (Condition | Dialog | Right Pane)
     if (condPanel && dialogPanel && rightPanel && condPanel.parentElement === dialogPanel.parentElement) {
       const sheetEl = condPanel.parentElement;
-      const rightTabsWrap = rightPanel.querySelector('[data-nm="Вкладки"]');
-      if (rightTabsWrap) {
-        rightTabsWrap.style.width = "calc(100% - 24px)";
-        rightTabsWrap.style.left = "12px";
-        rightTabsWrap.style.display = "flex";
-        rightTabsWrap.style.alignItems = "center";
-        rightTabsWrap.style.gap = "14px";
-        Array.from(rightTabsWrap.children).forEach((tEl) => {
-          tEl.style.position = "relative";
-          tEl.style.left = "auto";
-          tEl.style.top = "auto";
-          tEl.style.width = "auto";
-          tEl.style.flexShrink = "0";
-          tEl.style.padding = "0 4px";
-          tEl.style.display = "inline-flex";
-          tEl.style.alignItems = "center";
-          tEl.style.gap = "5px";
-          Array.from(tEl.querySelectorAll(".fn, .ft")).forEach((sub) => {
-            sub.style.position = "relative";
-            sub.style.left = "auto";
-            sub.style.top = "auto";
-            sub.style.width = "auto";
-            sub.style.height = "auto";
-            sub.style.whiteSpace = "nowrap";
-            sub.style.flexShrink = "0";
-          });
-        });
-      }
 
       const applyPaneWidths = (lw, rw) => {
         const sheetW = sheetEl.clientWidth || window.innerWidth || 1424;
@@ -3871,12 +4048,14 @@
     if (!listBox) return;
 
     root.dataset.smartCatalogBound = "1";
+    content.classList.add("catalog-content");
+    listBox.classList.add("catalog-list-box");
 
-    // Keep ONLY real runnable tasks (remove non-runnable Figma templates) and mark them with live badges
+    // Keep ONLY real runnable tasks (remove non-runnable Figma templates)
     const RUNNABLE_CATALOG_MAP = {
-      "Сервис заказов: дедупликация": { id: "orders_dedupe", badge: "● Можно решить · 12 тестов" },
-      "Утечка признаков в модели": { id: "ml_leakage_cv", badge: "● Можно решить · 3 smoke + 9 скрытых" },
-      "Очистка датасета заказов": { id: "data_cleaning", badge: "● Можно решить · 3 smoke + 10 скрытых" }
+      "Сервис заказов: дедупликация": { id: "orders_dedupe" },
+      "Утечка признаков в модели": { id: "ml_leakage_cv" },
+      "Очистка датасета заказов": { id: "data_cleaning" }
     };
 
     const keptRows = [];
@@ -3889,14 +4068,9 @@
       }
       const [, meta] = matchedEntry;
       keptRows.push(row);
-      if (!row.querySelector(".runnable-task-pill")) {
-        const pill = document.createElement("span");
-        pill.className = "runnable-task-pill";
-        pill.style.cssText =
-          "position:absolute;right:16px;top:50%;transform:translateY(-50%);padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);pointer-events:none;white-space:nowrap;";
-        pill.textContent = meta.badge;
-        row.appendChild(pill);
-      }
+      row.classList.add("catalog-task-row");
+      const oldPill = row.querySelector(".runnable-task-pill");
+      if (oldPill) oldPill.remove();
       row.addEventListener("click", () => {
         if (state.wsTaskId !== meta.id) {
           state.wsTaskId = meta.id;
@@ -3928,6 +4102,7 @@
     listBox.style.paddingBottom = "24px";
     const listHeader = Array.from(listBox.children).find((ch) => !ch.getAttribute("data-nm"));
     if (listHeader) {
+      listHeader.classList.add("catalog-list-header");
       listHeader.style.position = "relative";
       listHeader.style.left = "auto";
       listHeader.style.top = "auto";
@@ -4092,8 +4267,11 @@
 
   function injectWhatProblemTestsOnCondition(root, screenId) {
     if ((screenId !== "1:1872" && screenId !== "1:1371") || !CAT.tasksCatalog) return;
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    if (content) content.classList.add("task-detail-content");
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!cols) return;
+    cols.classList.add("task-detail-cols");
     const leftCol = cols.firstElementChild;
     if (!leftCol) return;
     const ID_TO_TITLE = {
