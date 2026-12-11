@@ -348,7 +348,8 @@
             diffsReviewed: wsState.diffsReviewed || (wsState.manualReviewed ? 1 : 0),
             editedCodeManually: Boolean(wsState.editedCodeManually),
             manualEdits: wsState.manualEdits || (wsState.editedCodeManually ? 1 : 0),
-            comprehensionAnswers: Array.isArray(wsState.comprehensionAnswers) ? wsState.comprehensionAnswers : []
+            comprehensionAnswers: Array.isArray(wsState.comprehensionAnswers) ? wsState.comprehensionAnswers : [],
+            customMetrics: Array.isArray(wsState.customMetrics) && wsState.customMetrics.length ? wsState.customMetrics : undefined
           })
         });
         if (res.ok) {

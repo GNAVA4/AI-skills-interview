@@ -16,6 +16,7 @@
       { name: "Потребление токенов", weight: 10 }
     ],
     rubricThreshold: 75,
+    useCustomRubric: false,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
     wsTaskId: "orders_dedupe",
     wsTaskMeta: null,
@@ -2999,6 +3000,7 @@
       backdrop.querySelector("#ml-add-btn").addEventListener("click", () => {
         selectedSet.forEach((nm) => {
           if (!state.rubricMetrics.some((x) => x.name === nm)) state.rubricMetrics.push({ name: nm, weight: 10 });
+        state.useCustomRubric = true;
         });
         persistState();
         closeRichModal();
@@ -3151,6 +3153,7 @@
           e.stopPropagation();
           const i = +b.dataset.rbDec;
           state.rubricMetrics[i].weight = Math.max(0, state.rubricMetrics[i].weight - 5);
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
         });
@@ -3160,6 +3163,7 @@
           e.stopPropagation();
           const i = +b.dataset.rbInc;
           state.rubricMetrics[i].weight = Math.min(100, state.rubricMetrics[i].weight + 5);
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
         });
@@ -3168,6 +3172,7 @@
         inp.addEventListener("change", () => {
           const i = +inp.dataset.rbInp;
           state.rubricMetrics[i].weight = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
         });
@@ -3180,6 +3185,7 @@
             return;
           }
           const removed = state.rubricMetrics.splice(+b.dataset.rbDel, 1)[0];
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
           showToast(`Убрана метрика «${removed.name}»`);
@@ -3225,6 +3231,7 @@
           { name: "Граничные случаи", weight: 20 },
           { name: "Понимание решения", weight: 20 }
         ];
+        state.useCustomRubric = true;
         persistState();
         renderRubricCard();
         showToast("Создан новый профиль (4 метрики, 100%)");
@@ -3714,7 +3721,8 @@
           diffsReviewed: state.wsManualReviewed ? 1 : 0,
           editedCodeManually: state.wsEditedManually,
           manualEdits: state.wsEditedManually ? 1 : 0,
-          comprehensionAnswers: compAnswers
+          comprehensionAnswers: compAnswers,
+          customMetrics: state.useCustomRubric ? state.rubricMetrics : undefined
         });
         state.wsLastEvaluation = res;
         persistState();
@@ -3864,27 +3872,54 @@
 
     root.dataset.smartCatalogBound = "1";
 
-    // Bind runnable catalog rows so clicking them selects the matching backend task
-    const TITLE_TO_TASK_ID = {
-      "Сервис заказов: дедупликация": "orders_dedupe",
-      "Утечка признаков в модели": "ml_leakage_cv",
-      "Очистка датасета заказов": "data_cleaning"
+    // Keep ONLY real runnable tasks (remove non-runnable Figma templates) and mark them with live badges
+    const RUNNABLE_CATALOG_MAP = {
+      "Сервис заказов: дедупликация": { id: "orders_dedupe", badge: "● Можно решить · 12 тестов" },
+      "Утечка признаков в модели": { id: "ml_leakage_cv", badge: "● Можно решить · 3 smoke + 9 скрытых" },
+      "Очистка датасета заказов": { id: "data_cleaning", badge: "● Можно решить · 3 smoke + 10 скрытых" }
     };
+
+    const keptRows = [];
     rows.forEach((row) => {
       const txt = row.textContent || "";
-      const matchedEntry = Object.entries(TITLE_TO_TASK_ID).find(([title]) => txt.includes(title));
-      if (matchedEntry) {
-        row.addEventListener("click", () => {
-          const nextId = matchedEntry[1];
-          if (state.wsTaskId !== nextId) {
-            state.wsTaskId = nextId;
-            state.wsTaskMeta = null;
-            state.wsDirty = false;
-            persistState();
-          }
-        }, true);
+      const matchedEntry = Object.entries(RUNNABLE_CATALOG_MAP).find(([title]) => txt.includes(title));
+      if (!matchedEntry) {
+        row.remove();
+        return;
       }
+      const [, meta] = matchedEntry;
+      keptRows.push(row);
+      if (!row.querySelector(".runnable-task-pill")) {
+        const pill = document.createElement("span");
+        pill.className = "runnable-task-pill";
+        pill.style.cssText =
+          "position:absolute;right:16px;top:50%;transform:translateY(-50%);padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);pointer-events:none;white-space:nowrap;";
+        pill.textContent = meta.badge;
+        row.appendChild(pill);
+      }
+      row.addEventListener("click", () => {
+        if (state.wsTaskId !== meta.id) {
+          state.wsTaskId = meta.id;
+          state.wsTaskMeta = null;
+          state.wsDirty = false;
+          persistState();
+        }
+      }, true);
     });
+
+    // Update catalog tab counters to reflect only the 3 real runnable tasks
+    const tabsBar = root.querySelector('[data-nm="Вкладки"]');
+    if (tabsBar) {
+      Array.from(tabsBar.querySelectorAll('[data-nm^="Вкладка / "]')).forEach((tab) => {
+        const tEl = tab.querySelector(".ft");
+        if (!tEl) return;
+        const raw = tEl.textContent.trim();
+        if (/^Все/i.test(raw)) tEl.textContent = "Все 3";
+        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 1";
+        else if (/^Данные и ML/i.test(raw)) tEl.textContent = "Данные и ML 2";
+        else if (/^(Фронтенд|Аналитика|QA)/i.test(raw)) tab.style.display = "none";
+      });
+    }
 
     // Keep listBox as clean vertical flow so silent semantic filtering & re-ordering never overlap
     listBox.style.height = "auto";
@@ -3898,7 +3933,7 @@
       listHeader.style.top = "auto";
     }
 
-    const rowRecords = rows.map((row, origIdx) => {
+    const rowRecords = keptRows.map((row, origIdx) => {
       const nmTitle = (row.getAttribute("data-nm") || "").replace("Строка / ", "").trim();
       const task = CAT.tasksCatalog.find((t) => t.title === nmTitle) || null;
       row.style.position = "relative";
@@ -4004,9 +4039,19 @@
     }
 
     // Add compact smart filter inside leftCol to highlight matching tasks
+    const RUNNABLE_TITLES = new Set([
+      "Сервис заказов: дедупликация",
+      "Утечка признаков в модели",
+      "Очистка датасета заказов"
+    ]);
     const taskCards = Array.from(leftCol.children).filter((ch) => {
       const txt = ch.textContent || "";
-      return CAT.tasksCatalog.some((t) => txt.includes(t.title));
+      const isCatalogCard = CAT.tasksCatalog.some((t) => txt.includes(t.title));
+      if (isCatalogCard && !Array.from(RUNNABLE_TITLES).some((rt) => txt.includes(rt))) {
+        ch.style.display = "none";
+        return false;
+      }
+      return isCatalogCard;
     });
     if (taskCards.length >= 2) {
       const box = document.createElement("div");
@@ -4051,7 +4096,13 @@
     if (!cols) return;
     const leftCol = cols.firstElementChild;
     if (!leftCol) return;
-    const task = CAT.tasksCatalog.find((t) => t.title === "Сервис заказов: дедупликация");
+    const ID_TO_TITLE = {
+      orders_dedupe: "Сервис заказов: дедупликация",
+      ml_leakage_cv: "Утечка признаков в модели",
+      data_cleaning: "Очистка датасета заказов"
+    };
+    const activeTitle = ID_TO_TITLE[state.wsTaskId || "orders_dedupe"] || "Сервис заказов: дедупликация";
+    const task = CAT.tasksCatalog.find((t) => t.title === activeTitle);
     if (!task) return;
 
     const skillsHtml = task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("");

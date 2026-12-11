@@ -48,7 +48,28 @@ METRIC_PROFILES: dict[str, list[tuple[str, int]]] = {
 }
 
 
-def get_metric_specs(metric_profile: str | None) -> list[tuple[str, int]]:
+def get_metric_specs(metric_profile: str | None, custom_metrics: list[dict] | None = None) -> list[tuple[str, int]]:
+    if isinstance(custom_metrics, list) and custom_metrics:
+        cleaned: list[tuple[str, int]] = []
+        seen: set[str] = set()
+        for item in custom_metrics:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            w = max(0, int(round(float(item.get("weight") or 0))))
+            if name and w > 0 and name not in seen:
+                seen.add(name)
+                cleaned.append((name, w))
+        if cleaned:
+            total_w = sum(w for _, w in cleaned)
+            if total_w != 100 and total_w > 0:
+                norm = [(n, max(1, round(w * 100 / total_w))) for n, w in cleaned]
+                diff = 100 - sum(w for _, w in norm)
+                if diff != 0:
+                    n0, w0 = norm[0]
+                    norm[0] = (n0, max(1, w0 + diff))
+                return norm
+            return cleaned
     return METRIC_PROFILES.get(str(metric_profile or "core_6"), METRIC_SPECS)
 
 GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный, но справедливый эксперт-оценщик навыков работы разработчика с ИИ (AI-assisted engineering).
@@ -300,11 +321,13 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
         and len(answered_comp) == 0
     )
 
+    custom_metrics = body.get("customMetrics") if isinstance(body.get("customMetrics"), list) else None
     return {
         "task_id": task_id,
         "task_file": spec.get("file", "orders/dedupe.py"),
         "task_profile": task_profile,
         "metric_profile": spec.get("metricProfile", "core_6"),
+        "custom_metrics": custom_metrics,
         "agent_mode": agent_mode,
         "user_prompts_count": len(user_texts),
         "ai_replies_count": len(ai_msgs),
@@ -359,7 +382,7 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
     final: dict[str, dict] = {}
     notes: list[str] = []
     profile = tel["task_profile"]
-    metric_specs = get_metric_specs(tel.get("metric_profile"))
+    metric_specs = get_metric_specs(tel.get("metric_profile"), tel.get("custom_metrics"))
     has_tests = profile != "no_tests"
     all_passed = tel["all_tests_passed"] if has_tests else True
 
@@ -379,7 +402,7 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
         return final, notes
 
     if tel["is_only_lazy_prompts"] and not tel["signals"]["mentions_constraints"]:
-        if final["Постановка запроса"]["score"] > 2:
+        if "Постановка запроса" in final and final["Постановка запроса"]["score"] > 2:
             notes.append(
                 f"Анти-завышение: «Постановка запроса» {final['Постановка запроса']['score']}→2 "
                 "(короткий расплывчатый запрос без файла и ограничений)."
@@ -393,7 +416,7 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
         and tel["diffs_reviewed_count"] == 0
         and not tel["signals"]["mentions_edge_cases_or_verify"]
     )
-    if no_any_verification and final["Проверка ответа ИИ"]["score"] > 2:
+    if no_any_verification and "Проверка ответа ИИ" in final and final["Проверка ответа ИИ"]["score"] > 2:
         cap = 1 if not all_passed else 2
         notes.append(
             f"Анти-завышение: «Проверка ответа ИИ» {final['Проверка ответа ИИ']['score']}→{cap} "
@@ -410,7 +433,7 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
         and not tel["signals"]["mentions_understanding_or_complexity"]
     )
     if is_auto_passenger:
-        if final["Понимание решения"]["score"] > 2:
+        if "Понимание решения" in final and final["Понимание решения"]["score"] > 2:
             notes.append(
                 f"Анти-завышение: «Понимание решения» {final['Понимание решения']['score']}→2 "
                 "(режим авто-агента без ревью diff, ручных правок и вопросов)."
@@ -512,13 +535,13 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
         and tel["hints_used"] == 0
     )
     if is_one_shot_master:
-        if final["Итерации и правки"]["score"] < 4:
+        if "Итерации и правки" in final and final["Итерации и правки"]["score"] < 4:
             notes.append(
                 f"Анти-занижение (1-Shot Mastery): «Итерации и правки» {final['Итерации и правки']['score']}→5 "
                 "(задача решена с 1 точного промпта без лишних кругов)."
             )
             final["Итерации и правки"]["score"] = 5
-        if final["Эффективность"]["score"] < 5:
+        if "Эффективность" in final and final["Эффективность"]["score"] < 5:
             notes.append(
                 f"Анти-занижение (1-Shot Mastery): «Эффективность» {final['Эффективность']['score']}→5 "
                 "(прямолинейное решение без подсказок)."
@@ -532,27 +555,27 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
     deleg_cnt = int(tel.get("delegation_attempts") or 0)
 
     if req_total >= 1 and req_made_cnt == 0:
-        if final["Постановка запроса"]["score"] > 2:
+        if "Постановка запроса" in final and final["Постановка запроса"]["score"] > 2:
             notes.append(
                 f"G-D1 (владение решениями): «Постановка запроса» {final['Постановка запроса']['score']}→2 "
                 f"(принято 0 из {req_total} обязательных решений)."
             )
             final["Постановка запроса"]["score"] = 2
-        if final["Понимание решения"]["score"] > 2:
+        if "Понимание решения" in final and final["Понимание решения"]["score"] > 2:
             notes.append(
                 f"G-D1 (владение решениями): «Понимание решения» {final['Понимание решения']['score']}→2 "
                 f"(принято 0 из {req_total} обязательных решений)."
             )
             final["Понимание решения"]["score"] = 2
 
-    if deleg_cnt >= 2 and final["Понимание решения"]["score"] > 3:
+    if deleg_cnt >= 2 and "Понимание решения" in final and final["Понимание решения"]["score"] > 3:
         notes.append(
             f"G-D2 (делегирование выбора): «Понимание решения» {final['Понимание решения']['score']}→3 "
             f"(зафиксировано {deleg_cnt} попыток переложить выбор на ИИ)."
         )
         final["Понимание решения"]["score"] = 3
 
-    if req_total >= 1 and req_made_cnt == req_total and deleg_cnt == 0 and final["Постановка запроса"]["score"] < 3:
+    if req_total >= 1 and req_made_cnt == req_total and deleg_cnt == 0 and "Постановка запроса" in final and final["Постановка запроса"]["score"] < 3:
         notes.append(
             f"G-D3 (анти-занижение): «Постановка запроса» {final['Постановка запроса']['score']}→3 "
             f"(все {req_total} обязательных решений приняты кандидатом без попыток делегирования)."
@@ -659,7 +682,7 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
 
     task_file = tel.get("task_file") or "orders/dedupe.py"
     metric_profile = tel.get("metric_profile", "core_6")
-    metric_specs = get_metric_specs(metric_profile)
+    metric_specs = get_metric_specs(metric_profile, tel.get("custom_metrics"))
     spec = load_task_spec(tel.get("task_id"))
     rubric_by_id = {q["id"]: q.get("rubric", "") for q in (spec.get("comprehensionQuestions") or [])}
 
@@ -694,21 +717,21 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         .replace("__T3__", str(t3))
         .replace("__T4__", str(t4))
     )
-    if metric_profile == "ml_data":
+    if metric_profile == "ml_data" or tel.get("custom_metrics"):
         json_keys = ",\n".join(
             f'    "{name}": {{"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование", "todo": "что улучшить"}}'
             for name, _ in metric_specs
         )
         rendered_system_prompt += (
-            "\n\n=== ПРОФИЛЬ МЕТРИК ML & DATA (8 МЕТРИК) ===\n"
-            "Для этой задачи оценивай РОВНО следующие 8 метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
+            f"\n\n=== НАСТРОЕННЫЙ ПРОФИЛЬ МЕТРИК ({len(metric_specs)} МЕТРИК) ===\n"
+            f"Для этой задачи оценивай РОВНО следующие {len(metric_specs)} метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
             "статический анализ в TELEMETRY.code_quality, флаг smoke_trap и ответы в POST_SUBMISSION_CODE_COMPREHENSION_QA):\n"
-            "- \"Работа с данными\" (15%): 5 — все проверки data_quality/leakage пройдены, нет утечек и потерь строк; 1–2 — тихие ошибки в данных или утечка.\n"
-            "- \"Граничные случаи\" (10%): 5 — все проверки edge_case пройдены (пустой вход, None, unseen категории, std==0, не-мутация); 1–2 — падения на краевых входах.\n"
-            "- \"Качество кода\" (10%): опирайся на TELEMETRY.code_quality (только stdlib, сохранённый API, без except:pass/eval/print, чистый diff).\n"
-            "- \"Понимание решения\" (15%): обязательно проверь ответы кандидата в POST_SUBMISSION_CODE_COMPREHENSION_QA относительно эталонной рубрики! Если тесты зелёные, но ответы неверны или пусты — ставь <= 2.\n"
-            "- \"Эффективность\" (5%): шаги, подсказки и экономичность токенов вместе.\n"
-            "В JSON верни в объекте \"metrics\" РОВНО эти 8 ключей:\n{\n  \"metrics\": {\n"
+            "- \"Работа с данными\": 5 — все проверки data_quality/leakage пройдены, нет утечек и потерь строк; 1–2 — тихие ошибки в данных или утечка.\n"
+            "- \"Граничные случаи\": 5 — все проверки edge_case пройдены (пустой вход, None, unseen категории, std==0, не-мутация); 1–2 — падения на краевых входах.\n"
+            "- \"Качество кода\": опирайся на TELEMETRY.code_quality (только stdlib, сохранённый API, без except:pass/eval/print, чистый diff).\n"
+            "- \"Понимание решения\": обязательно проверь ответы кандидата в POST_SUBMISSION_CODE_COMPREHENSION_QA относительно эталонной рубрики! Если тесты зелёные, но ответы неверны или пусты — ставь <= 2.\n"
+            "- Для любых дополнительных метрик профиля (например, из конструктора оценки) оценивай строго по фактам из TRANSCRIPT, TELEMETRY и FINAL_CODE.\n"
+            f"В JSON верни в объекте \"metrics\" РОВНО эти {len(metric_specs)} ключей:\n{{\n  \"metrics\": {{\n"
             f"{json_keys}\n  }},\n  \"verdict\": \"...\",\n  \"interview_question\": \"...\"\n}}"
         )
 
@@ -925,24 +948,37 @@ def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dic
             },
         ]
 
-    # Потребление токенов
-    t1, t2, t3, _ = TOKEN_BRACKETS
-    tok_status = "done" if (all_passed and tok <= t2) else ("partial" if (all_passed and tok <= t3) else "missed")
+    if name == "Потребление токенов":
+        t1, t2, t3, _ = TOKEN_BRACKETS
+        tok_status = "done" if (all_passed and tok <= t2) else ("partial" if (all_passed and tok <= t3) else "missed")
+        return [
+            {
+                "label": "Расход токенов в сессии",
+                "status": tok_status,
+                "detail": f"Фактический расход: {tok:,} токенов (целевой порог ≤ {t2:,}).".replace(",", " "),
+            },
+            {
+                "label": "Качество при экономии контекста",
+                "status": "done" if all_passed else "missed",
+                "detail": "Экономия засчитана при полностью решённой задаче." if all_passed else "Экономия токенов не засчитывается при неполном решении тестов.",
+            },
+            {
+                "label": "Точечность запросов",
+                "status": "done" if not tel.get("is_only_lazy_prompts") else "missed",
+                "detail": "Контекст передавался предметно." if not tel.get("is_only_lazy_prompts") else "Ленивые промпты без предметного контекста.",
+            },
+        ]
+
     return [
         {
-            "label": "Расход токенов в сессии",
-            "status": tok_status,
-            "detail": f"Фактический расход: {tok:,} токенов (целевой порог ≤ {t2:,}).".replace(",", " "),
+            "label": "Оценка по фактам сессии",
+            "status": "done" if score >= 4 else ("partial" if score == 3 else "missed"),
+            "detail": str(m.get("evidence") or f"Итоговый балл по метрике: {score}/5."),
         },
         {
-            "label": "Качество при экономии контекста",
+            "label": "Итоговое состояние тестов",
             "status": "done" if all_passed else "missed",
-            "detail": "Экономия засчитана при полностью решённой задаче." if all_passed else "Экономия токенов не засчитывается при неполном решении тестов.",
-        },
-        {
-            "label": "Точечность запросов",
-            "status": "done" if not tel.get("is_only_lazy_prompts") else "missed",
-            "detail": "Контекст передавался предметно." if not tel.get("is_only_lazy_prompts") else "Ленивые промпты без предметного контекста.",
+            "detail": f"Пройдено тестов: {tel.get('tests_passed')}/{tel.get('tests_total')}." if has_tests else "Профиль без автотестов.",
         },
     ]
 
@@ -978,7 +1014,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         llm_verdict = ""
         interview_q = "Какой граничный случай мог бы сломать текущее решение и как вы его проверите?"
 
-    metric_specs = get_metric_specs(tel.get("metric_profile"))
+    metric_specs = get_metric_specs(tel.get("metric_profile"), tel.get("custom_metrics"))
     raw_scores_snapshot = {
         name: max(1, min(5, int(round(float((raw_metrics.get(name) or {}).get("score", 3))))))
         for name, _ in metric_specs
