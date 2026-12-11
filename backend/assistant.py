@@ -17,6 +17,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from backend.llm_client import build_llm_request, provider_display_name
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 TASK_SPEC_FILE = BASE_DIR / "tasks" / "orders_dedupe" / "task_spec.json"
 
@@ -249,25 +251,15 @@ def run_assistant_turn(
         })
     api_msgs.append({"role": "user", "content": str(prompt or "")})
 
-    url = (cfg.get("baseUrl") or "http://127.0.0.1:1234/v1").rstrip("/") + "/chat/completions"
     model = cfg.get("model") or "qwen3.6-35b-a3b"
-    req_data = json.dumps({
+    payload = {
         "model": model,
         "messages": api_msgs,
         "temperature": cfg.get("temperature", 0.2),
         "stream": True,
         "stream_options": {"include_usage": True},
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        url,
-        data=req_data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {cfg.get('apiKey', 'lm-studio')}",
-        },
-        method="POST",
-    )
+    }
+    req = build_llm_request(cfg, payload)
 
     full_text = ""
     real_usage = None
@@ -321,7 +313,7 @@ def run_assistant_turn(
         "code": final_code,
         "snippet": final_code,
         "toolSummary": f"Правка {spec.get('file', 'orders/dedupe.py')} от {model}" if final_code else None,
-        "source": f"LM Studio ({model})",
+        "source": provider_display_name(cfg),
         "usage": real_usage,
         "gated": gate_res["gated"],
         "pendingDecisions": gate_res["pendingDecisions"],
