@@ -321,6 +321,59 @@ body.page-dark {
   display: flex;
 }
 
+/* === Dynamic Comprehension Modal (.proto-modal-backdrop) === */
+.proto-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(19, 20, 22, 0.56);
+  backdrop-filter: blur(2px);
+}
+
+#stage.theme-dark .proto-modal-backdrop {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.proto-modal-card {
+  background: var(--t-bg-sheet);
+  border: 1px solid var(--t-border-default);
+  border-radius: 14px;
+  padding: 22px 24px;
+  max-width: 620px;
+  width: calc(100vw - 32px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  color: var(--t-text-primary);
+}
+
+.proto-modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--t-border-default);
+  background: var(--t-bg-raised);
+  color: var(--t-text-muted);
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.proto-modal-close:hover {
+  background: var(--t-bg-hover);
+  color: var(--t-text-primary);
+  border-color: var(--t-action-primary);
+}
+
 .rm-card {
   width: min(600px, calc(100vw - 32px));
   max-height: calc(100vh - 36px);
@@ -4278,5 +4331,10 @@ body.ws-resizing * {
     max-width: calc(100vw - 24px) !important;
     max-height: 90dvh !important;
     overflow-y: auto !important;
+  }
+
+  .proto-modal-card {
+    padding: 16px;
+    width: calc(100vw - 24px);
   }
 }

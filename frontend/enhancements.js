@@ -596,23 +596,16 @@
     dataPoly.setAttribute("stroke-linejoin", "round");
     svg.appendChild(dataPoly);
 
-    const labelOffsets =
-      N === 6
-        ? [
-            { dx: 0, dy: -14, anchor: "middle" },
-            { dx: 11, dy: -4, anchor: "start" },
-            { dx: 11, dy: 10, anchor: "start" },
-            { dx: 0, dy: 16, anchor: "middle" },
-            { dx: -11, dy: 10, anchor: "end" },
-            { dx: -11, dy: -4, anchor: "end" }
-          ]
-        : [
-            { dx: 0, dy: -14, anchor: "middle" },
-            { dx: 11, dy: -2, anchor: "start" },
-            { dx: 10, dy: 14, anchor: "start" },
-            { dx: -10, dy: 14, anchor: "end" },
-            { dx: -11, dy: -2, anchor: "end" }
-          ];
+    const labelOffsets = Array.from({ length: N }, (_, i) => {
+      const a = (2 * Math.PI * i) / N - Math.PI / 2;
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      return {
+        dx: Math.abs(cosA) < 0.25 ? 0 : cosA > 0 ? 11 : -11,
+        dy: sinA < -0.5 ? -14 : sinA > 0.5 ? 16 : sinA > 0 ? 10 : -4,
+        anchor: Math.abs(cosA) < 0.25 ? "middle" : cosA > 0 ? "start" : "end"
+      };
+    });
 
     dataPts.forEach(([x, y, ax], i) => {
       const col = scoreColorVar(ax.score, ax.max);
@@ -3914,9 +3907,9 @@
 
   function openComprehensionModal(questions) {
     return new Promise((resolve) => {
+      document.querySelectorAll(".proto-modal-backdrop").forEach((el) => el.remove());
       const bd = document.createElement("div");
       bd.className = "proto-modal-backdrop open";
-      bd.style.zIndex = "10002";
       const qHtml = questions
         .map(
           (q, idx) => `
@@ -3929,36 +3922,50 @@
         )
         .join("");
       bd.innerHTML = `
-        <div class="proto-modal-card" style="max-width:620px;width:92vw;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div class="proto-modal-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
             <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Вопросы по вашему решению</div>
-            <button type="button" class="proto-modal-close" id="cq-close">✕</button>
+            <button type="button" class="proto-modal-close" id="cq-close" aria-label="Закрыть">✕</button>
           </div>
-          <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">
+          <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;line-height:19px;">
             Ответьте коротко перед финальной проверкой (включая скрытые тесты). Ответы напрямую влияют на метрику «Понимание решения».
           </div>
           ${qHtml}
-          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px;">
-            <button type="button" class="ws-btn-sm-ghost" id="cq-skip">Пропустить и сдать</button>
-            <button type="button" class="ws-send-btn" id="cq-submit">Отправить на проверку →</button>
+          <div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:18px;">
+            <button type="button" class="ws-btn-sm-ghost" id="cq-skip" style="height:36px;padding:0 14px;font-size:13px;">Пропустить и сдать</button>
+            <button type="button" class="ws-send-btn" id="cq-submit" style="height:36px;padding:0 16px;font-size:13px;">Отправить на проверку →</button>
           </div>
         </div>
       `;
-      document.body.appendChild(bd);
+      const mountTarget = document.getElementById("stage") || document.body;
+      mountTarget.appendChild(bd);
+
+      let settled = false;
+      const cleanup = (val) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("keydown", onKeyDown);
+        bd.remove();
+        resolve(val);
+      };
       const collect = (skipped) => {
         const answers = questions.map((q) => {
           const ta = bd.querySelector(`[data-cq-id="${CSS.escape(q.id)}"]`);
           return { id: q.id, question: q.question, answer: skipped ? "" : (ta ? ta.value.trim() : "") };
         });
-        bd.remove();
-        resolve(answers);
+        cleanup(answers);
       };
+      function onKeyDown(e) {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          cleanup(null);
+        }
+      }
+      window.addEventListener("keydown", onKeyDown);
+      bd.addEventListener("click", (e) => { if (e.target === bd) cleanup(null); });
       bd.querySelector("#cq-submit").addEventListener("click", () => collect(false));
       bd.querySelector("#cq-skip").addEventListener("click", () => collect(true));
-      bd.querySelector("#cq-close").addEventListener("click", () => {
-        bd.remove();
-        resolve(null);
-      });
+      bd.querySelector("#cq-close").addEventListener("click", () => cleanup(null));
     });
   }
 
@@ -4735,11 +4742,13 @@
       }
       // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
       if (modalId === "1:4110") {
-        const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
+        const curTaskId = state.wsTaskId || "orders_dedupe";
+        const ev = state.wsLastTestResult || (curTaskId === "orders_dedupe" ? AI.evaluateDedupeCode(state.wsCode) : null);
+        const testSummaryText = ev ? `${ev.passed} из ${ev.total}` : `— из ${getActiveTaskInfo().smokeTotal}`;
         const userPromptsCount = state.wsMessages.filter((m) => m.role === "user").length;
         modalEl.querySelectorAll(".ft").forEach((t) => {
           const s = t.textContent.trim();
-          if (s.includes("22 из 22")) t.textContent = `${ev.passed} из ${ev.total}`;
+          if (s.includes("22 из 22")) t.textContent = testSummaryText;
           else if (s === "2" && t.parentElement && t.parentElement.textContent.includes("Запуски")) t.textContent = String(state.wsRuns);
           else if (s === "2" && t.parentElement && t.parentElement.textContent.includes("Запросов")) t.textContent = String(userPromptsCount);
         });
