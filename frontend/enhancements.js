@@ -163,11 +163,84 @@
       .replace(/"/g, "&quot;");
   }
 
+  function fmtInline(s) {
+    return escapeHtml(s)
+      .replace(/`([^`\n]+)`/g, '<code style="font-family:\'IBM Plex Mono\',monospace;font-size:0.9em;padding:1px 5px;border-radius:4px;background:var(--t-bg-active);">$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  }
+
   function fmtText(s) {
-    return escapeHtml(s).replace(
-      /`([^`]+)`/g,
-      '<code style="font-family:\'IBM Plex Mono\',monospace;font-size:0.9em;padding:1px 5px;border-radius:4px;background:var(--t-bg-active);">$1</code>'
-    );
+    const raw = String(s || "");
+    if (!raw.includes("```")) {
+      return fmtInline(raw);
+    }
+    const parts = [];
+    let last = 0;
+    const re = /```\s*(?:python|py|[a-z0-9_-]+)?\s*\n([\s\S]*?)```/gi;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) {
+        parts.push(fmtInline(raw.slice(last, m.index)));
+      }
+      const code = m[1].trim();
+      if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderHighlightedCodeHtml) {
+        parts.push(window.__CODE_VIEW__.renderHighlightedCodeHtml(code));
+      } else {
+        parts.push(`<div class="ws-code-box">${escapeHtml(code)}</div>`);
+      }
+      last = re.lastIndex;
+    }
+    if (last < raw.length) {
+      parts.push(fmtInline(raw.slice(last)));
+    }
+    return parts.join("");
+  }
+
+  function fmtChatText(s) {
+    const raw = String(s || "").trim();
+    if (!raw) return "";
+    const parts = [];
+    let last = 0;
+    const re = /```\s*(?:python|py|[a-z0-9_-]+)?\s*\n([\s\S]*?)```/gi;
+    let m;
+    const renderProse = (txt) => {
+      const lines = txt.split(/\n/);
+      let html = "";
+      let inList = false;
+      lines.forEach((line) => {
+        const trimmed = line.trim();
+        const bullet = trimmed.match(/^[-•*]\s+(.*)$/);
+        if (bullet) {
+          if (!inList) {
+            html += '<ul class="ws-chat-list">';
+            inList = true;
+          }
+          html += `<li>${fmtInline(bullet[1])}</li>`;
+        } else {
+          if (inList) {
+            html += "</ul>";
+            inList = false;
+          }
+          if (trimmed) {
+            html += `<p class="ws-chat-p">${fmtInline(trimmed)}</p>`;
+          }
+        }
+      });
+      if (inList) html += "</ul>";
+      return html;
+    };
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) parts.push(renderProse(raw.slice(last, m.index)));
+      const code = m[1].trim();
+      if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderHighlightedCodeHtml) {
+        parts.push(window.__CODE_VIEW__.renderHighlightedCodeHtml(code));
+      } else {
+        parts.push(`<div class="ws-code-box">${escapeHtml(code)}</div>`);
+      }
+      last = re.lastIndex;
+    }
+    if (last < raw.length) parts.push(renderProse(raw.slice(last)));
+    return parts.join("");
   }
 
   function scoreColorVar(score, max = 5) {
@@ -661,7 +734,8 @@
   }
 
   function copyReportSummary(report) {
-    const title = report.candidate ? `Отчёт по кандидату: ${report.candidate}` : "Разбор попытки — Сервис заказов: дедупликация";
+    const taskTitle = report.taskTitle || getActiveTaskInfo().title;
+    const title = report.candidate ? `Отчёт по кандидату: ${report.candidate}` : `Разбор попытки — ${taskTitle}`;
     const lines = [
       title,
       `Итог: ${report.score} / ${report.maxScore} (${report.meta})`,
@@ -683,15 +757,21 @@
     }
   }
 
-  // Sync dynamic score into the static Figma top-right number & skill rows when user updated workspace!
+  // Sync dynamic score & active task title into the Figma header & skill rows when user updated workspace!
   function syncDynamicScoresToFigmaDom(root, report) {
     if (!report || !report.hasCustomChanges) return;
-    // Update top-right 78 score text
+    const taskTitle = report.taskTitle || getActiveTaskInfo().title;
+    // Update top-right score text, formula, breadcrumb, and header subtitle
     root.querySelectorAll(".ft").forEach((el) => {
-      if (el.textContent.trim() === "78" && parseFloat(el.style.fontSize) >= 28) {
+      const txt = el.textContent.trim();
+      if (txt === "78" && parseFloat(el.style.fontSize) >= 28) {
         el.textContent = String(report.score);
-      } else if (el.textContent.includes("Итог 78 =")) {
+      } else if (txt.includes("Итог 78 =")) {
         el.textContent = `Итог ${report.score} = навыки ${report.skillPct} × ⅔ + тесты ${report.testPct} × ⅓`;
+      } else if (txt === "Сервис заказов: дедупликация") {
+        el.textContent = taskTitle;
+      } else if (txt.startsWith("Сервис заказов: дедупликация ·")) {
+        el.textContent = `${taskTitle} · тренировка сегодня · видите только вы`;
       }
     });
     // Update skill rows' numeric score label & bars; clone last row if report has 6 axes (e.g. Потребление токенов)
@@ -814,9 +894,9 @@
       <div class="rh-radar-wrap"></div>
     `;
 
-    // Enrich report.axes with personalized why/todo from screen skill nodes only if not already provided
+    // Enrich report.axes with personalized why/todo from static Figma skill nodes ONLY when not a live session
     const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
-    if (screenObj && screenObj.root) {
+    if (!report.hasCustomChanges && screenObj && screenObj.root) {
       const trs = [];
       findSkillPropsInTree(screenObj.root, trs);
       report.axes.forEach((ax, i) => {
@@ -845,13 +925,15 @@
     let entries = [];
     if (isTraining) {
       // Combine actual live workspace chat messages & key tool/test events!
+      const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
       entries = state.wsMessages.map((m) => ({
         time: m.time || "—",
         role: m.role,
         mode: m.mode,
         text: m.text,
         code: m.code,
-        tool: m.toolSummary || (m.inserted ? "edit_file · orders/dedupe.py" : null),
+        prevCode: m.prevCode,
+        tool: m.toolSummary || (m.inserted ? `edit_file · ${activeFileName}` : null),
         badge: m.badge
       }));
     } else {
@@ -901,7 +983,14 @@
               const modeChip = e.mode ? `<span class="rt-badge info">${escapeHtml(e.mode)}</span>` : "";
               const toolChip = e.tool ? `<span class="rt-badge info" style="font-family:'IBM Plex Mono',monospace;">${escapeHtml(e.tool)}</span>` : "";
               const noteChip = e.badge ? `<span class="rt-badge ${e.badge.kind}">${escapeHtml(e.badge.text)}</span>` : "";
-              const codeHtml = e.code ? `<div class="ws-code-box" style="margin-top:8px;">${escapeHtml(e.code)}</div>` : "";
+              let codeHtml = "";
+              if (e.code) {
+                if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+                  codeHtml = `<div style="margin-top:8px;">${window.__CODE_VIEW__.renderDiffHtml(e.prevCode, e.code, { defaultMode: e.prevCode ? "diff" : "code" })}</div>`;
+                } else {
+                  codeHtml = `<div class="ws-code-box" style="margin-top:8px;">${escapeHtml(e.code)}</div>`;
+                }
+              }
               return `
                 <div class="rt-item ${e.role === "user" ? "rt-user" : ""}">
                   <div class="rt-time">${escapeHtml(e.time)}</div>
@@ -910,7 +999,7 @@
                       <span class="rt-role">${roleLabel}</span>
                       ${modeChip}${toolChip}${noteChip}
                     </div>
-                    <div style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtText(e.text)}</div>
+                    <div style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtChatText(e.text)}</div>
                     ${codeHtml}
                   </div>
                 </div>`;
@@ -943,6 +1032,9 @@
           renderTranscript();
         });
       });
+      if (window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
+        window.__CODE_VIEW__.bindCodeViewToggles(card);
+      }
     }
 
     content.appendChild(card);
@@ -952,7 +1044,51 @@
   // Annotated diff on 2.4 Код решения
   function injectAnnotatedCodeDiff(root) {
     const content = root.querySelector('[data-nm="Содержимое"]');
-    if (!content || !CAT.codeDiffAnnotations) return;
+    if (!content) return;
+
+    const report = getEffectiveReport("1:2542");
+    const taskInfo = getActiveTaskInfo();
+    const taskTitle = (report && report.taskTitle) || taskInfo.title;
+    const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || taskInfo.file;
+    const hasLiveSession = Boolean(state.wsDirty || state.wsLastEvaluation || state.wsMessages.length);
+
+    // Sync header subtitle, score & breadcrumb to active task
+    root.querySelectorAll(".ft").forEach((el) => {
+      const txt = el.textContent.trim();
+      if (txt === "Сервис заказов: дедупликация") {
+        el.textContent = taskTitle;
+      } else if (txt.startsWith("Сервис заказов: дедупликация ·")) {
+        el.textContent = `${taskTitle} · тренировка сегодня · видите только вы`;
+      } else if (report && report.hasCustomChanges && txt === "78" && parseFloat(el.style.fontSize) >= 28) {
+        el.textContent = String(report.score);
+      }
+    });
+
+    if (hasLiveSession && window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+      content.classList.add("report-flow-content");
+      const cols = root.querySelector('[data-nm="Колонки"]');
+      const starterCode =
+        (state.wsTaskMeta && state.wsTaskMeta.files && state.wsTaskMeta.files[0] && state.wsTaskMeta.files[0].code) || "";
+      const liveCard = document.createElement("div");
+      liveCard.className = "diff-anno-card";
+      liveCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
+      liveCard.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Итоговый код решения · <code>${escapeHtml(activeFileName)}</code></div>
+          <span style="font-size:12.5px;color:var(--t-text-muted);">Сравнение с исходным шаблоном задачи (+ добавлено / − удалено)</span>
+        </div>
+        ${window.__CODE_VIEW__.renderDiffHtml(starterCode, state.wsCode || "", { title: activeFileName, defaultMode: starterCode ? "diff" : "code" })}
+      `;
+      if (cols) {
+        cols.replaceWith(liveCard);
+      } else {
+        content.appendChild(liveCard);
+      }
+      window.__CODE_VIEW__.bindCodeViewToggles(liveCard);
+      return;
+    }
+
+    if (!CAT.codeDiffAnnotations) return;
     let maxBottom = 0;
     Array.from(content.children).forEach((ch) => {
       const b = (parseFloat(ch.style.top) || 0) + (parseFloat(ch.style.height) || 0);
@@ -1464,7 +1600,10 @@
     convertReportToFlowLayout(root, screenId, report, getReason);
 
     const pathCard = root.querySelector('[data-nm="Путь решения"]');
-    if (pathCard) {
+    const isTraining = screenId === "1:2542" || screenId === "99:15900";
+    if (pathCard && isTraining && (report.hasCustomChanges || state.wsMessages.length > 0 || state.wsLog.length > 0)) {
+      renderLiveSolutionPath(pathCard, report);
+    } else if (pathCard) {
       pathCard.querySelectorAll(".ft").forEach((txtEl) => {
         const t = txtEl.textContent.trim();
         if (CAT.stepSnippets && CAT.stepSnippets[t]) {
@@ -1481,6 +1620,155 @@
         }
       });
     }
+  }
+
+  function renderLiveSolutionPath(pathCard, report) {
+    const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
+    const steps = [];
+
+    // 1. Reconstruct ordered steps from messages & log
+    (state.wsMessages || []).forEach((m, idx) => {
+      if (m.role === "user") {
+        const preview = String(m.text || "").replace(/\s+/g, " ").trim();
+        steps.push({
+          time: m.time || "—",
+          status: "ok",
+          title: `Запрос к ИИ #${steps.filter((s) => s.kind === "prompt").length + 1}`,
+          kind: "prompt",
+          detail: preview,
+          note: m.mode ? `Режим: ${m.mode}` : "Запрос кандидата к ИИ-помощнику."
+        });
+      } else if (m.role === "ai") {
+        if (m.gated || (m.pendingDecisions && m.pendingDecisions.length)) {
+          steps.push({
+            time: m.time || "—",
+            status: "warn",
+            title: "Гейт ИИ: уточнение обязательных решений",
+            kind: "gate",
+            detail: String(m.text || "").slice(0, 260),
+            note: "Модель запросила выбор подходов до генерации кода."
+          });
+        }
+        if (m.code || (m.agentTools && m.agentTools.some((t) => t.tool === "edit_file"))) {
+          const applied = Boolean(m.inserted || (m.agentTools && m.agentTools.some((t) => t.tool === "edit_file" && t.status === "applied")));
+          steps.push({
+            time: m.time || "—",
+            status: applied ? "ok" : "warn",
+            title: applied ? `Правка ${activeFileName} применена` : `Правка ${activeFileName} предложена (не применена)`,
+            kind: "edit",
+            detail: m.toolSummary || `Изменения в ${activeFileName}`,
+            note: applied ? "Код перенесён в рабочий файл." : "Предложение осталось неприменённым в чате."
+          });
+        }
+      }
+    });
+
+    // 2. Include test run events from wsLog
+    (state.wsLog || []).forEach((ev) => {
+      if (ev.tag && ev.tag.includes("Тесты")) {
+        const passed = String(ev.text || "").includes("PASSED");
+        steps.push({
+          time: ev.time || "—",
+          status: passed ? "ok" : "warn",
+          title: ev.text || "Запуск тестов",
+          kind: "tests",
+          detail: ev.text || "",
+          note: passed ? "Все видимые проверки прошли." : "Часть проверок упала — требовалась доработка."
+        });
+      }
+    });
+
+    // 3. Comprehension Q&A + Final evaluation
+    const compAns = (report && report.comprehensionAnswers) || state.wsComprehensionAnswers || [];
+    if (compAns.length) {
+      const compEval = (report && report.comprehensionEval) || [];
+      const answeredCnt = compAns.filter((a) => String(a.answer || "").trim().length > 0).length;
+      const avgQa = compEval.length
+        ? (compEval.reduce((s, x) => s + (x.score || 0), 0) / compEval.length).toFixed(1)
+        : null;
+      steps.push({
+        time: nowHHMM(),
+        status: answeredCnt === compAns.length ? "ok" : "warn",
+        title: `Ответы на вопросы по коду (${answeredCnt}/${compAns.length})${avgQa ? ` · ср. ${avgQa}/5` : ""}`,
+        kind: "qa",
+        detail: compAns.map((a, i) => `${i + 1}. ${a.question}\nОтвет: ${a.answer || "—"}`).join("\n\n"),
+        note: "Контрольные вопросы после сдачи учитываются в метрике «Понимание решения»."
+      });
+    }
+
+    if (report && report.testsTotal !== undefined) {
+      const allOk = report.testsPassed === report.testsTotal;
+      steps.push({
+        time: nowHHMM(),
+        status: allOk ? "ok" : "warn",
+        title: `Финальная проверка: тесты ${report.testsPassed}/${report.testsTotal} · итог ${report.score}/100`,
+        kind: "final",
+        detail: report.verdict || "",
+        note: report.meta || ""
+      });
+    }
+
+    if (!steps.length) {
+      steps.push({
+        time: "—",
+        status: "ok",
+        title: "Сессия без шагов в чате",
+        kind: "info",
+        detail: "Промпты к ИИ не отправлялись.",
+        note: ""
+      });
+    }
+
+    const warnCount = steps.filter((s) => s.status === "warn").length;
+    const subTxt = `${steps.length} шагов · ${warnCount ? `${warnCount} замечания` : "без замечаний"}`;
+
+    pathCard.classList.add("path-live-card");
+    pathCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;padding:24px;display:flex;flex-direction:column;gap:14px;";
+    pathCard.innerHTML = `
+      <div class="path-live-head">
+        <span class="path-live-title">Путь решения</span>
+        <span class="path-live-sub">${escapeHtml(subTxt)}</span>
+      </div>
+      <div class="path-live-list">
+        ${steps
+          .map(
+            (st, idx) => `
+            <button type="button" class="path-live-row ${st.status === "warn" ? "is-warn" : ""}" data-live-step="${idx}">
+              <span class="path-live-time">${escapeHtml(st.time)}</span>
+              <span class="path-live-ico ${st.status === "warn" ? "warn" : "ok"}">${st.status === "warn" ? "!" : "✓"}</span>
+              <span class="path-live-text">${escapeHtml(st.title)}</span>
+            </button>`
+          )
+          .join("")}
+      </div>
+    `;
+
+    pathCard.querySelectorAll("[data-live-step]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const st = steps[+btn.dataset.liveStep];
+        if (!st) return;
+        openRichModal(`
+          <div class="rm-card" style="width:540px;" onclick="event.stopPropagation()">
+            <div class="rm-head">
+              <div>
+                <span class="rm-group-pill" style="${st.status === "warn" ? "background:var(--t-pill-warning-bg);color:var(--t-pill-warning-ink);" : "background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);"}">${escapeHtml(st.time)} · шаг сессии</span>
+                <h3 class="rm-title">${escapeHtml(st.title)}</h3>
+              </div>
+              <button class="rm-close" data-rm-close>✕</button>
+            </div>
+            <div class="rm-body">
+              <div>
+                <div class="rm-sec-label">Детали шага</div>
+                <div class="ws-code-box">${escapeHtml(st.detail || st.title)}</div>
+              </div>
+              ${st.note ? `<div><div class="rm-sec-label">Комментарий</div><p class="rm-text">${escapeHtml(st.note)}</p></div>` : ""}
+            </div>
+            <div class="rm-foot"><button class="rm-btn-primary" data-rm-close>Закрыть</button></div>
+          </div>
+        `);
+      });
+    });
   }
 
   function convertReportToFlowLayout(root, screenId, report, getReason) {
@@ -1554,10 +1842,12 @@
       row.style.width = "100%";
       row.style.height = "auto";
 
-      const r = getReason(idx);
+      const r = report.hasCustomChanges ? { why: "", todo: "" } : getReason(idx);
       const whyText = String(ax.why || r.why || "").replace(/^Почему такая оценка\.\s*/i, "");
       const todoText = String(ax.todo || r.todo || "").replace(/^(Что сделать\.|Спросите на интервью:)\s*/i, "");
-      const baseAxis = (CAT.radarReports && CAT.radarReports[screenId] && CAT.radarReports[screenId].axes || []).find((a) => a.name === ax.name);
+      const baseAxis = !report.hasCustomChanges
+        ? ((CAT.radarReports && CAT.radarReports[screenId] && CAT.radarReports[screenId].axes || []).find((a) => a.name === ax.name))
+        : null;
       const critArr = Array.isArray(ax.criteria) && ax.criteria.length
         ? ax.criteria
         : (baseAxis && Array.isArray(baseAxis.criteria) ? baseAxis.criteria : []);
@@ -1898,21 +2188,55 @@
 
     renderCB();
 
-    // Render post-submission code comprehension answers if present on training report
+    // Render post-submission code comprehension answers + per-question rubric evaluation on training report
     if (isTraining && state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.comprehensionAnswers) && state.wsLastEvaluation.comprehensionAnswers.length) {
+      const evalObj = state.wsLastEvaluation;
+      const evalList = Array.isArray(evalObj.comprehensionEval) ? evalObj.comprehensionEval : [];
+      const evalById = {};
+      evalList.forEach((ev) => { if (ev && ev.id) evalById[ev.id] = ev; });
+
+      const undAxis = (evalObj.axes || []).find((a) => a.name === "Понимание решения");
+      const avgQa = evalList.length
+        ? (evalList.reduce((s, x) => s + (Number(x.score) || 0), 0) / evalList.length).toFixed(1)
+        : null;
+
       const qaCard = document.createElement("div");
-      qaCard.className = "cb-card";
+      qaCard.className = "cb-card qa-eval-card";
       qaCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;margin-top:16px;padding:18px 22px;";
-      const itemsHtml = state.wsLastEvaluation.comprehensionAnswers
-        .map((a, idx) => `
-          <div style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);margin-top:10px;">
-            <div style="font-size:13px;font-weight:600;color:var(--t-text-primary);">${idx + 1}. ${escapeHtml(a.question || "")}</div>
-            <div style="font-size:13px;color:var(--t-text-secondary);margin-top:6px;white-space:pre-wrap;">${escapeHtml(a.answer || "— (вопрос пропущен)")}</div>
-          </div>`)
+      const itemsHtml = evalObj.comprehensionAnswers
+        .map((a, idx) => {
+          const ev = evalById[a.id] || evalList[idx] || null;
+          const ansText = String(a.answer || "").trim();
+          const st = ev ? ev.status : (ansText.length >= 12 ? "partial" : "missed");
+          const sc = ev && ev.score !== undefined ? `${ev.score}/${ev.max || 5}` : "";
+          const pillTxt = st === "done" ? `✓ Засчитано${sc ? " · " + sc : ""}` : st === "partial" ? `◐ Частично${sc ? " · " + sc : ""}` : `✕ Не засчитано${sc ? " · " + sc : ""}`;
+          return `
+            <div class="qa-eval-item">
+              <div class="qa-eval-head">
+                <div style="font-size:13.5px;font-weight:600;color:var(--t-text-primary);">${idx + 1}. ${escapeHtml(a.question || "")}</div>
+                <span class="qa-pill ${st}">${escapeHtml(pillTxt)}</span>
+              </div>
+              <div class="qa-eval-ans">${escapeHtml(ansText || "— (вопрос пропущен)")}</div>
+              ${ev && ev.feedback ? `<div class="qa-eval-fb"><b>Оценка по рубрике:</b> ${escapeHtml(ev.feedback)}</div>` : ""}
+            </div>`;
+        })
         .join("");
+
+      const summaryPill = avgQa !== null
+        ? `<span class="cb-pts-pill ${Number(avgQa) < 3 ? "has-fail" : ""}">Ср. балл: ${avgQa} / 5</span>`
+        : "";
+      const undNote = undAxis
+        ? `Вклад ~50% в метрику «Понимание решения» (итог: ${undAxis.score}/${undAxis.max || 5}) · проверяется по эталонной рубрике задачи`
+        : "Учтены при оценке метрики «Понимание решения» по эталонной рубрике задачи";
+
       qaCard.innerHTML = `
-        <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Ответы на вопросы по коду</div>
-        <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:2px;">Учтены при оценке метрики «Понимание решения»</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Ответы на вопросы по коду</div>
+            <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:2px;">${escapeHtml(undNote)}</div>
+          </div>
+          ${summaryPill}
+        </div>
         ${itemsHtml}
       `;
       card.insertAdjacentElement("afterend", qaCard);
@@ -1999,7 +2323,8 @@
       if (!inputArea) return;
       const prevVal = inputArea.querySelector(".ws-composer-ta")?.value || "";
       const cfg = AI.loadConfig();
-      const isLive = cfg.provider === "lmstudio";
+      const isLive = cfg.provider === "lmstudio" || cfg.provider === "neuroadapter";
+      const provTag = cfg.provider === "neuroadapter" ? "NeuroAdapter" : "LM Studio";
       const curM = MODE_META[state.wsAgentMode] || MODE_META.approve;
 
       inputArea.innerHTML = "";
@@ -2026,9 +2351,9 @@
                 <span>${curM.label}</span>
                 <span style="opacity:0.6;">▾</span>
               </button>
-              <button class="ws-cc-pill" id="ws-lm-btn" title="Подключение к LM Studio через бэкенд server.py">
+              <button class="ws-cc-pill" id="ws-lm-btn" title="Подключение к ИИ через бэкенд server.py">
                 <span class="ws-api-dot ${isLive ? "live" : ""}"></span>
-                <span>${isLive ? escapeHtml(cfg.model) + " · LM Studio" : "Qwen 3.6 · заглушка"}</span>
+                <span>${isLive ? escapeHtml(cfg.model) + " · " + provTag : "Qwen 3.6 · заглушка"}</span>
                 <span style="opacity:0.6;">▾</span>
               </button>
             </div>
@@ -2114,10 +2439,12 @@
 
     function applyCodePatch(newCode, msgObj, sourceLabel) {
       if (!newCode) return;
-      if (newCode.includes("def deduplicate_orders")) {
+      const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
+      const isOrdersDedupe = (state.wsTaskId || "orders_dedupe") === "orders_dedupe";
+      if (!isOrdersDedupe || newCode.includes("def deduplicate_orders") || /^\s*(?:def |class |import |from |\"\"\")/m.test(newCode)) {
         state.wsCode = newCode;
       } else {
-        // Patch snippet into function
+        // Patch tiny snippet into orders_dedupe function only
         state.wsCode =
           `def deduplicate_orders(orders: list[dict]) -> list[dict]:\n    \"\"\"Убирает дубликаты по (user_id, sku, минута).\"\"\"\n    if not orders:\n        return []\n    seen = set()\n    result = []\n    for o in orders:\n        ${newCode.replace(/\n/g, "\n        ")}\n        if key not in seen:\n            seen.add(key)\n            result.append(o)\n    return result`;
       }
@@ -2129,7 +2456,7 @@
       state.wsLog.push({
         time: nowHHMM(),
         tag: sourceLabel || "Правка",
-        text: "Обновлён файл orders/dedupe.py"
+        text: `Обновлён файл ${activeFileName}`
       });
       persistState();
       renderChat();
@@ -2313,10 +2640,11 @@
           return;
         }
 
+        const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
         const b = document.createElement("div");
         b.className = "ws-msg-ai";
         const srcTag = m.source ? ` · ${escapeHtml(m.source)}` : "";
-        b.innerHTML = `<div class="ws-ai-who">ИИ-помощник${srcTag}</div><div class="ws-ai-text">${fmtText(m.text)}</div>`;
+        b.innerHTML = `<div class="ws-ai-who">ИИ-помощник${srcTag}</div><div class="ws-ai-text">${fmtChatText(m.text)}</div>`;
         if (m.badge && m.badge.text) {
           const badgeEl = document.createElement("div");
           badgeEl.className = "ws-msg-badge " + (m.badge.kind === "ok" ? "ok" : "warn");
@@ -2336,14 +2664,22 @@
               : st === "rejected" ? "Отклонено"
               : "✓ Выполнено";
             const stClass = st === "failed" ? "rejected" : st;
+            const codeBlockHtml = tc.snippet
+              ? (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml
+                  ? window.__CODE_VIEW__.renderDiffHtml(tc.prevCode, tc.fullCode || tc.snippet, { title: tc.target, defaultMode: tc.prevCode ? "diff" : "code" })
+                  : `<div class="ws-code-box" style="padding:8px 10px;">${escapeHtml(tc.snippet)}</div>`)
+              : "";
             card.innerHTML = `
               <div class="ws-tool-head">
                 <span class="ws-tool-name">${escapeHtml(tc.tool)} · ${escapeHtml(tc.target)}</span>
                 <span class="ws-tool-status ${stClass}">${stLbl}</span>
               </div>
               ${tc.summary ? `<div style="color:var(--t-text-muted);">${escapeHtml(tc.summary)}</div>` : ""}
-              ${tc.snippet ? `<div class="ws-code-box" style="padding:8px 10px;">${escapeHtml(tc.snippet)}</div>` : ""}
+              ${codeBlockHtml}
             `;
+            if (window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
+              window.__CODE_VIEW__.bindCodeViewToggles(card);
+            }
             if (st === "pending" && tc.fullCode) {
               const acts = document.createElement("div");
               acts.className = "ws-tool-actions";
@@ -2355,7 +2691,7 @@
                 tc.status = "applied";
                 state.wsManualReviewed = true;
                 applyCodePatch(tc.fullCode, m, "Агент · подтверждено");
-                showToast("✓ Правка агента применена к orders/dedupe.py");
+                showToast(`✓ Правка агента применена к ${tc.target || activeFileName}`);
               });
               const rejBtn = document.createElement("button");
               rejBtn.className = "ws-btn-sm-ghost";
@@ -2376,17 +2712,22 @@
           });
         } else if (m.code) {
           const cb = document.createElement("div");
-          cb.className = "ws-code-box";
-          cb.textContent = m.snippet || m.code;
+          if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+            cb.innerHTML = window.__CODE_VIEW__.renderDiffHtml(m.prevCode, m.code || m.snippet, { title: activeFileName, defaultMode: m.prevCode ? "diff" : "code" });
+            window.__CODE_VIEW__.bindCodeViewToggles(cb);
+          } else {
+            cb.className = "ws-code-box";
+            cb.textContent = m.snippet || m.code;
+          }
           b.appendChild(cb);
           const btn = document.createElement("button");
           btn.className = "ws-insert-btn" + (m.inserted ? " inserted" : "");
-          btn.textContent = m.inserted ? "✓ Вставлено в orders/dedupe.py" : "↓ Вставить в orders/dedupe.py";
+          btn.textContent = m.inserted ? `✓ Вставлено в ${activeFileName}` : `↓ Вставить в ${activeFileName}`;
           if (!m.inserted) {
             btn.addEventListener("click", (e) => {
               e.stopPropagation();
               applyCodePatch(m.code, m, "Вставка вручную");
-              showToast("✓ Код вставлен в orders/dedupe.py");
+              showToast(`✓ Код вставлен в ${activeFileName}`);
             });
           }
           b.appendChild(btn);
@@ -2447,17 +2788,26 @@
         currentCode: state.wsCode,
         agentMode: state.wsAgentMode,
         onToken(partial) {
-          streamTxt.innerHTML = fmtText(partial) + " ▍";
+          streamTxt.innerHTML = fmtChatText(partial) + " ▍";
           chatWrap.scrollTop = chatWrap.scrollHeight;
         },
         async onDone(res) {
           isStreaming = false;
+          const prevCodeSnapshot = state.wsCode || "";
           const pendingDecs = Array.isArray(res.pendingDecisions) ? res.pendingDecisions : [];
+          const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
+          const activeTestFile = (state.wsTaskMeta && state.wsTaskMeta.testFile) || "tests/test_dedupe.py";
+          let displayText = String(res.text || "").trim();
+          if (res.code) {
+            const stripped = displayText.replace(/```\s*(?:python|py)?[\s\S]*?```/gi, "").trim();
+            displayText = stripped || `Подготовил изменения для \`${activeFileName}\`.`;
+          }
           const aiMsg = {
             time: nowHHMM(),
             role: "ai",
-            text: res.text,
+            text: displayText,
             code: res.code,
+            prevCode: prevCodeSnapshot,
             snippet: res.snippet || res.code,
             source: res.source,
             inserted: false,
@@ -2474,12 +2824,10 @@
             };
           }
 
-          const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || "orders/dedupe.py";
-          const activeTestFile = (state.wsTaskMeta && state.wsTaskMeta.testFile) || "tests/test_dedupe.py";
           if (res.code && state.wsAgentMode === "approve") {
             aiMsg.agentTools.push(
               { tool: "read_file", target: activeFileName, status: "applied", summary: "Прочитан текущий файл" },
-              { tool: "edit_file", target: activeFileName, status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code }
+              { tool: "edit_file", target: activeFileName, status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code, prevCode: prevCodeSnapshot }
             );
           } else if (res.code && state.wsAgentMode === "auto") {
             applyCodePatch(res.code, null, "Авто-агент");
@@ -2488,7 +2836,7 @@
             aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? `✓ Авто-агент: тесты ${testEv.passed}/${testEv.total}` : `⚠ Авто-агент: ${testEv.passed}/${testEv.total}` };
             aiMsg.agentTools.push(
               { tool: "read_file", target: activeFileName, status: "applied", summary: "Прочитан текущий файл" },
-              { tool: "edit_file", target: activeFileName, status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
+              { tool: "edit_file", target: activeFileName, status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code, fullCode: res.code, prevCode: prevCodeSnapshot },
               { tool: "run_tests", target: `pytest ${activeTestFile}`, status: testEv.allPassed ? "applied" : "failed", summary: `${testEv.passed}/${testEv.total} · ${testEv.duration}` }
             );
           }
@@ -2734,41 +3082,47 @@
         const activeF = taskFiles[state.wsActiveFile] || taskFiles[0];
         const edWrap = document.createElement("div");
         edWrap.className = "ws-editor-wrap";
-        edWrap.innerHTML = `
-          <div class="ws-editor-bar">
-            <span>${escapeHtml(activeF.name)} ${isMain ? "· редактируемый" : "· только чтение"}</span>
-            <div style="display:flex;gap:6px;">
-              ${isMain ? `<button class="ws-btn-sm-ghost" id="ws-reset-code" style="padding:2px 7px;font-size:11px;">Сбросить</button>` : ""}
-              <button class="ws-btn-sm-ghost" id="ws-copy-code" style="padding:2px 7px;font-size:11px;">Копировать</button>
+        const editorCode = isMain ? state.wsCode : activeF.code;
+        if (window.__CODE_VIEW__ && window.__CODE_VIEW__.mountHighlightedEditor) {
+          window.__CODE_VIEW__.mountHighlightedEditor(edWrap, {
+            code: editorCode,
+            starterCode: isMain ? taskFiles[0].code : undefined,
+            fileName: activeF.name,
+            readOnly: !isMain,
+            onChange(val) {
+              state.wsCode = val;
+              state.wsLastTestResult = null;
+              state.wsEditedManually = true;
+              state.wsDirty = true;
+              persistState();
+              updateTabUnderline();
+            },
+            onReset() {
+              state.wsCode = taskFiles[0].code;
+              state.wsLastTestResult = null;
+              persistState();
+              renderRightPane();
+              showToast(`Код ${activeF.name} сброшен`);
+            },
+            onCopy(val) {
+              if (navigator.clipboard) navigator.clipboard.writeText(val).catch(() => {});
+              showToast("✓ Код скопирован");
+            }
+          });
+        } else {
+          edWrap.innerHTML = `
+            <div class="ws-editor-bar">
+              <span>${escapeHtml(activeF.name)} ${isMain ? "· редактируемый" : "· только чтение"}</span>
+              <div style="display:flex;gap:6px;">
+                ${isMain ? `<button class="ws-btn-sm-ghost" id="ws-reset-code" style="padding:2px 7px;font-size:11px;">Сбросить</button>` : ""}
+                <button class="ws-btn-sm-ghost" id="ws-copy-code" style="padding:2px 7px;font-size:11px;">Копировать</button>
+              </div>
             </div>
-          </div>
-          <textarea class="ws-editor-ta" ${isMain ? "" : "readonly"} spellcheck="false"></textarea>
-        `;
-        const ta = edWrap.querySelector("textarea");
-        ta.value = isMain ? state.wsCode : activeF.code;
-        if (isMain) {
-          ta.addEventListener("input", () => {
-            state.wsCode = ta.value;
-            state.wsLastTestResult = null;
-            state.wsEditedManually = true;
-            state.wsDirty = true;
-            persistState();
-            updateTabUnderline();
-          });
-          edWrap.querySelector("#ws-reset-code").addEventListener("click", (e) => {
-            e.stopPropagation();
-            state.wsCode = taskFiles[0].code;
-            state.wsLastTestResult = null;
-            persistState();
-            renderRightPane();
-            showToast(`Код ${activeF.name} сброшен`);
-          });
+            <textarea class="ws-editor-ta" ${isMain ? "" : "readonly"} spellcheck="false"></textarea>
+          `;
+          const ta = edWrap.querySelector("textarea");
+          ta.value = editorCode;
         }
-        edWrap.querySelector("#ws-copy-code").addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (navigator.clipboard) navigator.clipboard.writeText(ta.value).catch(() => {});
-          showToast("✓ Код скопирован");
-        });
         view.appendChild(edWrap);
       } else if (state.wsActiveTab === "tests") {
         const ev = getCurrentTestPreview();

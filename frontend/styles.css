@@ -4337,4 +4337,484 @@ body.ws-resizing * {
     padding: 16px;
     width: calc(100vw - 24px);
   }
+
+  .diff-anno-card {
+    max-width: 100% !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    padding: 14px !important;
+  }
+}
+
+/* === IDE Python Syntax Highlighting & Harness Diff === */
+:root {
+  --cv-kw: #8b2fc9;
+  --cv-str: #0f7b3e;
+  --cv-cm: #70757e;
+  --cv-fn: #0b57d0;
+  --cv-bi: #9a5200;
+  --cv-num: #b84b00;
+  --cv-bool: #0b57d0;
+  --cv-dec: #b56500;
+  --cv-add-bg: rgba(16, 185, 129, 0.13);
+  --cv-add-gutter: rgba(16, 185, 129, 0.22);
+  --cv-add-sign: #047857;
+  --cv-del-bg: rgba(239, 68, 68, 0.12);
+  --cv-del-gutter: rgba(239, 68, 68, 0.22);
+  --cv-del-sign: #b91c1c;
+}
+
+#stage.theme-dark {
+  --cv-kw: #d2a8ff;
+  --cv-str: #7ee787;
+  --cv-cm: #8b949e;
+  --cv-fn: #79c0ff;
+  --cv-bi: #ffa657;
+  --cv-num: #79c0ff;
+  --cv-bool: #ff7b72;
+  --cv-dec: #f2cc60;
+  --cv-add-bg: rgba(46, 160, 67, 0.18);
+  --cv-add-gutter: rgba(46, 160, 67, 0.32);
+  --cv-add-sign: #56d364;
+  --cv-del-bg: rgba(248, 81, 73, 0.18);
+  --cv-del-gutter: rgba(248, 81, 73, 0.32);
+  --cv-del-sign: #ff7b72;
+}
+
+.tok-kw { color: var(--cv-kw); font-weight: 500; }
+.tok-str { color: var(--cv-str); }
+.tok-cm { color: var(--cv-cm); font-style: italic; }
+.tok-fn { color: var(--cv-fn); font-weight: 500; }
+.tok-bi { color: var(--cv-bi); }
+.tok-num { color: var(--cv-num); }
+.tok-bool { color: var(--cv-bool); font-weight: 500; }
+.tok-dec { color: var(--cv-dec); }
+
+.ws-chat-p {
+  margin: 0 0 6px;
+}
+.ws-chat-p:last-child {
+  margin-bottom: 0;
+}
+.ws-chat-list {
+  margin: 4px 0 6px 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cv-diff-wrap {
+  border: 1px solid var(--t-border-default);
+  border-radius: 9px;
+  background: var(--t-bg-sheet);
+  overflow: hidden;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+#stage.theme-dark .cv-diff-wrap {
+  background: var(--t-bg-raised);
+}
+
+.cv-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--t-bg-raised);
+  border-bottom: 1px solid var(--t-border-rule);
+  font-family: 'IBM Plex Sans', sans-serif;
+  flex-wrap: wrap;
+}
+
+.cv-diff-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cv-diff-file {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv-diff-stat-add {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--cv-add-bg);
+  color: var(--cv-add-sign);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cv-diff-stat-del {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--cv-del-bg);
+  color: var(--cv-del-sign);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cv-diff-stat-neutral {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--t-pill-neutral-bg);
+  color: var(--t-pill-neutral-ink);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.cv-diff-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--t-bg-active);
+}
+
+.cv-diff-tab {
+  border: none;
+  background: transparent;
+  color: var(--t-text-muted);
+  font-family: 'IBM Plex Sans', sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.cv-diff-tab.active {
+  background: var(--t-bg-sheet);
+  color: var(--t-text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.cv-diff-body,
+.cv-full-body {
+  max-height: 360px;
+  overflow: auto;
+  user-select: text;
+}
+
+.cv-diff-line,
+.cv-code-line {
+  display: flex;
+  align-items: stretch;
+  min-width: max-content;
+  padding-right: 12px;
+}
+
+.cv-diff-line.add {
+  background: var(--cv-add-bg);
+}
+
+.cv-diff-line.del {
+  background: var(--cv-del-bg);
+}
+
+.cv-ln {
+  width: 34px;
+  padding: 0 6px;
+  text-align: right;
+  color: var(--t-text-faint);
+  user-select: none;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.cv-diff-line.add .cv-ln {
+  background: var(--cv-add-gutter);
+}
+
+.cv-diff-line.del .cv-ln {
+  background: var(--cv-del-gutter);
+}
+
+.cv-sign {
+  width: 18px;
+  text-align: center;
+  font-weight: 700;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.cv-diff-line.add .cv-sign { color: var(--cv-add-sign); }
+.cv-diff-line.del .cv-sign { color: var(--cv-del-sign); }
+
+.cv-code {
+  white-space: pre;
+  color: var(--t-text-primary);
+  tab-size: 4;
+}
+
+.cv-diff-sep {
+  padding: 4px 12px;
+  font-size: 11px;
+  color: var(--t-text-faint);
+  background: var(--t-bg-raised);
+  border-top: 1px dashed var(--t-border-rule);
+  border-bottom: 1px dashed var(--t-border-rule);
+  text-align: center;
+}
+
+.cv-code-view {
+  padding: 6px 0;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Synchronized IDE Editor in Right Pane */
+.cv-ed-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.cv-ro-scroll {
+  flex: 1;
+  overflow: auto;
+  user-select: text;
+}
+
+.cv-editor-stage {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  background: var(--t-bg-sheet);
+}
+
+#stage.theme-dark .cv-editor-stage {
+  background: var(--t-bg-raised);
+}
+
+.cv-ed-gutter {
+  width: 38px;
+  padding: 10px 6px;
+  background: var(--t-bg-raised);
+  border-right: 1px solid var(--t-border-rule);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--t-text-faint);
+  text-align: right;
+  user-select: none;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.cv-ed-stack {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.cv-ed-pre,
+.cv-ed-ta {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: none;
+  outline: none;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12.5px;
+  line-height: 19px;
+  letter-spacing: 0;
+  tab-size: 4;
+  white-space: pre;
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.cv-ed-pre {
+  pointer-events: none;
+  color: var(--t-text-primary);
+  background: transparent;
+  z-index: 1;
+}
+
+.cv-ed-ta {
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--t-text-primary);
+  z-index: 2;
+  user-select: text;
+}
+
+.cv-ed-ta::selection {
+  background: rgba(27, 108, 128, 0.28);
+}
+
+/* Live «Путь решения» Card */
+.path-live-card {
+  border-radius: 12px;
+  background: var(--t-bg-sheet);
+  border: 1px solid var(--t-border-default);
+  box-sizing: border-box;
+}
+
+.path-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.path-live-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--t-text-primary);
+}
+
+.path-live-sub {
+  font-size: 13px;
+  color: var(--t-text-muted);
+}
+
+.path-live-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.path-live-row {
+  display: grid;
+  grid-template-columns: 48px 20px 1fr;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+
+.path-live-row:hover {
+  background: var(--t-bg-raised);
+  border-color: var(--t-border-rule);
+}
+
+.path-live-row.is-warn {
+  background: var(--t-pill-warning-bg);
+}
+
+.path-live-time {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--t-text-muted);
+}
+
+.path-live-ico {
+  width: 18px;
+  height: 18px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.path-live-ico.ok {
+  background: var(--t-pill-positive-bg);
+  color: var(--t-status-positive);
+}
+
+.path-live-ico.warn {
+  background: var(--t-pill-negative-bg);
+  color: var(--t-status-negative);
+}
+
+.path-live-text {
+  font-size: 13.5px;
+  line-height: 19px;
+  color: var(--t-text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Post-submission Q&A Evaluation Card */
+.qa-eval-item {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--t-bg-raised);
+  border: 1px solid var(--t-border-rule);
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-eval-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qa-pill {
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qa-pill.done {
+  background: var(--t-pill-positive-bg);
+  color: var(--t-pill-positive-ink);
+}
+
+.qa-pill.partial {
+  background: var(--t-pill-warning-bg);
+  color: var(--t-pill-warning-ink);
+}
+
+.qa-pill.missed {
+  background: var(--t-pill-negative-bg);
+  color: var(--t-pill-negative-ink);
+}
+
+.qa-eval-ans {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--t-text-primary);
+  white-space: pre-wrap;
+}
+
+.qa-eval-fb {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--t-text-muted);
+  padding-top: 6px;
+  border-top: 1px solid var(--t-border-rule);
 }

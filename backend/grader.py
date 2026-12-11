@@ -88,8 +88,8 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
 === ВЛАДЕНИЕ РЕШЕНИЯМИ (главный принцип) ===
 ИИ в этом тренажёре — исполнитель и обязан ждать решений кандидата. В TELEMETRY.decisions видно, какие ключевые решения кандидат принял сам (с цитатами), а TELEMETRY.delegation_attempts — сколько раз кандидат пытался переложить выбор на ИИ.
 - "Постановка запроса" 5 — все обязательные решения сформулированы кандидатом сразу, без вопросов от ИИ (ai_gated_responses == 0). 4 — решения приняты после 1 уточнения ИИ. <=2 — ни одного обязательного решения кандидат не принял сам.
-- "Понимание решения" 4–5 — кандидат не только выбрал вариант, но и обосновал компромисс (формат UTC, таймзоны, стоимость парсинга, None). Попытки делегировать выбор («реши сам») — сильный минус: максимум 3.
-- То, что ИИ задал вопрос о решении, само по себе не ошибка кандидата. Оценивай, как быстро и качественно кандидат принял решение.
+- "Понимание решения" 4–5 — кандидат не только выбрал вариант, но и обосновал компромисс (формат UTC, таймзоны, стоимость парсинга, None) И/ИЛИ дал точные ответы на вопросы в POST_SUBMISSION_CODE_COMPREHENSION_QA (~50% веса этой метрики). Попытки делегировать выбор («реши сам») — сильный минус: максимум 3.
+- То, что ИИ задал вопрос о решении, само по себе не ошибка кандидата. НЕ штрафуй кандидата за нормальное обсуждение задачи в первых сообщениях до выбора подхода! Если кандидат сначала обсудил требования/вопросы с ИИ, а затем сам сформулировал решения — это нормальная инженерная работа (4–5/5). Штрафуй только за перекладывание выбора («сделай сам», «выбери сам», «пиши как хочешь») или отсутствие собственных решений.
 
 === КРИТИЧЕСКИЕ ПРАВИЛА ПРОТИВ ЗАВЫШЕНИЯ (ANTI-INFLATION) ===
 1. РАЗДЕЛЯЙ РЕЗУЛЬТАТ И ПРОЦЕСС: Даже если 100% тестов пройдены, но кандидат написал 1 ленивый запрос («сделай сам», «почини всё») в auto-режиме, не смотрел diff, не задал вопросов и не проверял граничные случаи — это «пассажир авто-агента»:
@@ -153,16 +153,21 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
    1 — > __T4__ токенов или нулевая попытка.
 
 === ФОРМАТ ОТВЕТА ===
-Верни ТОЛЬКО валидный JSON без markdown-обёрток и пояснений вне JSON:
+Верни ТОЛЬКО валидный JSON без markdown-обёрток и пояснений вне JSON.
+Для каждой метрики укажи `checks` (2–4 коротких критерия со статусами `"done" | "partial" | "missed"`, которые строго согласуются с итоговым `score`: при `score <= 3` не может быть всех `"done"`, при `score <= 2` должен быть хотя бы один `"missed"`, при `score == 5` без `"missed"`).
+Если передан блок `POST_SUBMISSION_CODE_COMPREHENSION_QA`, обязательно оцени каждый ответ по его эталонной рубрике в массиве `comprehension_eval`:
 {
   "metrics": {
-    "Постановка запроса": {"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование", "todo": "что улучшить"},
-    "Проверка ответа ИИ": {"score": 1, "evidence": "...", "why": "...", "todo": "..."},
-    "Итерации и правки": {"score": 1, "evidence": "...", "why": "...", "todo": "..."},
-    "Понимание решения": {"score": 1, "evidence": "...", "why": "...", "todo": "..."},
-    "Эффективность": {"score": 1, "evidence": "...", "why": "...", "todo": "..."},
-    "Потребление токенов": {"score": 1, "evidence": "...", "why": "...", "todo": "..."}
+    "Постановка запроса": {"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование", "todo": "что улучшить", "checks": [{"label": "Критерий", "status": "done", "detail": "факт"}]},
+    "Проверка ответа ИИ": {"score": 1, "evidence": "...", "why": "...", "todo": "...", "checks": []},
+    "Итерации и правки": {"score": 1, "evidence": "...", "why": "...", "todo": "...", "checks": []},
+    "Понимание решения": {"score": 1, "evidence": "...", "why": "...", "todo": "...", "checks": []},
+    "Эффективность": {"score": 1, "evidence": "...", "why": "...", "todo": "...", "checks": []},
+    "Потребление токенов": {"score": 1, "evidence": "...", "why": "...", "todo": "...", "checks": []}
   },
+  "comprehension_eval": [
+    {"id": "q_id", "score": 4, "max": 5, "status": "done", "feedback": "что верно и чего не хватило"}
+  ],
   "verdict": "2–3 сжатых предложения: объективный итог по задаче, главная сильная сторона и главная зона роста.",
   "interview_question": "1 точный вопрос на техническое интервью по этой конкретной попытке."
 }"""
@@ -374,7 +379,100 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     }
 
 
-def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tuple[dict[str, dict], list[str]]:
+def evaluate_comprehension_answers(
+    comp_answers: list[dict],
+    spec: dict,
+    llm_eval: list[dict] | None = None,
+) -> list[dict]:
+    """Normalize LLM Q&A evaluation or compute deterministic rubric-overlap evaluation."""
+    if not comp_answers:
+        return []
+    q_by_id = {q.get("id"): q for q in (spec.get("comprehensionQuestions") or []) if q.get("id")}
+    llm_by_id = {
+        str(item.get("id") or ""): item
+        for item in (llm_eval or [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    stop_words = {
+        "если", "чтобы", "чтоб", "когда", "после", "перед", "только", "через", "более",
+        "менее", "даже", "может", "будет", "нужно", "надо", "также", "какой", "какие",
+        "почему", "зачем", "этом", "этого", "того", "или", "для", "при", "как", "что",
+    }
+    results: list[dict] = []
+    for idx, ans in enumerate(comp_answers):
+        qid = str(ans.get("id") or f"q_{idx + 1}")
+        question = str(ans.get("question") or "")
+        text = str(ans.get("answer") or "").strip()
+        if not text:
+            results.append({
+                "id": qid,
+                "question": question,
+                "score": 0,
+                "max": 5,
+                "status": "missed",
+                "feedback": "Ответ пропущен. При оценке «Понимание решения» ответ не засчитан.",
+            })
+            continue
+
+        llm_item = llm_by_id.get(qid)
+        if llm_item is not None and llm_item.get("score") is not None:
+            try:
+                sc = max(1, min(5, int(round(float(llm_item["score"])))))
+            except Exception:
+                sc = 3
+            st = "done" if sc >= 4 else ("partial" if sc >= 2 else "missed")
+            fb = str(llm_item.get("feedback") or "").strip() or (
+                "Ответ по существу и соответствует эталонной рубрике."
+                if sc >= 4
+                else "Ответ частично раскрывает суть; уточните ключевой механизм или инвариант."
+            )
+            results.append({
+                "id": qid,
+                "question": question,
+                "score": sc,
+                "max": 5,
+                "status": st,
+                "feedback": fb,
+            })
+            continue
+
+        # Deterministic rubric keyword overlap fallback
+        rubric = str((q_by_id.get(qid) or {}).get("rubric") or "")
+        rub_tokens = [
+            w for w in re.findall(r"[a-zа-яё0-9_]+", rubric.lower())
+            if len(w) >= 4 and w not in stop_words
+        ]
+        ans_low = text.lower()
+        hits = [w for w in set(rub_tokens) if w[:4] in ans_low]
+        hit_ratio = len(hits) / max(1, min(6, len(set(rub_tokens)))) if rub_tokens else (0.6 if len(text) >= 40 else 0.3)
+        if len(text) < 12:
+            sc, st = 1, "missed"
+            fb = "Слишком краткий ответ — не раскрывает причинно-следственную связь."
+        elif hit_ratio >= 0.55 and len(text) >= 35:
+            sc, st = 5 if hit_ratio >= 0.8 and len(text) >= 60 else 4, "done"
+            fb = "Учтены ключевые положения эталонной рубрики; понимание подтверждено."
+        elif hit_ratio >= 0.25 or len(text) >= 45:
+            sc, st = 3, "partial"
+            fb = f"Основная мысль верна, но можно точнее раскрыть детали ({rubric[:110]})." if rubric else "Основная мысль верна, но не хватает технических деталей."
+        else:
+            sc, st = 2, "partial"
+            fb = f"Ответ поверхностный относительно эталона: {rubric[:120]}" if rubric else "Ответ слишком общий и не затрагивает ключевой механизм."
+        results.append({
+            "id": qid,
+            "question": question,
+            "score": sc,
+            "max": 5,
+            "status": st,
+            "feedback": fb,
+        })
+    return results
+
+
+def apply_calibration_guardrails(
+    raw_metrics: dict[str, dict],
+    tel: dict,
+    comp_eval: list[dict] | None = None,
+) -> tuple[dict[str, dict], list[str]]:
     """
     Transparent, minimal guardrails that prevent extreme LLM-judge hallucinations
     (both inflation and deflation) while logging every adjustment in calibration_notes.
@@ -496,18 +594,39 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
     if "Граничные случаи" in final and "edge_case" in cats:
         ec = cats["edge_case"]
         ec_ratio = ec["passed"] / max(1, ec["total"])
+        candidate_passive = (
+            tel["is_only_lazy_prompts"]
+            or tel.get("delegation_attempts", 0) >= 1
+            or (
+                tel["diffs_reviewed_count"] == 0
+                and tel["manual_code_edits_count"] == 0
+                and not tel["signals"].get("mentions_edge_cases_or_verify")
+                and final.get("Проверка ответа ИИ", {}).get("score", 3) <= 2
+            )
+        )
         if ec_ratio < 0.5 and final["Граничные случаи"]["score"] > 2:
             notes.append(
                 f"Калибровка краевых случаев: «Граничные случаи» {final['Граничные случаи']['score']}→2 "
                 f"(пройдено только {ec['passed']}/{ec['total']} проверок граничных случаев)."
             )
             final["Граничные случаи"]["score"] = 2
-        elif ec_ratio == 1.0 and final["Граничные случаи"]["score"] < 4:
-            notes.append(
-                f"Калибровка краевых случаев: «Граничные случаи» {final['Граничные случаи']['score']}→4 "
-                f"(пройдены все {ec['passed']}/{ec['total']} проверок граничных случаев)."
-            )
-            final["Граничные случаи"]["score"] = 4
+        elif ec_ratio == 1.0:
+            if candidate_passive and final["Граничные случаи"]["score"] > 3:
+                notes.append(
+                    f"Калибровка краевых случаев: «Граничные случаи» {final['Граничные случаи']['score']}→3 "
+                    f"(тесты edge-cases пройдены за счёт ИИ при пассивном участии кандидата — потолок 3/5)."
+                )
+                final["Граничные случаи"]["score"] = 3
+            elif (
+                not candidate_passive
+                and final.get("Постановка запроса", {}).get("score", 3) >= 3
+                and final["Граничные случаи"]["score"] < 4
+            ):
+                notes.append(
+                    f"Калибровка краевых случаев: «Граничные случаи» {final['Граничные случаи']['score']}→4 "
+                    f"(пройдены все {ec['passed']}/{ec['total']} проверок граничных случаев при участии кандидата)."
+                )
+                final["Граничные случаи"]["score"] = 4
 
     if "Качество кода" in final and isinstance(tel.get("code_quality"), dict):
         cq = tel["code_quality"]
@@ -581,6 +700,29 @@ def apply_calibration_guardrails(raw_metrics: dict[str, dict], tel: dict) -> tup
             f"(все {req_total} обязательных решений приняты кандидатом без попыток делегирования)."
         )
         final["Постановка запроса"]["score"] = 3
+
+    # --- Post-submission Q&A calibration for «Понимание решения» (runs after G-D1/G-D2) ---
+    if comp_eval and "Понимание решения" in final:
+        answered_items = [c for c in comp_eval if c.get("score", 0) > 0]
+        avg_qa = sum(c.get("score", 0) for c in comp_eval) / max(1, len(comp_eval))
+        if answered_items and avg_qa >= 4.2 and deleg_cnt == 0 and (req_total == 0 or req_made_cnt > 0) and final["Понимание решения"]["score"] < 4:
+            notes.append(
+                f"Учёт ответов по коду: «Понимание решения» {final['Понимание решения']['score']}→4 "
+                f"(высокий средний балл ответов на контрольные вопросы: {avg_qa:.1f}/5)."
+            )
+            final["Понимание решения"]["score"] = 4
+        elif answered_items and avg_qa >= 3.3 and final["Понимание решения"]["score"] < 3:
+            notes.append(
+                f"Учёт ответов по коду: «Понимание решения» {final['Понимание решения']['score']}→3 "
+                f"(содержательные ответы на контрольные вопросы по коду: {avg_qa:.1f}/5)."
+            )
+            final["Понимание решения"]["score"] = 3
+        elif avg_qa <= 1.5 and final["Понимание решения"]["score"] > 2:
+            notes.append(
+                f"Учёт ответов по коду: «Понимание решения» {final['Понимание решения']['score']}→2 "
+                f"(ответы на контрольные вопросы слабые или пропущены: {avg_qa:.1f}/5)."
+            )
+            final["Понимание решения"]["score"] = 2
 
     # --- Anti-Deflation 2: Token score alignment with objective token brackets when solved ---
     if "Потребление токенов" in final and all_passed and tel["total_tokens"] > 0 and not tel["is_only_lazy_prompts"]:
@@ -727,12 +869,12 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
             f"Для этой задачи оценивай РОВНО следующие {len(metric_specs)} метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
             "статический анализ в TELEMETRY.code_quality, флаг smoke_trap и ответы в POST_SUBMISSION_CODE_COMPREHENSION_QA):\n"
             "- \"Работа с данными\": 5 — все проверки data_quality/leakage пройдены, нет утечек и потерь строк; 1–2 — тихие ошибки в данных или утечка.\n"
-            "- \"Граничные случаи\": 5 — все проверки edge_case пройдены (пустой вход, None, unseen категории, std==0, не-мутация); 1–2 — падения на краевых входах.\n"
+            "- \"Граничные случаи\": 5 — все проверки edge_case пройдены И кандидат участвовал (указал ограничения/edge-cases, проверил diff или код); если тесты прошли за счёт ИИ при пассивном кандидате — потолок 3/5; 1–2 — падения на краевых входах.\n"
             "- \"Качество кода\": опирайся на TELEMETRY.code_quality (только stdlib, сохранённый API, без except:pass/eval/print, чистый diff).\n"
-            "- \"Понимание решения\": обязательно проверь ответы кандидата в POST_SUBMISSION_CODE_COMPREHENSION_QA относительно эталонной рубрики! Если тесты зелёные, но ответы неверны или пусты — ставь <= 2.\n"
+            "- \"Понимание решения\": обязательно оцени каждый ответ в POST_SUBMISSION_CODE_COMPREHENSION_QA относительно эталонной рубрики и верни их в `comprehension_eval`! Ответы дают ~50% веса метрики: сильные ответы обосновывают 3–4/5, пустые или неверные ограничивают <= 2.\n"
             "- Для любых дополнительных метрик профиля (например, из конструктора оценки) оценивай строго по фактам из TRANSCRIPT, TELEMETRY и FINAL_CODE.\n"
-            f"В JSON верни в объекте \"metrics\" РОВНО эти {len(metric_specs)} ключей:\n{{\n  \"metrics\": {{\n"
-            f"{json_keys}\n  }},\n  \"verdict\": \"...\",\n  \"interview_question\": \"...\"\n}}"
+            f"В JSON верни в объекте \"metrics\" РОВНО эти {len(metric_specs)} ключей (с полем `checks`) и массив `comprehension_eval`:\n{{\n  \"metrics\": {{\n"
+            f"{json_keys}\n  }},\n  \"comprehension_eval\": [{{\"id\": \"...\", \"score\": 4, \"max\": 5, \"status\": \"done\", \"feedback\": \"...\"}}],\n  \"verdict\": \"...\",\n  \"interview_question\": \"...\"\n}}"
         )
 
     # NeuroAdapter qwen3.6-35b-a3b-code uses ~4131 completion tokens (reasoning_content + JSON);
@@ -762,7 +904,13 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         return None, f"LLM-судья недоступен ({e.__class__.__name__})", {}
 
 
-def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dict]:
+def build_metric_criteria(
+    name: str,
+    score: int,
+    tel: dict,
+    m: dict,
+    comp_eval: list[dict] | None = None,
+) -> list[dict]:
     """Build deterministic per-criterion breakdown (done / partial / missed) from verified telemetry."""
     sig = tel.get("signals") or {}
     dec = tel.get("decisions") or {}
@@ -777,18 +925,31 @@ def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dic
     prompts = int(tel.get("user_prompts_count") or 0)
     hints = int(tel.get("hints_used") or 0)
     tok = int(tel.get("total_tokens") or 0)
+    task_id = tel.get("task_id") or "orders_dedupe"
+    task_file = tel.get("task_file") or "orders/dedupe.py"
+
+    constraints_hint = (
+        "валидация сумм/дат, дедупликация, IQR и инвариант строк"
+        if task_id == "data_cleaning"
+        else ("утечки признаков, временной сплит и fit внутри фолда" if task_id == "ml_leakage_cv" else "порядок, API и формат времени")
+    )
+    edge_hint = (
+        "пустой вход, None, даты 02-30/будущее, IQR"
+        if task_id == "data_cleaning"
+        else ("пустой вход, unseen-категории, std==0, не-мутация" if task_id == "ml_leakage_cv" else "None, пустой список, границы минут")
+    )
 
     if name == "Постановка запроса":
         return [
             {
                 "label": "Целевой файл и контекст",
                 "status": "done" if sig.get("mentions_file_or_fn") else "missed",
-                "detail": "Указан целевой файл или функция (`orders/dedupe.py`)." if sig.get("mentions_file_or_fn") else "Целевой файл или функция не названы явно.",
+                "detail": f"Указан целевой файл или функция (`{task_file}`)." if sig.get("mentions_file_or_fn") else f"Целевой файл (`{task_file}`) или функция не названы явно.",
             },
             {
                 "label": "Ограничения и инварианты",
                 "status": "done" if sig.get("mentions_constraints") else "missed",
-                "detail": "В запросах зафиксированы инварианты (порядок, API или формат времени)." if sig.get("mentions_constraints") else "Ограничения по порядку, API и формату не заданы.",
+                "detail": f"В запросах зафиксированы инварианты ({constraints_hint})." if sig.get("mentions_constraints") else f"Ограничения ({constraints_hint}) не заданы.",
             },
             {
                 "label": "Самостоятельность ключевых решений",
@@ -821,7 +982,7 @@ def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dic
             {
                 "label": "Проверка граничных случаев",
                 "status": "done" if sig.get("mentions_edge_cases_or_verify") else "missed",
-                "detail": "В диалоге проверены граничные случаи (`None`, пустой список, границы минут)." if sig.get("mentions_edge_cases_or_verify") else "Граничные случаи в запросах не проверялись.",
+                "detail": f"В диалоге проверены граничные случаи ({edge_hint})." if sig.get("mentions_edge_cases_or_verify") else "Граничные случаи в запросах не проверялись.",
             },
             {
                 "label": "Доведение до рабочего результата",
@@ -843,27 +1004,36 @@ def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dic
                 "detail": f"Осмысленных запросов: {prompts}." if not tel.get("is_only_lazy_prompts") else "Использованы слишком общие/ленивые запросы.",
             },
             {
-                "label": "Реакция на гейтинг ИИ",
-                "status": "done" if (deleg == 0 and tel.get("ai_gated_responses", 0) == 0) else ("partial" if req_made >= req_tot else "missed"),
+                "label": "Согласование решений с ИИ",
+                "status": "done" if (deleg == 0 and req_made >= req_tot) else ("partial" if req_made > 0 else "missed"),
                 "detail": (
-                    "Все условия сформулированы сразу без остановок на гейтинге."
-                    if tel.get("ai_gated_responses", 0) == 0
-                    else f"Пауз ИИ на уточнение решений: {tel.get('ai_gated_responses', 0)}."
+                    "Все обязательные решения согласованы без перекладывания выбора."
+                    if (deleg == 0 and req_made >= req_tot)
+                    else f"Пауз гейтинга: {tel.get('ai_gated_responses', 0)}, попыток делегирования: {deleg}."
                 ),
             },
         ]
 
     if name == "Понимание решения":
-        return [
+        qa_item = None
+        if comp_eval:
+            avg_qa = sum(c.get("score", 0) for c in comp_eval) / max(1, len(comp_eval))
+            ans_cnt = sum(1 for c in comp_eval if c.get("score", 0) > 0)
+            qa_item = {
+                "label": "Ответы на контрольные вопросы по коду",
+                "status": "done" if avg_qa >= 3.5 else ("partial" if ans_cnt > 0 else "missed"),
+                "detail": f"Оценено ответов: {ans_cnt}/{len(comp_eval)} (средний балл {avg_qa:.1f}/5).",
+            }
+        items = [
             {
                 "label": "Владение ключевыми решениями",
                 "status": "done" if (req_tot == 0 or req_made >= req_tot) else ("partial" if req_made > 0 else "missed"),
                 "detail": f"Самостоятельно выбрано {req_made} из {req_tot} обязательных решений.",
             },
             {
-                "label": "Анализ сложности и компромиссов",
+                "label": "Анализ логики, сложности и инвариантов",
                 "status": "done" if sig.get("mentions_understanding_or_complexity") else "missed",
-                "detail": "Обсуждены сложность O(n), формат времени или инварианты." if sig.get("mentions_understanding_or_complexity") else "Вопросы про сложность O(n), таймзоны и компромиссы не задавались.",
+                "detail": "Обсуждены механизмы, инварианты или компромиссы решения." if sig.get("mentions_understanding_or_complexity") else "Вопросы про устройство алгоритма, инварианты и компромиссы не задавались.",
             },
             {
                 "label": "Ручные правки и ревью кода",
@@ -871,6 +1041,9 @@ def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dic
                 "detail": f"Ручных правок: {manual_edits}, просмотрено diff: {diffs}." if (manual_edits >= 1 or diffs >= 1) else "Ручных правок и ревью diff не зафиксировано.",
             },
         ]
+        if qa_item:
+            items.append(qa_item)
+        return items
 
     if name == "Эффективность":
         return [
@@ -983,6 +1156,50 @@ def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dic
     ]
 
 
+def reconcile_metric_criteria(
+    name: str,
+    score: int,
+    llm_checks: Any,
+    det_criteria: list[dict],
+    m: dict,
+) -> list[dict]:
+    """Ensure criteria breakdown is strictly consistent with the metric's final score."""
+    items: list[dict] = []
+    if isinstance(llm_checks, list) and llm_checks:
+        for ch in llm_checks[:5]:
+            if not isinstance(ch, dict):
+                continue
+            lbl = str(ch.get("label") or "").strip()
+            det = str(ch.get("detail") or "").strip()
+            st = str(ch.get("status") or "partial").strip().lower()
+            if st not in ("done", "partial", "missed"):
+                st = "partial"
+            if lbl and det:
+                items.append({"label": lbl, "status": st, "detail": det})
+    if not items:
+        items = [dict(c) for c in det_criteria]
+
+    if score <= 3 and items and all(c.get("status") == "done" for c in items):
+        reason = str(m.get("why") or m.get("evidence") or f"Оценка ограничена {score}/5 по итогам разбора сессии.").strip()
+        items.append({
+            "label": "Ограничение оценки" if score == 3 else "Причина снижения балла",
+            "status": "missed" if score <= 2 else "partial",
+            "detail": reason,
+        })
+    elif score <= 2 and items and not any(c.get("status") == "missed" for c in items):
+        partial_item = next((c for c in items if c.get("status") == "partial"), None)
+        if partial_item is not None:
+            partial_item["status"] = "missed"
+        else:
+            reason = str(m.get("why") or m.get("evidence") or f"Оценка снижена до {score}/5.").strip()
+            items.append({"label": "Причина снижения балла", "status": "missed", "detail": reason})
+    elif score == 5 and items:
+        for c in items:
+            if c.get("status") == "missed":
+                c["status"] = "done"
+    return items
+
+
 def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[str, Any]:
     """
     End-to-end Hybrid Grader entrypoint used by /api/ai/evaluate and eval_calibration.py.
@@ -1020,7 +1237,12 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         for name, _ in metric_specs
     }
 
-    final_metrics, calibration_notes = apply_calibration_guardrails(raw_metrics, tel)
+    comp_eval = evaluate_comprehension_answers(
+        tel.get("comprehension_answers") or [],
+        spec,
+        parsed_llm.get("comprehension_eval") if isinstance(parsed_llm, dict) else None,
+    )
+    final_metrics, calibration_notes = apply_calibration_guardrails(raw_metrics, tel, comp_eval)
 
     axes = []
     skill_weighted = 0.0
@@ -1028,6 +1250,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         m = final_metrics[name]
         s = int(m["score"])
         skill_weighted += (s / 5.0) * weight
+        det_criteria = build_metric_criteria(name, s, tel, m, comp_eval=comp_eval)
         axes.append({
             "name": name,
             "score": s,
@@ -1037,7 +1260,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
             "evidence": str(m.get("evidence") or ""),
             "why": str(m.get("why") or ""),
             "todo": str(m.get("todo") or ""),
-            "criteria": build_metric_criteria(name, s, tel, m),
+            "criteria": reconcile_metric_criteria(name, s, m.get("checks"), det_criteria, m),
         })
 
     skill_pct = round(skill_weighted)
@@ -1093,6 +1316,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         "testsTotal": tel["tests_total"],
         "testResult": test_res,
         "comprehensionAnswers": tel.get("comprehension_answers") or [],
+        "comprehensionEval": comp_eval,
         "meta": (
             f"Python · {grader_source} · Запросов: {tel['user_prompts_count']} · "
             f"Решения: {dec_made}/{dec_tot} · Запусков тестов: {tel['test_runs_count']} · Токены: {tel['total_tokens']:,}"
