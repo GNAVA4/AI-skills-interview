@@ -54,10 +54,32 @@ def _get_secret() -> bytes:
     return (os.environ.get("AUTH_SECRET") or _EPHEMERAL_SECRET).encode("utf-8")
 
 
+def get_allowed_users() -> dict[str, str]:
+    """Parse ALLOWED_USERS='email1:code1, email2:code2' -> {email: code}."""
+    raw = os.environ.get("ALLOWED_USERS", "")
+    result: dict[str, str] = {}
+    for item in re.split(r"[,;\n]+", raw):
+        part = item.strip()
+        if ":" not in part:
+            continue
+        email_raw, code_raw = part.split(":", 1)
+        email = email_raw.strip().lower()
+        code = code_raw.strip()
+        if email and "@" in email and code:
+            result[email] = code
+    return result
+
+
+def is_access_code_mode() -> bool:
+    return bool(get_allowed_users())
+
+
 def get_allowed_emails() -> set[str]:
     raw = os.environ.get("ALLOWED_EMAILS", "")
     parts = re.split(r"[,;\s]+", raw)
-    return {p.strip().lower() for p in parts if p.strip() and "@" in p}
+    emails = {p.strip().lower() for p in parts if p.strip() and "@" in p}
+    emails.update(get_allowed_users().keys())
+    return emails
 
 
 def is_auth_enabled() -> bool:
@@ -331,6 +353,30 @@ def verify_otp(email_raw: str, code_raw: str) -> tuple[int, dict, str | None]:
     return 200, {"ok": True, "email": email}, email
 
 
+def verify_access_code(email_raw: str, code_raw: str, client_ip: str) -> tuple[int, dict, str | None]:
+    """Verify static per-user access code from ALLOWED_USERS='email:code,...'."""
+    email = normalize_email(email_raw)
+    code = str(code_raw or "").strip()
+    if not email or not _EMAIL_RE.match(email) or not code:
+        return 400, {"ok": False, "error": "Введите email и код доступа."}, None
+
+    now = time.time()
+    with _LOCK:
+        hits = [t for t in _OTP_IP_HITS.get(client_ip, []) if now - t < OTP_IP_WINDOW_SECONDS]
+        if len(hits) >= OTP_IP_MAX_REQUESTS:
+            _OTP_IP_HITS[client_ip] = hits
+            return 429, {"ok": False, "error": "Слишком много попыток. Попробуйте через несколько минут."}, None
+        hits.append(now)
+        _OTP_IP_HITS[client_ip] = hits
+
+    users = get_allowed_users()
+    expected = users.get(email)
+    if not expected or not hmac.compare_digest(code.encode("utf-8"), expected.encode("utf-8")):
+        return 401, {"ok": False, "error": "Неверный email или код доступа."}, None
+
+    return 200, {"ok": True, "email": email}, email
+
+
 def check_ai_rate_limit(actor: str) -> bool:
     """Sliding 60s window rate limit for /api/ai/chat and /api/ai/evaluate."""
     now = time.time()
@@ -342,6 +388,139 @@ def check_ai_rate_limit(actor: str) -> bool:
         hits.append(now)
         _AI_RATE_HITS[actor] = hits
         return True
+
+
+ACCESS_CODE_LOGIN_HTML = """<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Вход по приглашению — Контест по промптингу</title>
+  <style>
+    :root {
+      --bg: #111315;
+      --card: #17191c;
+      --border: #2a2e35;
+      --text: #e6e9ef;
+      --muted: #949ba6;
+      --accent: #4b7bb0;
+      --accent-hover: #5c8dc4;
+      --err: #cf6e6e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 26px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      color: #9ec0e6;
+      background: rgba(75, 123, 176, 0.16);
+      border: 1px solid rgba(75, 123, 176, 0.35);
+      padding: 3px 9px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+    p { margin: 0 0 20px; font-size: 14px; color: var(--muted); line-height: 1.45; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #111315;
+      color: var(--text);
+      font-size: 15px;
+      outline: none;
+      margin-bottom: 14px;
+    }
+    input:focus { border-color: var(--accent); }
+    button {
+      width: 100%;
+      padding: 11px 14px;
+      border: none;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .msg { font-size: 13px; margin-top: 12px; line-height: 1.4; min-height: 18px; color: var(--err); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">Закрытый доступ</div>
+    <h1>Контест по промптингу</h1>
+    <p>Введите вашу почту и персональный код доступа, выданный организатором.</p>
+
+    <form id="login-form">
+      <label for="email">Электронная почта</label>
+      <input id="email" type="email" required autocomplete="email" placeholder="name@example.com" />
+      <label for="code">Код доступа</label>
+      <input id="code" type="password" required autocomplete="current-password" placeholder="Введите код доступа" />
+      <button id="btn-login" type="submit">Войти</button>
+    </form>
+
+    <div id="msg" class="msg"></div>
+  </main>
+  <script>
+    const form = document.getElementById('login-form');
+    const emailEl = document.getElementById('email');
+    const codeEl = document.getElementById('code');
+    const msgEl = document.getElementById('msg');
+    const btn = document.getElementById('btn-login');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      msgEl.textContent = '';
+      btn.disabled = true;
+      try {
+        const res = await fetch('/auth/login-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: emailEl.value.trim(), code: codeEl.value.trim() })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msgEl.textContent = data.error || 'Неверный email или код доступа.';
+          return;
+        }
+        window.location.href = '/index.html';
+      } catch (_) {
+        msgEl.textContent = 'Сервер недоступен. Попробуйте позже.';
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+def get_login_page_html() -> str:
+    return ACCESS_CODE_LOGIN_HTML if is_access_code_mode() else LOGIN_PAGE_HTML
 
 
 LOGIN_PAGE_HTML = """<!doctype html>

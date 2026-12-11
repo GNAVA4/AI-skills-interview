@@ -22,12 +22,14 @@ from pathlib import Path
 
 from backend.assistant import apply_gate, load_task_spec, run_assistant_turn
 from backend.auth import (
-    LOGIN_PAGE_HTML,
     build_clear_cookie,
     build_session_cookie,
     check_ai_rate_limit,
+    get_login_page_html,
+    is_access_code_mode,
     is_auth_enabled,
     request_otp,
+    verify_access_code,
     verify_otp,
     verify_session_cookie,
 )
@@ -453,7 +455,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 self.send_header("Location", "/index.html")
                 self.end_headers()
                 return
-            return self._send_html(LOGIN_PAGE_HTML)
+            return self._send_html(get_login_page_html())
 
         if path == "/auth/me":
             user = verify_session_cookie(self.headers.get("Cookie")) if is_auth_enabled() else "local"
@@ -503,6 +505,13 @@ class AppHandler(SimpleHTTPRequestHandler):
             body = self._read_json()
         except Exception:
             return self._send_json({"error": "Invalid JSON"}, 400)
+
+        if path == "/auth/login-code":
+            if not is_auth_enabled() or not is_access_code_mode():
+                return self._send_json({"ok": False, "error": "Вход по коду доступа не настроен"}, 400)
+            status, payload, email = verify_access_code(body.get("email", ""), body.get("code", ""), self._client_ip())
+            extra = {"Set-Cookie": build_session_cookie(email, self._is_https())} if email else None
+            return self._send_json(payload, status, extra_headers=extra)
 
         if path == "/auth/request-code":
             if not is_auth_enabled():
