@@ -4,9 +4,10 @@ Pure Python stdlib — zero third-party dependencies.
 
 Activated automatically when AUTH_ENABLED=true or ALLOWED_EMAILS is set in env.
 Supports email delivery via:
-  1. Resend HTTPS API (RESEND_API_KEY + optional MAIL_FROM)
-  2. Standard SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, optional MAIL_FROM)
-  3. Local dev console fallback (AUTH_DEV_CONSOLE=true — never returns code in HTTP)
+  1. Brevo HTTPS API (BREVO_API_KEY + MAIL_FROM — 300/day free, any recipient, works on Render Free)
+  2. Resend HTTPS API (RESEND_API_KEY + optional MAIL_FROM)
+  3. Standard SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, optional MAIL_FROM)
+  4. Local dev console fallback (AUTH_DEV_CONSOLE=true — never returns code in HTTP)
 """
 
 from __future__ import annotations
@@ -144,6 +145,43 @@ def _send_otp_email(email: str, code: str) -> tuple[bool, str | None]:
         f"Код действует {OTP_TTL_SECONDS // 60} минут. Никому его не пересылайте."
     )
 
+    brevo_key = os.environ.get("BREVO_API_KEY", "").strip()
+    if brevo_key:
+        mail_from = os.environ.get("MAIL_FROM", "").strip()
+        if not mail_from:
+            return False, "Для Brevo нужно задать MAIL_FROM (подтверждённый email отправителя)"
+        payload = json.dumps({
+            "sender": {"name": "Контест по промптингу", "email": mail_from},
+            "to": [{"email": email}],
+            "subject": subject,
+            "textContent": text_body,
+        }, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.brevo.com/v3/smtp/email",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "api-key": brevo_key,
+                "User-Agent": "ai-skills-interview/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if 200 <= resp.status < 300:
+                    return True, None
+                return False, f"Brevo HTTP {resp.status}"
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")[:200]
+            except Exception:
+                pass
+            return False, f"Brevo HTTP {e.code}: {err_body}"
+        except Exception as e:
+            return False, f"Brevo error ({e.__class__.__name__})"
+
     resend_key = os.environ.get("RESEND_API_KEY", "").strip()
     if resend_key:
         mail_from = os.environ.get("MAIL_FROM", "").strip() or "onboarding@resend.dev"
@@ -207,7 +245,7 @@ def _send_otp_email(email: str, code: str) -> tuple[bool, str | None]:
         print(f"[AUTH DEV OTP] email={email} code={code}", flush=True)
         return True, None
 
-    return False, "Не настроен почтовый сервис (задайте RESEND_API_KEY или SMTP_HOST)"
+    return False, "Не настроен почтовый сервис (задайте BREVO_API_KEY, RESEND_API_KEY или SMTP_HOST)"
 
 
 def request_otp(email_raw: str, client_ip: str) -> tuple[int, dict]:

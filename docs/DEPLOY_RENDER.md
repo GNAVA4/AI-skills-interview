@@ -43,22 +43,24 @@
 | `AUTH_SECRET` | `<случайная длинная строка, 32+ символа>` |
 | `ALLOWED_EMAILS` | `ivan@gmail.com,maria@yandex.ru` *(через запятую)* |
 
-### Шаг 3. Настройте отправку 6-значных кодов на почту (выберите один способ)
+### Шаг 3. Настройте отправку 6-значных кодов на почту
 
-#### Способ А — Gmail (проще всего для старта, без регистрации новых сервисов)
-1. В аккаунте Google включите 2FA и создайте **Пароль приложения** (*App Password* → «Почта»).
-2. Добавьте в Environment Variables Render:
-   - `SMTP_HOST` = `smtp.gmail.com`
-   - `SMTP_PORT` = `465`
-   - `SMTP_USER` = `ваша.почта@gmail.com`
-   - `SMTP_PASS` = `<16-символьный пароль приложения без пробелов>`
-   - `MAIL_FROM` = `ваша.почта@gmail.com`
+> ⚠️ На бесплатном тарифе Render.com **заблокированы исходящие SMTP-порты (25, 465, 587)**, поэтому используйте HTTPS API (порт 443).
 
-*(Аналогично работает с Яндекс Почтой: `smtp.yandex.ru`, порт `465`, пароль приложения Яндекса.)*
+#### Способ А — Brevo API (рекомендуется для Render Free: 300 писем/день, любые получатели, без домена)
+1. Зарегистрируйтесь на [brevo.com](https://www.brevo.com) (бесплатный тариф).
+2. В разделе **Senders, Domains & Dedicated IPs → Senders** подтвердите ваш email отправителя (например, `ваша.почта@gmail.com`).
+3. В разделе **SMTP & API → API Keys** создайте ключ (`xkeysib-...`).
+4. Добавьте в Environment Variables Render:
+   - `BREVO_API_KEY` = `<ваш ключ xkeysib-...>`
+   - `MAIL_FROM` = `ваша.почта@gmail.com` *(подтверждённый отправитель в Brevo)*
 
-#### Способ Б — Resend API (бесплатно до 3 000 писем/мес)
+#### Способ Б — Resend API (для теста на свой email или со своим доменом)
 - `RESEND_API_KEY` = `re_...`
-- `MAIL_FROM` = `onboarding@resend.dev` *(или ваш подтверждённый отправитель)*
+- `MAIL_FROM` = `onboarding@resend.dev` *(или ваш подтверждённый домен)*
+
+#### Способ В — SMTP (только на платном тарифе Render или на своём VPS)
+- `SMTP_HOST`, `SMTP_PORT` (`465`), `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`
 
 ### Шаг 4. Деплой и управление доступом
 - Нажмите **Deploy**. После старта откройте URL вида `https://ai-skills-interview.onrender.com` — вас сразу перенаправит на `/auth/login`.
