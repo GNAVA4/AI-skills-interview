@@ -16,6 +16,7 @@ import urllib.request
 from typing import Any
 
 from backend.assistant import applicable_decisions, detect_decisions, is_delegation, load_task_spec
+from backend.llm_client import build_llm_request, is_live_llm_provider
 from tasks.orders_dedupe.runner import run_real_tests
 
 TOKEN_BRACKETS = (5500, 9000, 14000, 20500)
@@ -468,8 +469,7 @@ def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
 
 
 def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict, timeout_sec: float = 90.0) -> tuple[dict | None, str | None, dict]:
-    """Call local LM Studio Qwen 3.6 at temperature=0.05 to grade the session."""
-    url = (cfg.get("baseUrl") or "http://127.0.0.1:1234/v1").rstrip("/") + "/chat/completions"
+    """Call configured LLM (LM Studio or NeuroAdapter) at temperature=0.05 to grade the session."""
     model = cfg.get("model") or "qwen3.6-35b-a3b"
 
     transcript_lines = []
@@ -500,26 +500,20 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         .replace("__T4__", str(t4))
     )
 
-    req_body = json.dumps({
+    # NeuroAdapter qwen3.6-35b-a3b-code uses ~4131 completion tokens (reasoning_content + JSON);
+    # keep 3200 for local LM Studio (ADR 003) and use 6144 (~2k margin) for neuroadapter.
+    judge_max_tokens = 6144 if str(cfg.get("provider") or "").strip().lower() == "neuroadapter" else 3200
+    payload = {
         "model": model,
         "messages": [
             {"role": "system", "content": rendered_system_prompt},
             {"role": "user", "content": user_payload},
         ],
         "temperature": 0.05,
-        "max_tokens": 3200,
+        "max_tokens": judge_max_tokens,
         "stream": False,
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        url,
-        data=req_body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {cfg.get('apiKey', 'lm-studio')}",
-        },
-        method="POST",
-    )
+    }
+    req = build_llm_request(cfg, payload)
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -530,7 +524,7 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
                 return None, f"LLM вернул невалидный JSON (длина ответа: {len(content)})", usage
             return parsed, None, usage
     except Exception as e:
-        return None, f"LM Studio недоступен ({e.__class__.__name__}: {e})", {}
+        return None, f"LLM-судья недоступен ({e.__class__.__name__})", {}
 
 
 def build_metric_criteria(name: str, score: int, tel: dict, m: dict) -> list[dict]:
@@ -697,7 +691,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     llm_error = None
     judge_usage: dict = {}
 
-    if use_llm and cfg.get("provider") == "lmstudio":
+    if use_llm and is_live_llm_provider(cfg):
         parsed_llm, llm_error, judge_usage = call_lmstudio_judge(
             tel, body.get("messages") or [], code, cfg
         )

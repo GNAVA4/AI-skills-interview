@@ -21,33 +21,83 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from backend.assistant import apply_gate, load_task_spec, run_assistant_turn
+from backend.auth import (
+    LOGIN_PAGE_HTML,
+    build_clear_cookie,
+    build_session_cookie,
+    check_ai_rate_limit,
+    is_auth_enabled,
+    request_otp,
+    verify_otp,
+    verify_session_cookie,
+)
 from backend.grader import grade_attempt_with_llm
+from backend.llm_client import is_live_llm_provider
 from tasks.orders_dedupe.runner import run_real_tests
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 CONFIG_FILE = BASE_DIR / "backend_config.json"
 STARTER_DEDUPE_FILE = BASE_DIR / "tasks" / "orders_dedupe" / "orders" / "dedupe.py"
-HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8765"))
+HOST = os.environ.get("HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
 
 DEFAULT_AI_CONFIG = {
-    "provider": "lmstudio",  # "lmstudio" | "stub"
+    "provider": "lmstudio",  # "lmstudio" | "neuroadapter" | "stub"
     "baseUrl": "http://127.0.0.1:1234/v1",
     "model": "qwen3.6-35b-a3b",
     "apiKey": "lm-studio",
+    "neuroType": "llamacpp",
     "temperature": 0.2,
 }
 
 
+def is_config_locked() -> bool:
+    """Lock config endpoints whenever LLM secrets/URL are injected via env vars."""
+    flag = os.environ.get("LLM_LOCKED", "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    return bool(os.environ.get("LLM_API_TOKEN") or os.environ.get("LLM_API_URL"))
+
+
 def load_ai_config() -> dict:
+    cfg = dict(DEFAULT_AI_CONFIG)
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            return {**DEFAULT_AI_CONFIG, **data}
+            cfg.update(data)
         except Exception:
             pass
-    return dict(DEFAULT_AI_CONFIG)
+    # Environment variables always take precedence over local file
+    if os.environ.get("LLM_PROVIDER"):
+        cfg["provider"] = os.environ["LLM_PROVIDER"].strip()
+    if os.environ.get("LLM_API_URL"):
+        cfg["baseUrl"] = os.environ["LLM_API_URL"].strip()
+    if os.environ.get("LLM_MODEL"):
+        cfg["model"] = os.environ["LLM_MODEL"].strip()
+    if os.environ.get("LLM_API_TOKEN"):
+        cfg["apiKey"] = os.environ["LLM_API_TOKEN"].strip()
+    if os.environ.get("LLM_NEURO_TYPE"):
+        cfg["neuroType"] = os.environ["LLM_NEURO_TYPE"].strip()
+    if os.environ.get("LLM_TEMPERATURE"):
+        try:
+            cfg["temperature"] = float(os.environ["LLM_TEMPERATURE"])
+        except ValueError:
+            pass
+    return cfg
+
+
+def sanitize_public_config(cfg: dict) -> dict:
+    """Strip secrets before sending config to browser. Never expose apiKey (or baseUrl when locked)."""
+    locked = is_config_locked()
+    return {
+        "provider": cfg.get("provider", "lmstudio"),
+        "model": cfg.get("model", "qwen3.6-35b-a3b"),
+        "baseUrl": "" if locked else cfg.get("baseUrl", ""),
+        "temperature": cfg.get("temperature", 0.2),
+        "hasApiKey": bool(cfg.get("apiKey")),
+        "locked": locked,
+    }
 
 
 def save_ai_config(cfg: dict) -> dict:
@@ -334,19 +384,58 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, must-revalidate")
         super().end_headers()
 
-    def _send_json(self, obj: dict, status: int = 200):
+    def _send_json(self, obj: dict, status: int = 200, extra_headers: dict | None = None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_html(self, html: str, status: int = 200):
+        body = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For", "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _is_https(self) -> bool:
+        proto = self.headers.get("X-Forwarded-Proto", "").strip().lower()
+        return proto == "https" or os.environ.get("COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes")
+
+    def _require_auth(self, is_api: bool) -> str | None:
+        """Enforce Email OTP session when AUTH_ENABLED/ALLOWED_EMAILS is active."""
+        if not is_auth_enabled():
+            return "local"
+        user = verify_session_cookie(self.headers.get("Cookie"))
+        if user:
+            return user
+        if is_api:
+            self._send_json({"ok": False, "error": "Требуется авторизация"}, 401)
+        else:
+            self.send_response(302)
+            self.send_header("Location", "/auth/login")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        return None
 
     def _read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
             return {}
+        if length > 2 * 1024 * 1024:
+            raise ValueError("Payload too large")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
@@ -357,12 +446,34 @@ class AppHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+
+        if path == "/auth/login":
+            if not is_auth_enabled() or verify_session_cookie(self.headers.get("Cookie")):
+                self.send_response(302)
+                self.send_header("Location", "/index.html")
+                self.end_headers()
+                return
+            return self._send_html(LOGIN_PAGE_HTML)
+
+        if path == "/auth/me":
+            user = verify_session_cookie(self.headers.get("Cookie")) if is_auth_enabled() else "local"
+            return self._send_json({"authEnabled": is_auth_enabled(), "authenticated": bool(user), "email": user})
+
+        # Minimal unauthenticated health check for Render/uptime probes (leaks zero config/secrets)
         if path == "/api/health":
+            if is_auth_enabled() and not verify_session_cookie(self.headers.get("Cookie")):
+                return self._send_json({"ok": True})
             cfg = load_ai_config()
-            lm = probe_lm_studio(cfg["baseUrl"])
-            return self._send_json({"ok": True, "backend": "python-local", "config": cfg, "lmStudio": lm})
+            pub_cfg = sanitize_public_config(cfg)
+            lm = {"ok": True, "provider": cfg.get("provider")} if cfg.get("provider") == "neuroadapter" else probe_lm_studio(cfg["baseUrl"])
+            return self._send_json({"ok": True, "backend": "python-local", "config": pub_cfg, "lmStudio": lm})
+
+        is_api = path.startswith("/api/")
+        if not self._require_auth(is_api=is_api):
+            return
+
         if path == "/api/ai/config":
-            return self._send_json(load_ai_config())
+            return self._send_json(sanitize_public_config(load_ai_config()))
         if path == "/api/task/starter":
             code = STARTER_DEDUPE_FILE.read_text(encoding="utf-8") if STARTER_DEDUPE_FILE.exists() else ""
             spec = load_task_spec()
@@ -393,11 +504,39 @@ class AppHandler(SimpleHTTPRequestHandler):
         except Exception:
             return self._send_json({"error": "Invalid JSON"}, 400)
 
+        if path == "/auth/request-code":
+            if not is_auth_enabled():
+                return self._send_json({"ok": False, "error": "Авторизация отключена"}, 400)
+            status, payload = request_otp(body.get("email", ""), self._client_ip())
+            return self._send_json(payload, status)
+
+        if path == "/auth/verify-code":
+            if not is_auth_enabled():
+                return self._send_json({"ok": False, "error": "Авторизация отключена"}, 400)
+            status, payload, email = verify_otp(body.get("email", ""), body.get("code", ""))
+            extra = {"Set-Cookie": build_session_cookie(email, self._is_https())} if email else None
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path == "/auth/logout":
+            return self._send_json(
+                {"ok": True},
+                200,
+                extra_headers={"Set-Cookie": build_clear_cookie(self._is_https())},
+            )
+
+        actor = self._require_auth(is_api=True)
+        if not actor:
+            return
+
         if path == "/api/ai/config":
+            if is_config_locked():
+                return self._send_json({"ok": False, "error": "Конфигурация ИИ зафиксирована на сервере"}, 403)
             saved = save_ai_config(body)
-            return self._send_json({"ok": True, "config": saved})
+            return self._send_json({"ok": True, "config": sanitize_public_config(saved)})
 
         if path == "/api/ai/test-connection":
+            if is_config_locked():
+                return self._send_json({"ok": True, "locked": True, "models": [load_ai_config().get("model", "")]})
             url = body.get("baseUrl") or load_ai_config()["baseUrl"]
             return self._send_json(probe_lm_studio(url))
 
@@ -406,10 +545,14 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json(res)
 
         if path == "/api/ai/evaluate":
+            if not check_ai_rate_limit(actor):
+                return self._send_json({"error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
             res = grade_attempt_with_llm(body, load_ai_config())
             return self._send_json(res)
 
         if path == "/api/ai/chat":
+            if not check_ai_rate_limit(actor):
+                return self._send_json({"error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
             return self._handle_ai_chat_sse(body)
 
         return self._send_json({"error": "Not found"}, 404)
@@ -418,7 +561,7 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.end_headers()
 
         cfg = load_ai_config()
@@ -436,8 +579,8 @@ class AppHandler(SimpleHTTPRequestHandler):
         if str(prompt or "").strip():
             user_texts.append(str(prompt).strip())
 
-        # === REAL LM STUDIO PROXY BRANCH (when provider == 'lmstudio') ===
-        if cfg.get("provider") == "lmstudio":
+        # === REAL LLM PROXY BRANCH (LM Studio or NeuroAdapter) ===
+        if is_live_llm_provider(cfg):
             try:
                 res = run_assistant_turn(
                     cfg,
@@ -454,7 +597,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 # Graceful fallback to backend stub with decision gate applied
                 plan = build_stub_agent_reply(prompt)
                 gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
-                fallback_text = "[Бэкенд: LM Studio не запущен — ответ заглушки] " + gated_stub["text"]
+                fallback_text = "[Бэкенд: LLM-сервер временно недоступен — ответ заглушки] " + gated_stub["text"]
                 acc = ""
                 for i, w in enumerate(fallback_text.split(" ")):
                     acc += (" " if i else "") + w
