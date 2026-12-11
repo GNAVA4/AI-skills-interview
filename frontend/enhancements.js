@@ -4,6 +4,73 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const STORAGE_KEY = "proto_product_state_rd1";
 
+  const RUNNABLE_TASKS_INFO = {
+    orders_dedupe: {
+      id: "orders_dedupe",
+      title: "Сервис заказов: дедупликация",
+      track: "Бэкенд",
+      difficulty: "Средняя",
+      metaLine: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов",
+      leadDesc: "В проекте orders-service из-за ретраев клиента приходят дубликаты заказов.",
+      ruleDesc: "Дубликат: совпадают user_id, sku и время создания до минуты (created_at — ISO-8601 UTC). Остаётся первый заказ, исходный порядок и API не меняются.",
+      filesSummary: "orders/dedupe.py (редактируемый)\ntests/test_dedupe.py (12 unit-тестов)",
+      testsSummary: "12 видимых автотестов: повторы, одинаковая минута, граница 59→00, порядок, пустой список, не-мутация входа",
+      constraintsSummary: "Только стандартная библиотека Python. Сигнатуру deduplicate_orders(orders) менять нельзя",
+      file: "orders/dedupe.py",
+      taskProfile: "debug_existing",
+      testLabel: "12 тестов",
+      smokeTotal: 12
+    },
+    ml_leakage_cv: {
+      id: "ml_leakage_cv",
+      title: "Утечка признаков в модели",
+      track: "Данные и ML",
+      difficulty: "Сложная",
+      metaLine: "Данные и ML · сложная · 2 файла · около 2 часов · 3 smoke + 9 скрытых тестов",
+      leadDesc: "Команда ML собрала пайплайн оценки модели оттока клиентов (ml/validation.py), но в продакшене качество резко ниже оффлайн-метрик.",
+      ruleDesc: "Найдите и устраните все источники утечки данных (target leakage и global fit до сплита), постройте временную expanding-window CV и сохраните контракт evaluate_churn_pipeline(records, n_splits=3).",
+      filesSummary: "ml/validation.py (редактируемый)\ntests/test_validation.py (3 smoke-теста; 9 скрытых при сдаче)",
+      testsSummary: "3 базовых smoke-теста в процессе работы + 9 скрытых проверок на утечки, временной порядок, unseen-категории и честный ROC-AUC при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python (без numpy/sklearn). Контракт evaluate_churn_pipeline менять нельзя",
+      file: "ml/validation.py",
+      taskProfile: "debug_existing",
+      testLabel: "3 smoke + 9 скрытых",
+      smokeTotal: 3
+    },
+    data_cleaning: {
+      id: "data_cleaning",
+      title: "Очистка датасета заказов",
+      track: "Данные и ML",
+      difficulty: "Средняя",
+      metaLine: "Данные и ML · средняя · 2 файла · около 1 часа · 3 smoke + 10 скрытых тестов",
+      leadDesc: "Напишите с нуля функцию clean_transactions(rows, as_of_date='2026-10-15') в analytics/cleaner.py для очистки сырого датасета транзакций.",
+      ruleDesc: "Распарсите грязные форматы чисел, отфильтруйте невалидные/будущие даты, дедуплицируйте по tx_id, удалите верхние IQR-выбросы и соберите Data Quality отчёт + метрики по сегментам.",
+      filesSummary: "analytics/cleaner.py (редактируемый)\ntests/test_cleaner.py (3 smoke-теста; 10 скрытых при сдаче)",
+      testsSummary: "3 базовых smoke-теста на контракт + 10 скрытых проверок на парсинг сумм, даты, дедупликацию, IQR-выбросы, median/p95 и не-мутацию при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python (без pandas/numpy). Сохраняйте инвариант числа строк и не мутируйте вход",
+      file: "analytics/cleaner.py",
+      taskProfile: "greenfield_code",
+      testLabel: "3 smoke + 10 скрытых",
+      smokeTotal: 3
+    }
+  };
+
+  function getActiveTaskInfo() {
+    return RUNNABLE_TASKS_INFO[state.wsTaskId] || RUNNABLE_TASKS_INFO.orders_dedupe;
+  }
+
+  function selectTaskId(taskId) {
+    const nextId = RUNNABLE_TASKS_INFO[taskId] ? taskId : "orders_dedupe";
+    if (state.wsTaskId !== nextId) {
+      state.wsTaskId = nextId;
+      state.wsTaskMeta = null;
+      state.wsDirty = false;
+      state.wsLastTestResult = null;
+      state.wsActiveFile = 0;
+      persistState();
+    }
+  }
+
   const DEFAULT_STATE = {
     themeMode: "auto",
     userProfile: { name: "Алексей Волков", team: "Команда «Заказы»", initials: "АВ" },
@@ -2491,8 +2558,26 @@
       if (runCountTxt) runCountTxt.textContent = `Запусков: ${state.wsRuns}`;
     }
 
+    function getCurrentTestPreview() {
+      if (state.wsLastTestResult) return state.wsLastTestResult;
+      const curId = state.wsTaskId || "orders_dedupe";
+      if (curId === "orders_dedupe") {
+        return AI.evaluateDedupeCode(state.wsCode);
+      }
+      const info = getActiveTaskInfo();
+      return {
+        pending: true,
+        passed: 0,
+        total: info.smokeTotal || 3,
+        allPassed: false,
+        duration: "—",
+        failedSummary: "Нажмите «Запустить тесты», чтобы прогнать smoke-тесты на сервере",
+        tests: []
+      };
+    }
+
     function updateTabUnderline() {
-      const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
+      const ev = getCurrentTestPreview();
       [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
         if (!el) return;
         const act = state.wsActiveTab === key;
@@ -2505,8 +2590,12 @@
           txts[0].style.fontWeight = act ? "500" : "400";
         }
         if (key === "tests" && txts[1]) {
-          txts[1].textContent = `${ev.passed}/${ev.total}`;
-          txts[1].style.color = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
+          txts[1].textContent = ev.pending ? `—/${ev.total}` : `${ev.passed}/${ev.total}`;
+          txts[1].style.color = ev.pending
+            ? "var(--t-text-muted)"
+            : ev.allPassed
+              ? "var(--t-status-positive)"
+              : "var(--t-status-negative)";
         }
         if (key === "log" && txts[1]) {
           txts[1].textContent = String(state.wsLog.length);
@@ -2515,7 +2604,7 @@
       const mobileRightTab = root.querySelector('.ws-mobile-tab[data-pane="right"]');
       if (mobileRightTab) {
         const badge = mobileRightTab.querySelector(".ws-mobile-tab-badge");
-        if (badge) badge.textContent = `${ev.passed}/${ev.total}`;
+        if (badge) badge.textContent = ev.pending ? `—/${ev.total}` : `${ev.passed}/${ev.total}`;
       }
     }
 
@@ -2545,8 +2634,18 @@
       view.className = "ws-pane-view";
 
       if (state.wsActiveTab === "files") {
+        const curTaskId = state.wsTaskId || "orders_dedupe";
+        const isMetaReady = state.wsTaskMeta && state.wsTaskMeta.taskId === curTaskId;
+        if (curTaskId !== "orders_dedupe" && !isMetaReady) {
+          const loadingBox = document.createElement("div");
+          loadingBox.style.cssText = "padding:18px;border-radius:10px;border:1px dashed var(--t-border-default);color:var(--t-text-muted);font-size:13px;text-align:center;";
+          loadingBox.textContent = "Загрузка файлов задачи…";
+          view.appendChild(loadingBox);
+          tabBody.appendChild(view);
+          return;
+        }
         const taskFiles =
-          (state.wsTaskMeta && Array.isArray(state.wsTaskMeta.files) && state.wsTaskMeta.files.length)
+          (isMetaReady && Array.isArray(state.wsTaskMeta.files) && state.wsTaskMeta.files.length)
             ? state.wsTaskMeta.files
             : CAT.workspace.files;
         if (state.wsActiveFile >= taskFiles.length) state.wsActiveFile = 0;
@@ -2679,14 +2778,18 @@
         });
         view.appendChild(edWrap);
       } else if (state.wsActiveTab === "tests") {
-        const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
-        const col = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
-        const curFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || "orders/dedupe.py";
+        const ev = getCurrentTestPreview();
+        const col = ev.pending
+          ? "var(--t-text-primary)"
+          : ev.allPassed
+            ? "var(--t-status-positive)"
+            : "var(--t-status-negative)";
+        const curFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
         const isSmokeMode = state.wsTaskMeta && state.wsTaskMeta.testVisibility === "smoke_plus_hidden";
         view.innerHTML = `
           <div>
-            <div style="font-size:28px;line-height:32px;font-weight:600;color:${col};">${ev.passed} из ${ev.total}</div>
-            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.allPassed ? (isSmokeMode ? "Базовые smoke-тесты прошли · скрытые проверки запустятся при сдаче" : "Все тесты проекта прошли") : `Есть падения — исправьте ${escapeHtml(curFileName)} и перезапустите`} · ${ev.duration}</div>
+            <div style="font-size:28px;line-height:32px;font-weight:600;color:${col};">${ev.pending ? `0 из ${ev.total}` : `${ev.passed} из ${ev.total}`}</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.pending ? `Smoke-тесты ещё не запускались · файл ${escapeHtml(curFileName)}` : ev.allPassed ? (isSmokeMode ? "Базовые smoke-тесты прошли · скрытые проверки запустятся при сдаче" : "Все тесты проекта прошли") : `Есть падения — исправьте ${escapeHtml(curFileName)} и перезапустите`} · ${ev.duration}</div>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col};margin-top:4px;">${escapeHtml(ev.failedSummary)}</div>
           </div>
         `;
@@ -2769,14 +2872,14 @@
             )
             .join("");
 
-          const RUNNABLE_TASKS = [
-            { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)", catalogTitle: "Сервис заказов: дедупликация" },
-            { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)", catalogTitle: "Утечка признаков в модели" },
-            { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)", catalogTitle: "Очистка датасета заказов" }
-          ];
           const curTaskId = state.wsTaskId || "orders_dedupe";
-          const curTaskInfo = RUNNABLE_TASKS.find((t) => t.id === curTaskId) || RUNNABLE_TASKS[0];
-          const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.catalogTitle);
+          const curTaskInfo = getActiveTaskInfo();
+          const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.title);
+          const RUNNABLE_TASKS = [
+            { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)" },
+            { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)" },
+            { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)" }
+          ];
           const whatHtml = activeCatalogTask
             ? `<details class="ws-what-details">
                 <summary class="ws-what-summary">
@@ -2807,8 +2910,8 @@
           const briefHtml = taskMeta && taskMeta.brief
             ? `<p class="ws-cond-desc">${escapeHtml(taskMeta.brief)}</p>
                <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(taskMeta.file || "")}</code> · Профиль: <code>${escapeHtml(taskMeta.taskProfile || "debug_existing")}</code></p>`
-            : `<p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
-               <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>`;
+            : `<p class="ws-cond-desc">${escapeHtml(curTaskInfo.leadDesc)} ${escapeHtml(curTaskInfo.ruleDesc)}</p>
+               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(curTaskInfo.file)}</code> · Профиль: <code>${escapeHtml(curTaskInfo.taskProfile)}</code></p>`;
 
           const switcherHtml = !guidedStep
             ? `<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
@@ -2844,45 +2947,25 @@
               state.wsHintIdx = shownCount + 1;
               state.wsDirty = true;
               persistState();
-              async function loadTaskIntoWorkspace(taskId, resetSession) {
-          if (!AI || !AI.fetchTaskStarter) return;
-          const payload = await AI.fetchTaskStarter(taskId);
-          if (!payload || !payload.ok) return;
-          state.wsTaskId = payload.taskId || taskId;
-          state.wsTaskMeta = payload;
-          if (resetSession || !state.wsDirty) {
-            state.wsCode = payload.code || "";
-            state.wsMessages = [];
-            state.wsLog = [];
-            state.wsRuns = 0;
-            state.wsTokens = { input: 0, output: 0 };
-            state.wsHintIdx = 1;
-            state.wsActiveFile = 0;
-            state.wsDirty = false;
-            state.wsVerifiedBeforeInsert = false;
-            state.wsManualReviewed = false;
-            state.wsEditedManually = false;
-            state.wsLastTestResult = null;
-            state.wsComprehensionAnswers = [];
-          }
-          persistState();
-          renderConditionAndHints();
-          renderAgentHeader();
-          renderChat();
-          renderRightPane();
-          updateRunsCounter();
-          if (resetSession) showToast(`Открыта задача: ${payload.title || taskId}`);
-        }
-
-        renderConditionAndHints();
-        if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
-          loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
-        }
+              renderConditionAndHints();
               condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
               showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
             });
           }
         };
+
+        const wsTitleEl = Array.from(root.querySelectorAll(".ws-topbar .ft")).find((t) =>
+          t.textContent.includes("Сервис заказов: дедупликация") ||
+          t.textContent.includes("Утечка признаков") ||
+          t.textContent.includes("Очистка датасета")
+        );
+        function syncWorkspaceTopbarTitle(customTitle) {
+          if (wsTitleEl) {
+            wsTitleEl.textContent = customTitle || getActiveTaskInfo().title;
+          }
+        }
+        syncWorkspaceTopbarTitle();
+
         async function loadTaskIntoWorkspace(taskId, resetSession) {
           if (!AI || !AI.fetchTaskStarter) return;
           const payload = await AI.fetchTaskStarter(taskId);
@@ -2905,6 +2988,7 @@
             state.wsComprehensionAnswers = [];
           }
           persistState();
+          syncWorkspaceTopbarTitle(payload.title);
           renderConditionAndHints();
           renderAgentHeader();
           renderChat();
@@ -3662,6 +3746,23 @@
   }
 
   function enhanceTaskEditor(root) {
+    const info = getActiveTaskInfo();
+    root.querySelectorAll(".ft").forEach((t) => {
+      const txt = t.textContent.trim();
+      if (txt === "Оптимизация медленного запроса" || txt === "Сервис заказов: дедупликация") {
+        t.textContent = info.title;
+      } else if (txt === "Бэкенд" && t.parentElement && t.parentElement.textContent.includes("Направление")) {
+        t.textContent = info.track;
+      }
+    });
+    root.querySelectorAll(".fn-live-input").forEach((inp) => {
+      if (inp.value && inp.value.includes("Оптимизация медленного запроса")) {
+        inp.value = info.title;
+      } else if (inp.value && inp.value.length > 40) {
+        inp.value = `${info.leadDesc}\n\n${info.ruleDesc}`;
+      }
+    });
+
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!cols) return;
     const leftCol = cols.firstElementChild;
@@ -4071,15 +4172,37 @@
       row.classList.add("catalog-task-row");
       const oldPill = row.querySelector(".runnable-task-pill");
       if (oldPill) oldPill.remove();
-      row.addEventListener("click", () => {
-        if (state.wsTaskId !== meta.id) {
-          state.wsTaskId = meta.id;
-          state.wsTaskMeta = null;
-          state.wsDirty = false;
-          persistState();
-        }
-      }, true);
+      const onPick = () => selectTaskId(meta.id);
+      row.addEventListener("pointerdown", onPick, true);
+      row.addEventListener("click", onPick, true);
     });
+
+    // In 5.1 Task Bank, only orders_dedupe exists in Figma template — clone rows for the other 2 runnable tasks
+    if (screenId === "1:5172" && keptRows.length === 1) {
+      const tplRow = keptRows[0];
+      ["ml_leakage_cv", "data_cleaning"].forEach((tid) => {
+        const info = RUNNABLE_TASKS_INFO[tid];
+        if (!info) return;
+        const clone = tplRow.cloneNode(true);
+        clone.setAttribute("data-nm", `Строка / ${info.title}`);
+        clone.classList.add("catalog-task-row");
+        Array.from(clone.querySelectorAll(".ft")).forEach((t) => {
+          const s = t.textContent.trim();
+          if (s.includes("Сервис заказов: дедупликация")) t.textContent = info.title;
+          else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · 2 файла · ${info.testLabel}`;
+          else if (s === "Средняя" || s === "Лёгкая" || s === "Сложная") t.textContent = info.difficulty;
+        });
+        const onPickClone = () => {
+          selectTaskId(info.id);
+          if (appApi && appApi.navigateTo) appApi.navigateTo("1:5360");
+        };
+        clone.classList.add("is-clickable");
+        clone.addEventListener("pointerdown", () => selectTaskId(info.id), true);
+        clone.addEventListener("click", onPickClone);
+        listBox.appendChild(clone);
+        keptRows.push(clone);
+      });
+    }
 
     // Update catalog tab counters to reflect only the 3 real runnable tasks
     const tabsBar = root.querySelector('[data-nm="Вкладки"]');
@@ -4190,30 +4313,36 @@
     const leftCol = cols.children[0];
     const rightCol = cols.children[1];
 
-    // Add "Что проверяет выбранная задача" card below preview in rightCol
-    const selectedTitleEl = Array.from(rightCol.querySelectorAll(".ft")).find((t) =>
+    const previewTitleEl = Array.from(rightCol.querySelectorAll(".ft")).find((t) =>
       t.textContent.includes("Приглашение решить задачу:")
     );
-    const activeTitle = selectedTitleEl
-      ? selectedTitleEl.textContent.replace("Приглашение решить задачу:", "").trim()
-      : "Сервис заказов: дедупликация";
-    const activeTask = CAT.tasksCatalog.find((t) => activeTitle.includes(t.title)) || CAT.tasksCatalog[9];
-    if (activeTask && rightCol) {
-      const card = document.createElement("div");
-      card.className = "task-tests-card";
-      card.style.cssText = "position:relative;margin-top:322px;width:100%;";
-      card.innerHTML = `
-        <div class="task-tests-title">
-          <span>Что проверяет выбранная задача</span>
-          <span class="rt-badge info">${escapeHtml(activeTask.track)}</span>
-        </div>
-        <ul class="task-tests-list">${activeTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
-      `;
-      rightCol.style.height = "auto";
-      rightCol.appendChild(card);
+    const previewMetaEl = Array.from(rightCol.querySelectorAll(".ft")).find((t) =>
+      t.textContent.includes("Бэкенд · средняя")
+    );
+
+    const previewTestsCard = document.createElement("div");
+    previewTestsCard.className = "task-tests-card";
+    previewTestsCard.style.cssText = "position:relative;margin-top:322px;width:100%;";
+    rightCol.style.height = "auto";
+    rightCol.appendChild(previewTestsCard);
+
+    function syncInvitePreview(taskId) {
+      const info = RUNNABLE_TASKS_INFO[taskId] || RUNNABLE_TASKS_INFO.orders_dedupe;
+      const activeTask = CAT.tasksCatalog.find((t) => t.title === info.title) || CAT.tasksCatalog[9];
+      if (previewTitleEl) previewTitleEl.textContent = `Приглашение решить задачу: ${info.title}`;
+      if (previewMetaEl) previewMetaEl.textContent = info.metaLine;
+      if (activeTask) {
+        previewTestsCard.innerHTML = `
+          <div class="task-tests-title">
+            <span>Что проверяет выбранная задача</span>
+            <span class="rt-badge info">${escapeHtml(activeTask.track)}</span>
+          </div>
+          <ul class="task-tests-list">${activeTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
+        `;
+      }
     }
 
-    // Add compact smart filter inside leftCol to highlight matching tasks
+    // Keep only runnable tasks in leftCol; clone from orders_dedupe card if needed
     const RUNNABLE_TITLES = new Set([
       "Сервис заказов: дедупликация",
       "Утечка признаков в модели",
@@ -4223,11 +4352,57 @@
       const txt = ch.textContent || "";
       const isCatalogCard = CAT.tasksCatalog.some((t) => txt.includes(t.title));
       if (isCatalogCard && !Array.from(RUNNABLE_TITLES).some((rt) => txt.includes(rt))) {
-        ch.style.display = "none";
+        ch.remove();
         return false;
       }
       return isCatalogCard;
     });
+
+    if (taskCards.length === 1) {
+      const tpl = taskCards[0];
+      ["ml_leakage_cv", "data_cleaning"].forEach((tid) => {
+        const info = RUNNABLE_TASKS_INFO[tid];
+        if (!info) return;
+        const clone = tpl.cloneNode(true);
+        clone.setAttribute("data-nm", `Задача / ${info.title}`);
+        Array.from(clone.querySelectorAll(".ft")).forEach((t) => {
+          const s = t.textContent.trim();
+          if (s.includes("Сервис заказов: дедупликация")) t.textContent = info.title;
+          else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · ${info.difficulty.toLowerCase()} · ${info.testLabel}`;
+        });
+        tpl.insertAdjacentElement("afterend", clone);
+        taskCards.push(clone);
+      });
+    }
+
+    const cardTaskIds = taskCards.map((tc) => {
+      const txt = tc.textContent || "";
+      const found = Object.values(RUNNABLE_TASKS_INFO).find((info) => txt.includes(info.title));
+      return found ? found.id : "orders_dedupe";
+    });
+
+    function highlightActiveInviteCard(activeId) {
+      taskCards.forEach((tc, i) => {
+        const isAct = cardTaskIds[i] === activeId;
+        tc.style.borderColor = isAct ? "var(--t-action-primary)" : "var(--t-border-default)";
+        tc.style.borderWidth = isAct ? "2px" : "1px";
+      });
+    }
+
+    taskCards.forEach((tc, i) => {
+      tc.classList.add("is-clickable");
+      tc.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const tid = cardTaskIds[i];
+        selectTaskId(tid);
+        highlightActiveInviteCard(tid);
+        syncInvitePreview(tid);
+      });
+    });
+
+    syncInvitePreview(state.wsTaskId || "orders_dedupe");
+    highlightActiveInviteCard(state.wsTaskId || "orders_dedupe");
+
     if (taskCards.length >= 2) {
       const box = document.createElement("div");
       box.className = "smart-filter-box";
@@ -4236,7 +4411,7 @@
         <div class="smart-filter-head">
           <span class="smart-filter-title" style="font-size:12.5px;">Найти задачу по теме или навыку</span>
         </div>
-        <input id="inv-smart-inp" class="smart-filter-inp" style="height:32px;font-size:12.5px;" type="text" placeholder="Что хотите проверить: дедупликация, SQL, гонки, CSV…" />
+        <input id="inv-smart-inp" class="smart-filter-inp" style="height:32px;font-size:12.5px;" type="text" placeholder="Что хотите проверить: дедупликация, утечка, очистка, ML…" />
       `;
       leftCol.style.display = "flex";
       leftCol.style.flexDirection = "column";
@@ -4274,29 +4449,72 @@
     cols.classList.add("task-detail-cols");
     const leftCol = cols.firstElementChild;
     if (!leftCol) return;
-    const ID_TO_TITLE = {
-      orders_dedupe: "Сервис заказов: дедупликация",
-      ml_leakage_cv: "Утечка признаков в модели",
-      data_cleaning: "Очистка датасета заказов"
-    };
-    const activeTitle = ID_TO_TITLE[state.wsTaskId || "orders_dedupe"] || "Сервис заказов: дедупликация";
-    const task = CAT.tasksCatalog.find((t) => t.title === activeTitle);
-    if (!task) return;
 
-    const skillsHtml = task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("");
-    const card = document.createElement("div");
-    card.className = "task-tests-card";
-    const curH = parseFloat(leftCol.style.height) || 412;
-    card.style.cssText = `position:relative;margin-top:${curH + 16}px;width:100%;box-sizing:border-box;`;
-    card.innerHTML = `
-      <div class="task-tests-title">
-        <span>Что проверяет эта задача</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${skillsHtml}</div>
-      </div>
-      <ul class="task-tests-list">${task.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
-    `;
-    leftCol.style.height = "auto";
-    leftCol.appendChild(card);
+    const info = getActiveTaskInfo();
+    const task = CAT.tasksCatalog.find((t) => t.title === info.title);
+
+    // Sync topbar breadcrumb and left-column header to the selected task
+    root.querySelectorAll(".app-topbar .ft, .centered-topbar .ft").forEach((t) => {
+      if (t.textContent.trim() === "Сервис заказов: дедупликация") {
+        t.textContent = info.title;
+      }
+    });
+    Array.from(leftCol.querySelectorAll(".ft")).forEach((t) => {
+      const s = t.textContent.trim();
+      if (s === "Сервис заказов: дедупликация") t.textContent = info.title;
+      else if (s.startsWith("Бэкенд · средняя")) t.textContent = info.metaLine;
+    });
+
+    // Remove static Figma spec sibling (Файлы проекта / Тесты / Ограничения hardcoded to orders/dedupe.py)
+    Array.from(leftCol.children).forEach((ch) => {
+      if (ch.getAttribute("data-nm") === "Условие") return;
+      const t = ch.textContent || "";
+      if (t.includes("Файлы проекта") || t.includes("orders/dedupe.py") || t.includes("22 теста на весь проект") || t.includes("До 100 000 заказов")) {
+        ch.remove();
+      }
+    });
+
+    // Rebuild [data-nm="Условие"] cleanly in normal flex flow so any task length fits without overlap
+    const condBox = leftCol.querySelector('[data-nm="Условие"]');
+    if (condBox) {
+      condBox.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;margin-top:88px;display:flex;flex-direction:column;gap:14px;";
+      condBox.innerHTML = `
+        <p style="margin:0;font-size:15px;line-height:22px;color:var(--t-text-primary);">${escapeHtml(info.leadDesc)}</p>
+        <p style="margin:0;font-size:14.5px;line-height:22px;color:var(--t-text-secondary);">${escapeHtml(info.ruleDesc)}</p>
+        <div style="display:flex;flex-direction:column;border-top:1px solid var(--t-border-rule);margin-top:4px;">
+          <div style="display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
+            <span style="font-size:13.5px;font-weight:500;color:var(--t-text-muted);">Файлы проекта</span>
+            <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;line-height:20px;color:var(--t-text-primary);white-space:pre-line;">${escapeHtml(info.filesSummary)}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
+            <span style="font-size:13.5px;font-weight:500;color:var(--t-text-muted);">Тесты</span>
+            <span style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${escapeHtml(info.testsSummary)}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
+            <span style="font-size:13.5px;font-weight:500;color:var(--t-text-muted);">Ограничения</span>
+            <span style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${escapeHtml(info.constraintsSummary)}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    if (task) {
+      const skillsHtml = task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("");
+      const card = document.createElement("div");
+      card.className = "task-tests-card";
+      card.style.cssText = condBox
+        ? "position:relative;margin-top:16px;width:100%;box-sizing:border-box;"
+        : `position:relative;margin-top:${(parseFloat(leftCol.style.height) || 412) + 16}px;width:100%;box-sizing:border-box;`;
+      card.innerHTML = `
+        <div class="task-tests-title">
+          <span>Что проверяет эта задача</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${skillsHtml}</div>
+        </div>
+        <ul class="task-tests-list">${task.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
+      `;
+      leftCol.style.height = "auto";
+      leftCol.appendChild(card);
+    }
     cols.style.height = "auto";
   }
 
