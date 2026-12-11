@@ -33,9 +33,10 @@ from backend.auth import (
     verify_otp,
     verify_session_cookie,
 )
+from urllib.parse import parse_qs, urlparse
 from backend.grader import grade_attempt_with_llm
 from backend.llm_client import is_live_llm_provider
-from tasks.orders_dedupe.runner import run_real_tests
+from tasks.registry import get_task_payload, list_runnable_tasks, normalize_task_id, run_task_tests
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -476,27 +477,12 @@ class AppHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/ai/config":
             return self._send_json(sanitize_public_config(load_ai_config()))
+        if path == "/api/tasks":
+            return self._send_json({"ok": True, "tasks": list_runnable_tasks()})
         if path == "/api/task/starter":
-            code = STARTER_DEDUPE_FILE.read_text(encoding="utf-8") if STARTER_DEDUPE_FILE.exists() else ""
-            spec = load_task_spec()
-            public_decisions = [
-                {
-                    "id": d["id"],
-                    "title": d["title"],
-                    "question": d["question"],
-                    "options": d["options"],
-                    "required": bool(d.get("required")),
-                }
-                for d in spec.get("decisions", [])
-            ]
-            return self._send_json({
-                "ok": True,
-                "file": spec.get("file", "orders/dedupe.py"),
-                "code": code,
-                "taskProfile": spec.get("taskProfile", "debug_existing"),
-                "brief": spec.get("brief", ""),
-                "decisions": public_decisions,
-            })
+            qs = parse_qs(urlparse(self.path).query)
+            task_id = normalize_task_id((qs.get("taskId") or [None])[0])
+            return self._send_json(get_task_payload(task_id))
         return super().do_GET()
 
     def do_POST(self):
@@ -550,7 +536,8 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json(probe_lm_studio(url))
 
         if path == "/api/workspace/run-tests":
-            res = run_real_tests(body.get("code", ""))
+            task_id = normalize_task_id(body.get("taskId"))
+            res = run_task_tests(task_id, body.get("code", ""), include_hidden=False)
             return self._send_json(res)
 
         if path == "/api/ai/evaluate":
@@ -574,11 +561,12 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
         cfg = load_ai_config()
+        task_id = normalize_task_id(body.get("taskId"))
         prompt = body.get("prompt", "")
         history = body.get("history", [])
         current_code = body.get("currentCode", "")
         agent_mode = body.get("agentMode", "approve")
-        spec = load_task_spec()
+        spec = load_task_spec(task_id)
         profile = body.get("taskProfile") or spec.get("taskProfile", "debug_existing")
         user_texts = [
             str(m.get("text", "")).strip()
@@ -599,6 +587,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     agent_mode,
                     on_token=lambda t: self._sse_event("token", {"text": t}),
                     task_profile=profile,
+                    task_id=task_id,
                 )
                 self._sse_event("done", res)
                 return

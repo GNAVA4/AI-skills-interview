@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from backend.llm_client import build_llm_request, provider_display_name
+from tasks.registry import load_task_spec as _load_task_spec_from_registry
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TASK_SPEC_FILE = BASE_DIR / "tasks" / "orders_dedupe" / "task_spec.json"
@@ -43,8 +44,8 @@ MODE_LABELS = {
 }
 
 
-def load_task_spec() -> dict:
-    return json.loads(TASK_SPEC_FILE.read_text(encoding="utf-8"))
+def load_task_spec(task_id: str | None = None) -> dict:
+    return _load_task_spec_from_registry(task_id)
 
 
 def applicable_decisions(spec: dict, profile: str) -> list[dict]:
@@ -226,8 +227,9 @@ def run_assistant_turn(
     agent_mode: str = "approve",
     on_token: Callable[[str], None] | None = None,
     task_profile: str | None = None,
+    task_id: str | None = None,
 ) -> dict:
-    spec = load_task_spec()
+    spec = load_task_spec(task_id)
     profile = task_profile or spec.get("taskProfile", "debug_existing")
 
     user_texts = [

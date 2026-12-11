@@ -209,14 +209,21 @@
     };
   }
 
-  async function streamChat({ prompt, history, currentCode, agentMode, onToken, onDone }) {
+  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, onToken, onDone }) {
     // 1. Primary path: talk to local Python backend POST /api/ai/chat (SSE)!
     if (isHttp) {
       try {
         const res = await fetch("/api/ai/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, history, currentCode, agentMode })
+          body: JSON.stringify({
+            taskId: taskId || "orders_dedupe",
+            taskProfile: taskProfile || undefined,
+            prompt,
+            history,
+            currentCode,
+            agentMode
+          })
         });
         if (res.ok && res.body) {
           backendOnline = true;
@@ -273,13 +280,41 @@
     });
   }
 
-  async function runTestsBackend(code) {
+  async function fetchTasksList() {
+    if (isHttp) {
+      try {
+        const res = await fetch("/api/tasks");
+        if (res.ok) {
+          backendOnline = true;
+          const data = await res.json();
+          return Array.isArray(data.tasks) ? data.tasks : [];
+        }
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  async function fetchTaskStarter(taskId) {
+    if (isHttp) {
+      try {
+        const q = taskId ? `?taskId=${encodeURIComponent(taskId)}` : "";
+        const res = await fetch(`/api/task/starter${q}`);
+        if (res.ok) {
+          backendOnline = true;
+          return await res.json();
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  async function runTestsBackend(code, taskId) {
     if (isHttp) {
       try {
         const res = await fetch("/api/workspace/run-tests", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code })
+          body: JSON.stringify({ code, taskId: taskId || "orders_dedupe" })
         });
         if (res.ok) {
           backendOnline = true;
@@ -299,6 +334,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            taskId: wsState.taskId || "orders_dedupe",
             taskProfile: wsState.taskProfile || "debug_existing",
             code: wsState.code,
             messages: wsState.messages || [],
@@ -311,7 +347,8 @@
             manualReviewed: Boolean(wsState.manualReviewed),
             diffsReviewed: wsState.diffsReviewed || (wsState.manualReviewed ? 1 : 0),
             editedCodeManually: Boolean(wsState.editedCodeManually),
-            manualEdits: wsState.manualEdits || (wsState.editedCodeManually ? 1 : 0)
+            manualEdits: wsState.manualEdits || (wsState.editedCodeManually ? 1 : 0),
+            comprehensionAnswers: Array.isArray(wsState.comprehensionAnswers) ? wsState.comprehensionAnswers : []
           })
         });
         if (res.ok) {
@@ -332,6 +369,8 @@
     saveConfig,
     syncBackendConfig,
     testLMStudioConnection,
+    fetchTasksList,
+    fetchTaskStarter,
     evaluateDedupeCode,
     runTestsBackend,
     computeAttemptEvaluation,

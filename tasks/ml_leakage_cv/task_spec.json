@@ -1,0 +1,134 @@
+{
+  "id": "ml_leakage_cv",
+  "title": "Утечка признаков в модели",
+  "track": "Данные и ML",
+  "difficulty": "Сложная",
+  "file": "ml/validation.py",
+  "taskProfile": "debug_existing",
+  "metricProfile": "ml_data",
+  "publicApi": {
+    "function": "evaluate_churn_pipeline",
+    "params": ["records", "n_splits"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "data_quality": [
+      "test_temporal_order_in_folds_symptom",
+      "test_excludes_post_churn_refund_leakage_feature",
+      "test_no_scaler_leakage_from_future_validation_fold",
+      "test_expanding_window_train_sizes_grow",
+      "test_strictly_chronological_val_windows",
+      "test_honest_auc_without_leakage_is_realistic"
+    ],
+    "edge_case": [
+      "test_empty_records_safe",
+      "test_unseen_category_in_validation_fold_handled",
+      "test_zero_variance_numeric_feature_no_crash",
+      "test_does_not_mutate_input_records",
+      "test_deterministic_results_across_runs"
+    ]
+  },
+  "brief": "Команда ML собрала пайплайн оценки модели оттока клиентов (ml/validation.py), но на продакшене качество резко ниже, чем на оффлайн-валидации. В коде есть проблемы с утечкой данных (data leakage) и схемой валидации. Нужно найти и устранить все источники утечки, построить корректную временную кросс-валидацию и сохранить контракт функции evaluate_churn_pipeline(records, n_splits=3). Во время работы доступны только 3 базовых smoke-теста; полная проверка на утечки и краевые случаи запускается при сдаче.",
+  "decisions": [
+    {
+      "id": "leakage_feature",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Утечка в признаках (target leakage)",
+      "question": "Какой признак в NUMERIC_FEATURES является утечкой будущего и как с ним поступить?",
+      "options": [
+        "Удалить post_churn_refund из признаков — возврат возникает только после оттока",
+        "Оставить post_churn_refund, но стандартизировать внутри фолда",
+        "Заменить post_churn_refund на бинарный флаг > 0"
+      ],
+      "signals": [
+        "post_churn_refund",
+        "возврат",
+        "утечк\\w*\\s+признак",
+        "target\\s*leak",
+        "убрать\\s+post_churn",
+        "удал\\w*\\s+post_churn"
+      ]
+    },
+    {
+      "id": "temporal_split",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Схема разбиения (CV split)",
+      "question": "Как разбивать записи на train и validation фолды?",
+      "options": [
+        "Отсортировать по event_date и использовать expanding window (train = прошлое, val = следующее окно)",
+        "Оставить random shuffle K-fold с фиксированным seed",
+        "Разбить по customer_id без учёта event_date"
+      ],
+      "signals": [
+        "event_date",
+        "expanding",
+        "временн\\w*\\s+(разбиен|сплит|валидац|окн)",
+        "time\\s*-?\\s*series",
+        "хронолог",
+        "сортир\\w*\\s+по\\s+дат",
+        "прошло\\w*.{0,25}будущ",
+        "без\\s+shuffle|убрать\\s+shuffle"
+      ]
+    },
+    {
+      "id": "fit_inside_fold",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Изоляция препроцессинга (fit/transform)",
+      "question": "Где должны обучаться импьютер, z-score скейлер и target encoding?",
+      "options": [
+        "Строго внутри каждого фолда только на train_rows, затем transform на train и val",
+        "Один раз на всём датасете до цикла фолдов",
+        "Скейлер внутри фолда, а target encoding на всём датасете"
+      ],
+      "signals": [
+        "внутри\\s+фолд",
+        "только\\s+на\\s+train",
+        "на\\s+train_rows",
+        "fit.{0,25}train",
+        "скейлер.{0,30}фолд",
+        "target\\s*encod.{0,30}train",
+        "изолир\\w*\\s+(препроцесс|скейлер|fit)"
+      ]
+    },
+    {
+      "id": "unseen_category_and_zero_std",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Новые категории и нулевая дисперсия",
+      "question": "Как обрабатывать неизвестный plan в val и признак с std == 0?",
+      "options": [
+        "Неизвестный plan → глобальное среднее churned на train; std == 0 → 0.0",
+        "Бросать KeyError / ZeroDivisionError",
+        "Кодировать неизвестный plan нулём"
+      ],
+      "signals": [
+        "неизвестн\\w*\\s+категор",
+        "unseen",
+        "prior|глобальн\\w*\\s+средн",
+        "\\.get\\(",
+        "std\\s*==\\s*0|нулев\\w*\\s+дисперс"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["validation.py", "ml/", "evaluate_churn_pipeline"],
+    "constraintKeywords": ["event_date", "post_churn_refund", "train", "фолд", "leakage", "утечк", "expanding", "временн", "target", "скейлер", "не мутир"],
+    "edgeKeywords": ["unseen", "категор", "none", "пуст", "std", "дисперс", "провер", "тест", "пример", "инвариант", "мутац"],
+    "understandingKeywords": ["leakage", "утечк", "look-ahead", "будущ", "почему", "объясн", "компромисс", "дисперс", "prior", "expanding", "overfit", "переобуч"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_leakage_mechanism",
+      "question": "Почему обучение StandardScaler и Target Encoding до разбиения на фолды искажает оффлайн-метрику, даже если модель не видит целевую переменную val напрямую?",
+      "rubric": "Упоминает утечку распределения/статистик (mean/std/средний таргет) из val в train и оптимистичное смещение CV относительно продакшена."
+    },
+    {
+      "id": "q_unseen_plan",
+      "question": "Что произойдёт в вашем коде на продакшене, если появится новый тариф `plan = 'enterprise_vip'`, которого не было в обучающем окне?",
+      "rubric": "Объясняет fallback (глобальный prior train или сглаживание), отсутствие KeyError."
+    }
+  ]
+}

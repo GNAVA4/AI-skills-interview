@@ -17,6 +17,9 @@
     ],
     rubricThreshold: 75,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
+    wsTaskId: "orders_dedupe",
+    wsTaskMeta: null,
+    wsComprehensionAnswers: [],
     wsMessages: [],
     wsCode: CAT.workspace.files[0].code,
     wsLog: [],
@@ -1591,16 +1594,28 @@
     let cbData = null;
 
     if (isTraining) {
+      const evalTests =
+        state.wsLastEvaluation &&
+        state.wsLastEvaluation.testResult &&
+        Array.isArray(state.wsLastEvaluation.testResult.tests) &&
+        state.wsLastEvaluation.testResult.tests.length
+          ? state.wsLastEvaluation.testResult
+          : null;
       const liveTests =
+        evalTests ||
         (state.wsLastTestResult && Array.isArray(state.wsLastTestResult.tests) && state.wsLastTestResult.tests.length && state.wsLastTestResult) ||
         (state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.tests) && state.wsLastEvaluation.tests.length && state.wsLastEvaluation) ||
         null;
       if (liveTests) {
         const metaMap = CAT.codeBehaviorTestMeta || {};
+        const hasHiddenTier = liveTests.tests.some((t) => Boolean(t.hidden));
         const groupsOrder = [];
         const groupsMap = {};
         liveTests.tests.forEach((t) => {
-          const m = metaMap[t.name] || { group: "Автотесты проекта", desc: t.name };
+          const m = metaMap[t.name] || {
+            group: hasHiddenTier ? (t.hidden ? "Скрытые проверки при сдаче" : "Видимые smoke-тесты") : "Автотесты проекта",
+            desc: t.name
+          };
           if (!groupsMap[m.group]) {
             groupsMap[m.group] = { name: m.group, tests: [] };
             groupsOrder.push(groupsMap[m.group]);
@@ -1750,6 +1765,26 @@
     else content.appendChild(card);
 
     renderCB();
+
+    // Render post-submission code comprehension answers if present on training report
+    if (isTraining && state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.comprehensionAnswers) && state.wsLastEvaluation.comprehensionAnswers.length) {
+      const qaCard = document.createElement("div");
+      qaCard.className = "cb-card";
+      qaCard.style.cssText = "position:relative;left:auto;top:auto;width:1126px;margin-top:16px;padding:18px 22px;";
+      const itemsHtml = state.wsLastEvaluation.comprehensionAnswers
+        .map((a, idx) => `
+          <div style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);margin-top:10px;">
+            <div style="font-size:13px;font-weight:600;color:var(--t-text-primary);">${idx + 1}. ${escapeHtml(a.question || "")}</div>
+            <div style="font-size:13px;color:var(--t-text-secondary);margin-top:6px;white-space:pre-wrap;">${escapeHtml(a.answer || "— (вопрос пропущен)")}</div>
+          </div>`)
+        .join("");
+      qaCard.innerHTML = `
+        <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Ответы на вопросы по коду</div>
+        <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:2px;">Учтены при оценке метрики «Понимание решения»</div>
+        ${itemsHtml}
+      `;
+      card.insertAdjacentElement("afterend", qaCard);
+    }
   }
 
   // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 2.5 / 65:10492 / 3.5) ===
@@ -1972,7 +2007,7 @@
     async function runTestsSuite(fromAgent) {
       showToast("⏳ Запуск реальных Python-тестов...");
       const ev = AI.runTestsBackend
-        ? await AI.runTestsBackend(state.wsCode)
+        ? await AI.runTestsBackend(state.wsCode, state.wsTaskId || "orders_dedupe")
         : AI.evaluateDedupeCode(state.wsCode);
       state.wsLastTestResult = ev;
       state.wsRuns++;
@@ -2273,6 +2308,8 @@
       const streamTxt = streamBox.querySelector("#ws-stream-txt");
 
       await AI.streamChat({
+        taskId: state.wsTaskId || "orders_dedupe",
+        taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
         prompt: clean,
         history: state.wsMessages.slice(0, -1),
         currentCode: state.wsCode,
@@ -2305,10 +2342,12 @@
             };
           }
 
+          const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || "orders/dedupe.py";
+          const activeTestFile = (state.wsTaskMeta && state.wsTaskMeta.testFile) || "tests/test_dedupe.py";
           if (res.code && state.wsAgentMode === "approve") {
             aiMsg.agentTools.push(
-              { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
-              { tool: "edit_file", target: "orders/dedupe.py", status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code }
+              { tool: "read_file", target: activeFileName, status: "applied", summary: "Прочитан текущий файл" },
+              { tool: "edit_file", target: activeFileName, status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code }
             );
           } else if (res.code && state.wsAgentMode === "auto") {
             applyCodePatch(res.code, null, "Авто-агент");
@@ -2316,9 +2355,9 @@
             aiMsg.inserted = true;
             aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? `✓ Авто-агент: тесты ${testEv.passed}/${testEv.total}` : `⚠ Авто-агент: ${testEv.passed}/${testEv.total}` };
             aiMsg.agentTools.push(
-              { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
-              { tool: "edit_file", target: "orders/dedupe.py", status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
-              { tool: "run_tests", target: "pytest tests/test_dedupe.py", status: testEv.allPassed ? "applied" : "failed", summary: `${testEv.passed}/${testEv.total} · ${testEv.duration}` }
+              { tool: "read_file", target: activeFileName, status: "applied", summary: "Прочитан текущий файл" },
+              { tool: "edit_file", target: activeFileName, status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
+              { tool: "run_tests", target: `pytest ${activeTestFile}`, status: testEv.allPassed ? "applied" : "failed", summary: `${testEv.passed}/${testEv.total} · ${testEv.duration}` }
             );
           }
 
@@ -2377,9 +2416,14 @@
       view.className = "ws-pane-view";
 
       if (state.wsActiveTab === "files") {
+        const taskFiles =
+          (state.wsTaskMeta && Array.isArray(state.wsTaskMeta.files) && state.wsTaskMeta.files.length)
+            ? state.wsTaskMeta.files
+            : CAT.workspace.files;
+        if (state.wsActiveFile >= taskFiles.length) state.wsActiveFile = 0;
         const tabs = document.createElement("div");
         tabs.className = "ws-file-tabs";
-        CAT.workspace.files.forEach((f, idx) => {
+        taskFiles.forEach((f, idx) => {
           const b = document.createElement("button");
           b.className = "ws-file-tab" + (state.wsActiveFile === idx ? " active" : "");
           b.textContent = f.name + (idx === 0 ? " ✎" : "");
@@ -2393,7 +2437,7 @@
         view.appendChild(tabs);
 
         const isMain = state.wsActiveFile === 0;
-        const activeF = CAT.workspace.files[state.wsActiveFile] || CAT.workspace.files[0];
+        const activeF = taskFiles[state.wsActiveFile] || taskFiles[0];
         const edWrap = document.createElement("div");
         edWrap.className = "ws-editor-wrap";
         edWrap.innerHTML = `
@@ -2419,11 +2463,11 @@
           });
           edWrap.querySelector("#ws-reset-code").addEventListener("click", (e) => {
             e.stopPropagation();
-            state.wsCode = CAT.workspace.files[0].code;
+            state.wsCode = taskFiles[0].code;
             state.wsLastTestResult = null;
             persistState();
             renderRightPane();
-            showToast("Код orders/dedupe.py сброшен");
+            showToast(`Код ${activeF.name} сброшен`);
           });
         }
         edWrap.querySelector("#ws-copy-code").addEventListener("click", (e) => {
@@ -2435,10 +2479,12 @@
       } else if (state.wsActiveTab === "tests") {
         const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
         const col = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
+        const curFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || "orders/dedupe.py";
+        const isSmokeMode = state.wsTaskMeta && state.wsTaskMeta.testVisibility === "smoke_plus_hidden";
         view.innerHTML = `
           <div>
             <div style="font-size:28px;line-height:32px;font-weight:600;color:${col};">${ev.passed} из ${ev.total}</div>
-            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.allPassed ? "Все тесты проекта прошли" : "Есть падения — исправьте orders/dedupe.py и перезапустите"} · ${ev.duration}</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.allPassed ? (isSmokeMode ? "Базовые smoke-тесты прошли · скрытые проверки запустятся при сдаче" : "Все тесты проекта прошли") : `Есть падения — исправьте ${escapeHtml(curFileName)} и перезапустите`} · ${ev.duration}</div>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col};margin-top:4px;">${escapeHtml(ev.failedSummary)}</div>
           </div>
         `;
@@ -2521,15 +2567,22 @@
             )
             .join("");
 
-          const dedupeTask = (CAT.tasksCatalog || []).find((t) => t.title === "Сервис заказов: дедупликация");
-          const whatHtml = dedupeTask
+          const RUNNABLE_TASKS = [
+            { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)", catalogTitle: "Сервис заказов: дедупликация" },
+            { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)", catalogTitle: "Утечка признаков в модели" },
+            { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)", catalogTitle: "Очистка датасета заказов" }
+          ];
+          const curTaskId = state.wsTaskId || "orders_dedupe";
+          const curTaskInfo = RUNNABLE_TASKS.find((t) => t.id === curTaskId) || RUNNABLE_TASKS[0];
+          const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.catalogTitle);
+          const whatHtml = activeCatalogTask
             ? `<details class="task-tests-card" style="padding:10px 12px;">
                 <summary class="task-tests-title" style="cursor:pointer;font-size:13.5px;list-style:none;">
                   <span>Что проверяет эта задача</span>
                   <span style="font-size:11.5px;color:var(--t-text-muted);font-weight:500;">▾</span>
                 </summary>
                 <ul class="task-tests-list" style="margin-top:8px;font-size:12.5px;line-height:18px;padding-left:16px;">
-                  ${dedupeTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
+                  ${activeCatalogTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
                 </ul>
               </details>`
             : "";
@@ -2544,16 +2597,40 @@
               <div class="ws-hint-foot">Подсказки в обучении помогают пошагово разобрать подход к задаче.</div>`
             : "";
 
+          const taskMeta = state.wsTaskMeta && state.wsTaskMeta.taskId === curTaskId ? state.wsTaskMeta : null;
+          const briefHtml = taskMeta && taskMeta.brief
+            ? `<p class="ws-cond-desc">${escapeHtml(taskMeta.brief)}</p>
+               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(taskMeta.file || "")}</code> · Профиль: <code>${escapeHtml(taskMeta.taskProfile || "debug_existing")}</code></p>`
+            : `<p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
+               <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>`;
+
+          const switcherHtml = !guidedStep
+            ? `<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
+                <label for="ws-task-select" style="font-size:11.5px;font-weight:600;color:var(--t-text-muted);text-transform:uppercase;letter-spacing:0.03em;">Активная задача</label>
+                <select id="ws-task-select" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--t-border-rule);background:var(--t-bg-raised);color:var(--t-text-primary);font-size:12.5px;font-family:inherit;cursor:pointer;">
+                  ${RUNNABLE_TASKS.map((t) => `<option value="${t.id}" ${t.id === curTaskId ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
+                </select>
+              </div>`
+            : "";
+
           bodyCond.className = "ws-cond-flow";
           bodyCond.style.top = "48px";
           bodyCond.style.left = "0";
           bodyCond.style.width = "100%";
           bodyCond.innerHTML = `
-            <p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
-            <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>
+            ${switcherHtml}
+            ${briefHtml}
             ${whatHtml}
             ${hintsSectionHtml}
           `;
+          const taskSel = bodyCond.querySelector("#ws-task-select");
+          if (taskSel) {
+            taskSel.addEventListener("change", async () => {
+              const nextId = taskSel.value;
+              if (!nextId || nextId === state.wsTaskId) return;
+              await loadTaskIntoWorkspace(nextId, true);
+            });
+          }
           const btn = bodyCond.querySelector("#ws-open-hint-btn");
           if (btn && left > 0) {
             btn.addEventListener("click", (e) => {
@@ -2561,13 +2638,79 @@
               state.wsHintIdx = shownCount + 1;
               state.wsDirty = true;
               persistState();
-              renderConditionAndHints();
+              async function loadTaskIntoWorkspace(taskId, resetSession) {
+          if (!AI || !AI.fetchTaskStarter) return;
+          const payload = await AI.fetchTaskStarter(taskId);
+          if (!payload || !payload.ok) return;
+          state.wsTaskId = payload.taskId || taskId;
+          state.wsTaskMeta = payload;
+          if (resetSession || !state.wsDirty) {
+            state.wsCode = payload.code || "";
+            state.wsMessages = [];
+            state.wsLog = [];
+            state.wsRuns = 0;
+            state.wsTokens = { input: 0, output: 0 };
+            state.wsHintIdx = 1;
+            state.wsActiveFile = 0;
+            state.wsDirty = false;
+            state.wsVerifiedBeforeInsert = false;
+            state.wsManualReviewed = false;
+            state.wsEditedManually = false;
+            state.wsLastTestResult = null;
+            state.wsComprehensionAnswers = [];
+          }
+          persistState();
+          renderConditionAndHints();
+          renderAgentHeader();
+          renderChat();
+          renderRightPane();
+          updateRunsCounter();
+          if (resetSession) showToast(`Открыта задача: ${payload.title || taskId}`);
+        }
+
+        renderConditionAndHints();
+        if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
+          loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
+        }
               condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
               showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
             });
           }
         };
+        async function loadTaskIntoWorkspace(taskId, resetSession) {
+          if (!AI || !AI.fetchTaskStarter) return;
+          const payload = await AI.fetchTaskStarter(taskId);
+          if (!payload || !payload.ok) return;
+          state.wsTaskId = payload.taskId || taskId;
+          state.wsTaskMeta = payload;
+          if (resetSession || !state.wsDirty) {
+            state.wsCode = payload.code || "";
+            state.wsMessages = [];
+            state.wsLog = [];
+            state.wsRuns = 0;
+            state.wsTokens = { input: 0, output: 0 };
+            state.wsHintIdx = 1;
+            state.wsActiveFile = 0;
+            state.wsDirty = false;
+            state.wsVerifiedBeforeInsert = false;
+            state.wsManualReviewed = false;
+            state.wsEditedManually = false;
+            state.wsLastTestResult = null;
+            state.wsComprehensionAnswers = [];
+          }
+          persistState();
+          renderConditionAndHints();
+          renderAgentHeader();
+          renderChat();
+          renderRightPane();
+          updateRunsCounter();
+          if (resetSession) showToast(`Открыта задача: ${payload.title || taskId}`);
+        }
+
         renderConditionAndHints();
+        if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
+          loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
+        }
       }
 
       const collapseBtn = condPanel.querySelector('[data-nm="Кнопка / Свернуть"]');
@@ -3484,19 +3627,81 @@
     renderCmdK();
   }
 
+  function openComprehensionModal(questions) {
+    return new Promise((resolve) => {
+      const bd = document.createElement("div");
+      bd.className = "proto-modal-backdrop open";
+      bd.style.zIndex = "10002";
+      const qHtml = questions
+        .map(
+          (q, idx) => `
+          <div style="margin-top:14px;">
+            <label style="display:block;font-size:13.5px;font-weight:600;color:var(--t-text-primary);margin-bottom:6px;">
+              ${idx + 1}. ${escapeHtml(q.question)}
+            </label>
+            <textarea class="ws-composer-ta" data-cq-id="${escapeHtml(q.id)}" rows="3" style="width:100%;box-sizing:border-box;border:1px solid var(--t-border-rule);border-radius:8px;padding:8px 10px;background:var(--t-bg-raised);color:var(--t-text-primary);font-size:13px;" placeholder="Коротко своими словами (1–3 предложения)…"></textarea>
+          </div>`
+        )
+        .join("");
+      bd.innerHTML = `
+        <div class="proto-modal-card" style="max-width:620px;width:92vw;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Вопросы по вашему решению</div>
+            <button type="button" class="proto-modal-close" id="cq-close">✕</button>
+          </div>
+          <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">
+            Ответьте коротко перед финальной проверкой (включая скрытые тесты). Ответы напрямую влияют на метрику «Понимание решения».
+          </div>
+          ${qHtml}
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px;">
+            <button type="button" class="ws-btn-sm-ghost" id="cq-skip">Пропустить и сдать</button>
+            <button type="button" class="ws-send-btn" id="cq-submit">Отправить на проверку →</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(bd);
+      const collect = (skipped) => {
+        const answers = questions.map((q) => {
+          const ta = bd.querySelector(`[data-cq-id="${CSS.escape(q.id)}"]`);
+          return { id: q.id, question: q.question, answer: skipped ? "" : (ta ? ta.value.trim() : "") };
+        });
+        bd.remove();
+        resolve(answers);
+      };
+      bd.querySelector("#cq-submit").addEventListener("click", () => collect(false));
+      bd.querySelector("#cq-skip").addEventListener("click", () => collect(true));
+      bd.querySelector("#cq-close").addEventListener("click", () => {
+        bd.remove();
+        resolve(null);
+      });
+    });
+  }
+
   let evalInFlight = false;
 
-  // Smooth calculation loader + REAL backend Qwen 3.6 Hybrid Grader when finishing training!
+  // Smooth calculation loader + Post-submission comprehension Q&A + REAL backend Qwen 3.6 Hybrid Grader!
   async function runWithAnalysisLoader(targetScreenId) {
     if (evalInFlight) return;
     const loader = document.getElementById("calc-loader");
     if (!appApi) return;
+
+    const isEvalTarget = targetScreenId === "1:2542" || targetScreenId === "99:15900";
+    let compAnswers = state.wsComprehensionAnswers || [];
+    if (isEvalTarget && state.wsTaskMeta && Array.isArray(state.wsTaskMeta.comprehensionQuestions) && state.wsTaskMeta.comprehensionQuestions.length) {
+      const answered = await openComprehensionModal(state.wsTaskMeta.comprehensionQuestions);
+      if (answered === null) return; // User cancelled modal
+      compAnswers = answered;
+      state.wsComprehensionAnswers = compAnswers;
+      persistState();
+    }
+
     evalInFlight = true;
     if (loader) loader.classList.add("open");
     try {
-      if ((targetScreenId === "1:2542" || targetScreenId === "99:15900") && AI && AI.evaluateAttemptBackend) {
+      if (isEvalTarget && AI && AI.evaluateAttemptBackend) {
         const res = await AI.evaluateAttemptBackend({
-          taskProfile: "debug_existing",
+          taskId: state.wsTaskId || "orders_dedupe",
+          taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
           code: state.wsCode,
           messages: state.wsMessages,
           log: state.wsLog,
@@ -3508,7 +3713,8 @@
           manualReviewed: state.wsManualReviewed,
           diffsReviewed: state.wsManualReviewed ? 1 : 0,
           editedCodeManually: state.wsEditedManually,
-          manualEdits: state.wsEditedManually ? 1 : 0
+          manualEdits: state.wsEditedManually ? 1 : 0,
+          comprehensionAnswers: compAnswers
         });
         state.wsLastEvaluation = res;
         persistState();
@@ -3657,6 +3863,28 @@
     if (!listBox) return;
 
     root.dataset.smartCatalogBound = "1";
+
+    // Bind runnable catalog rows so clicking them selects the matching backend task
+    const TITLE_TO_TASK_ID = {
+      "Сервис заказов: дедупликация": "orders_dedupe",
+      "Утечка признаков в модели": "ml_leakage_cv",
+      "Очистка датасета заказов": "data_cleaning"
+    };
+    rows.forEach((row) => {
+      const txt = row.textContent || "";
+      const matchedEntry = Object.entries(TITLE_TO_TASK_ID).find(([title]) => txt.includes(title));
+      if (matchedEntry) {
+        row.addEventListener("click", () => {
+          const nextId = matchedEntry[1];
+          if (state.wsTaskId !== nextId) {
+            state.wsTaskId = nextId;
+            state.wsTaskMeta = null;
+            state.wsDirty = false;
+            persistState();
+          }
+        }, true);
+      }
+    });
 
     // Keep listBox as clean vertical flow so silent semantic filtering & re-ordering never overlap
     listBox.style.height = "auto";
