@@ -1,7 +1,16 @@
 {
   "id": "orders_dedupe",
+  "title": "Сервис заказов: дедупликация",
+  "track": "Бэкенд",
+  "difficulty": "Средняя",
   "file": "orders/dedupe.py",
   "taskProfile": "debug_existing",
+  "metricProfile": "core_6",
+  "publicApi": {
+    "function": "deduplicate_orders",
+    "params": ["orders"]
+  },
+  "testVisibility": "all_visible",
   "brief": "В сервисе заказов из-за ретраев клиента приходят дубликаты. Дубликатом считается заказ того же user_id на тот же sku в пределах одной календарной минуты (created_at — ISO-8601 строка UTC, например 2026-10-15T12:04:10Z). Нужно оставлять первый заказ, сохранять исходный порядок и не мутировать входной список. Сейчас часть тестов tests/test_dedupe.py падает.",
   "decisions": [
     {
@@ -96,6 +105,24 @@
         "не\\s+трогай",
         "сигнатур"
       ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["dedupe.py", "orders/", "deduplicate_orders"],
+    "constraintKeywords": ["порядок", "первый", "api", "сигнатур", "не мутир", "гранич", "крайн", "пуст", "none", "o(n)", "сложност", "минут", "[:16]"],
+    "edgeKeywords": ["гранич", "крайн", "пуст", "none", "59", "00", "пример", "провер", "тест", "таймзон", "timezone", "utc"],
+    "understandingKeywords": ["сложност", "o(n)", "почему", "объясн", "компромисс", "таймзон", "рефактор", "_order_key", "инвариант"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_timezone_slice",
+      "question": "В каком случае срез `created_at[:16]` сломается в продакшене, даже если все текущие тесты зелёные?",
+      "rubric": "Смешанные часовые пояса (+03:00 vs Z), нестандартная длина строки или created_at = None."
+    },
+    {
+      "id": "q_complexity_set",
+      "question": "Какова временная сложность вашего решения на 100 000 заказов и что произойдёт, если заменить `set` на `list` для `seen`?",
+      "rubric": "O(n) с set; замена на list деградирует до O(n^2)."
     }
   ]
 }

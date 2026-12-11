@@ -16,7 +16,11 @@
       { name: "Потребление токенов", weight: 10 }
     ],
     rubricThreshold: 75,
+    useCustomRubric: false,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
+    wsTaskId: "orders_dedupe",
+    wsTaskMeta: null,
+    wsComprehensionAnswers: [],
     wsMessages: [],
     wsCode: CAT.workspace.files[0].code,
     wsLog: [],
@@ -25,6 +29,8 @@
     wsHintIdx: 1,
     wsActiveTab: "tests",
     wsActiveFile: 0,
+    wsOpenFolders: {},
+    wsExplorerOpen: true,
     wsCollapsed: false,
     wsDirty: false,
     wsVerifiedBeforeInsert: false,
@@ -720,7 +726,7 @@
 
     const card = document.createElement("div");
     card.className = "radar-hero-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;min-height:272px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;min-height:272px;";
 
     const tokObj = report.tokens || state.wsTokens || { input: 2610, output: 1230 };
     const tokTotal = (tokObj.total || (tokObj.input + tokObj.output)).toLocaleString("ru-RU");
@@ -795,7 +801,7 @@
 
     const card = document.createElement("div");
     card.className = "report-transcript-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;";
 
     let filter = "all";
 
@@ -1077,7 +1083,8 @@
       ch.style.position = "relative";
       ch.style.left = "auto";
       ch.style.top = "auto";
-      ch.style.width = "1126px";
+      ch.style.width = "100%";
+      ch.style.maxWidth = "1126px";
     });
 
     const db = CAT.candidateDatabase || CAT.comparisonCandidates || [];
@@ -1097,8 +1104,8 @@
     }
 
     const card = document.createElement("div");
-    card.className = "radar-hero-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;min-height:304px;grid-template-columns:1fr 490px;";
+    card.className = "radar-hero-card is-comparison";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;min-height:304px;";
 
     const tableCard = document.createElement("div");
     tableCard.className = "cmp-table-card";
@@ -1428,7 +1435,8 @@
       ch.style.position = "relative";
       ch.style.left = "auto";
       ch.style.top = "auto";
-      ch.style.width = "1126px";
+      ch.style.width = "100%";
+      ch.style.maxWidth = "1126px";
     });
 
     // Deduplicate "Что сдал кандидат / Диалог и код" on 4.3 (keep only "Полный чат с ИИ-помощником")
@@ -1439,8 +1447,7 @@
       }
     }
 
-    cols.classList.add("report-flow-cols");
-    cols.style.gridTemplateColumns = is43 ? "782px 320px" : "551px 551px";
+    cols.classList.add("report-flow-cols", is43 ? "is-43" : "is-24");
 
     Array.from(cols.children).forEach((colEl) => {
       colEl.classList.add("report-flow-col");
@@ -1539,6 +1546,21 @@
       // Remove old static Figma details block & inject rich per-criterion details
       Array.from(row.children).slice(1).forEach((c) => c.remove());
 
+      let doneCount = 0;
+      let partialCount = 0;
+      let missedCount = 0;
+      critArr.forEach((c) => {
+        if (c.status === "done") doneCount++;
+        else if (c.status === "partial") partialCount++;
+        else missedCount++;
+      });
+
+      const chipsParts = [];
+      if (doneCount) chipsParts.push(`<span class="sk-chip-done">${doneCount} ✓</span>`);
+      if (partialCount) chipsParts.push(`<span class="sk-chip-partial">${partialCount} ◐</span>`);
+      if (missedCount) chipsParts.push(`<span class="sk-chip-missed">${missedCount} ✕</span>`);
+      const chipsHtml = chipsParts.join(`<span class="sk-chip-sep">·</span>`);
+
       const critHtml = critArr.length
         ? `<div class="sk-crit-list">
             ${critArr
@@ -1554,16 +1576,69 @@
         ? `<div class="sk-evidence-box"><b>Факт из сессии:</b> ${fmtText(ax.evidence)}</div>`
         : "";
       const whyHtml = whyText
-        ? `<div class="sk-why-box"><b>Вывод:</b> ${fmtText(whyText)}</div>`
+        ? `<div class="sk-why-clean">${fmtText(whyText)}</div>`
         : "";
       const todoPrefix = is43 ? "Вопрос на интервью:" : "Что улучшить:";
       const todoHtml = todoText
-        ? `<div class="sk-todo-box"><b>${todoPrefix}</b> ${fmtText(todoText)}</div>`
+        ? `<div class="sk-takeaway-line"><b>${todoPrefix}</b> ${fmtText(todoText)}</div>`
+        : "";
+
+      const hasDeepDetails = Boolean(critHtml || evHtml);
+      const deepWrapHtml = hasDeepDetails
+        ? `<div class="sk-detail-wrap">
+            <button type="button" class="sk-detail-toggle" aria-expanded="false">
+              <span class="sk-detail-toggle-label">Детальный разбор</span>
+              ${chipsHtml ? `<span class="sk-detail-chips">${chipsHtml}</span>` : ""}
+              <span class="sk-detail-chev">${chevronSvg}</span>
+            </button>
+            <div class="sk-detail-panel" style="display:none;">
+              <div class="sk-detail-panel-head">
+                <span class="sk-detail-panel-title">Критерии и факты сессии</span>
+                <button type="button" class="sk-detail-close">Свернуть</button>
+              </div>
+              ${critHtml}
+              ${evHtml}
+            </div>
+          </div>`
         : "";
 
       const details = document.createElement("div");
       details.className = "skill-rich-details";
-      details.innerHTML = `${critHtml}${evHtml}${whyHtml}${todoHtml}`;
+      details.innerHTML = `${whyHtml}${todoHtml}${deepWrapHtml}`;
+      details.addEventListener("click", (e) => e.stopPropagation());
+
+      if (hasDeepDetails) {
+        const detWrap = details.querySelector(".sk-detail-wrap");
+        const detToggle = details.querySelector(".sk-detail-toggle");
+        const detToggleLbl = details.querySelector(".sk-detail-toggle-label");
+        const detPanel = details.querySelector(".sk-detail-panel");
+        const detClose = details.querySelector(".sk-detail-close");
+
+        const setDetailOpen = (open) => {
+          if (!detWrap || !detPanel || !detToggle) return;
+          detWrap.classList.toggle("is-detail-open", open);
+          detToggle.setAttribute("aria-expanded", open ? "true" : "false");
+          if (detToggleLbl) {
+            detToggleLbl.textContent = open ? "Скрыть детальный разбор" : "Детальный разбор";
+          }
+          detPanel.style.display = open ? "flex" : "none";
+        };
+
+        if (detToggle) {
+          detToggle.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const isCurrentlyOpen = detWrap && detWrap.classList.contains("is-detail-open");
+            setDetailOpen(!isCurrentlyOpen);
+          });
+        }
+        if (detClose) {
+          detClose.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setDetailOpen(false);
+          });
+        }
+      }
+
       const isOpen = idx === 1;
       row.dataset.skillOpen = isOpen ? "1" : "0";
       details.style.display = isOpen ? "flex" : "none";
@@ -1591,16 +1666,28 @@
     let cbData = null;
 
     if (isTraining) {
+      const evalTests =
+        state.wsLastEvaluation &&
+        state.wsLastEvaluation.testResult &&
+        Array.isArray(state.wsLastEvaluation.testResult.tests) &&
+        state.wsLastEvaluation.testResult.tests.length
+          ? state.wsLastEvaluation.testResult
+          : null;
       const liveTests =
+        evalTests ||
         (state.wsLastTestResult && Array.isArray(state.wsLastTestResult.tests) && state.wsLastTestResult.tests.length && state.wsLastTestResult) ||
         (state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.tests) && state.wsLastEvaluation.tests.length && state.wsLastEvaluation) ||
         null;
       if (liveTests) {
         const metaMap = CAT.codeBehaviorTestMeta || {};
+        const hasHiddenTier = liveTests.tests.some((t) => Boolean(t.hidden));
         const groupsOrder = [];
         const groupsMap = {};
         liveTests.tests.forEach((t) => {
-          const m = metaMap[t.name] || { group: "Автотесты проекта", desc: t.name };
+          const m = metaMap[t.name] || {
+            group: hasHiddenTier ? (t.hidden ? "Скрытые проверки при сдаче" : "Видимые smoke-тесты") : "Автотесты проекта",
+            desc: t.name
+          };
           if (!groupsMap[m.group]) {
             groupsMap[m.group] = { name: m.group, tests: [] };
             groupsOrder.push(groupsMap[m.group]);
@@ -1630,7 +1717,7 @@
 
     const card = document.createElement("div");
     card.className = "cb-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:1126px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;";
 
     const allTests = cbData.groups.flatMap((g) => g.tests);
     const totalCount = allTests.length;
@@ -1750,6 +1837,26 @@
     else content.appendChild(card);
 
     renderCB();
+
+    // Render post-submission code comprehension answers if present on training report
+    if (isTraining && state.wsLastEvaluation && Array.isArray(state.wsLastEvaluation.comprehensionAnswers) && state.wsLastEvaluation.comprehensionAnswers.length) {
+      const qaCard = document.createElement("div");
+      qaCard.className = "cb-card";
+      qaCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;margin-top:16px;padding:18px 22px;";
+      const itemsHtml = state.wsLastEvaluation.comprehensionAnswers
+        .map((a, idx) => `
+          <div style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);margin-top:10px;">
+            <div style="font-size:13px;font-weight:600;color:var(--t-text-primary);">${idx + 1}. ${escapeHtml(a.question || "")}</div>
+            <div style="font-size:13px;color:var(--t-text-secondary);margin-top:6px;white-space:pre-wrap;">${escapeHtml(a.answer || "— (вопрос пропущен)")}</div>
+          </div>`)
+        .join("");
+      qaCard.innerHTML = `
+        <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Ответы на вопросы по коду</div>
+        <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:2px;">Учтены при оценке метрики «Понимание решения»</div>
+        ${itemsHtml}
+      `;
+      card.insertAdjacentElement("afterend", qaCard);
+    }
   }
 
   // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 2.5 / 65:10492 / 3.5) ===
@@ -1972,7 +2079,7 @@
     async function runTestsSuite(fromAgent) {
       showToast("⏳ Запуск реальных Python-тестов...");
       const ev = AI.runTestsBackend
-        ? await AI.runTestsBackend(state.wsCode)
+        ? await AI.runTestsBackend(state.wsCode, state.wsTaskId || "orders_dedupe")
         : AI.evaluateDedupeCode(state.wsCode);
       state.wsLastTestResult = ev;
       state.wsRuns++;
@@ -2273,6 +2380,8 @@
       const streamTxt = streamBox.querySelector("#ws-stream-txt");
 
       await AI.streamChat({
+        taskId: state.wsTaskId || "orders_dedupe",
+        taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
         prompt: clean,
         history: state.wsMessages.slice(0, -1),
         currentCode: state.wsCode,
@@ -2305,10 +2414,12 @@
             };
           }
 
+          const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || "orders/dedupe.py";
+          const activeTestFile = (state.wsTaskMeta && state.wsTaskMeta.testFile) || "tests/test_dedupe.py";
           if (res.code && state.wsAgentMode === "approve") {
             aiMsg.agentTools.push(
-              { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
-              { tool: "edit_file", target: "orders/dedupe.py", status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code }
+              { tool: "read_file", target: activeFileName, status: "applied", summary: "Прочитан текущий файл" },
+              { tool: "edit_file", target: activeFileName, status: "pending", summary: res.toolSummary || "Предложена правка файла", snippet: res.snippet || res.code, fullCode: res.code }
             );
           } else if (res.code && state.wsAgentMode === "auto") {
             applyCodePatch(res.code, null, "Авто-агент");
@@ -2316,9 +2427,9 @@
             aiMsg.inserted = true;
             aiMsg.badge = { kind: testEv.allPassed ? "ok" : "warn", text: testEv.allPassed ? `✓ Авто-агент: тесты ${testEv.passed}/${testEv.total}` : `⚠ Авто-агент: ${testEv.passed}/${testEv.total}` };
             aiMsg.agentTools.push(
-              { tool: "read_file", target: "orders/dedupe.py", status: "applied", summary: "Прочитан текущий файл" },
-              { tool: "edit_file", target: "orders/dedupe.py", status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
-              { tool: "run_tests", target: "pytest tests/test_dedupe.py", status: testEv.allPassed ? "applied" : "failed", summary: `${testEv.passed}/${testEv.total} · ${testEv.duration}` }
+              { tool: "read_file", target: activeFileName, status: "applied", summary: "Прочитан текущий файл" },
+              { tool: "edit_file", target: activeFileName, status: "applied", summary: res.toolSummary || "Правка применена автоматически", snippet: res.snippet || res.code },
+              { tool: "run_tests", target: `pytest ${activeTestFile}`, status: testEv.allPassed ? "applied" : "failed", summary: `${testEv.passed}/${testEv.total} · ${testEv.duration}` }
             );
           }
 
@@ -2341,6 +2452,39 @@
     const tabFiles = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Файлы"]') : null;
     const tabTests = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Тесты"]') : null;
     const tabLog = rightPanel ? rightPanel.querySelector('[data-nm="Вкладка / Журнал"]') : null;
+    const rightTabsStrip =
+      (tabFiles && tabFiles.parentElement) ||
+      (rightPanel ? rightPanel.querySelector('[data-nm="Вкладки"] [data-nm="Вкладки"]') : null);
+    const rightTabsOuter = rightTabsStrip ? rightTabsStrip.parentElement : null;
+
+    if (rightTabsOuter) {
+      rightTabsOuter.style.position = "relative";
+      rightTabsOuter.style.left = "0";
+      rightTabsOuter.style.top = "0";
+      rightTabsOuter.style.width = "100%";
+      rightTabsOuter.style.height = "45px";
+      rightTabsOuter.style.borderBottom = "1px solid var(--t-border-default)";
+      rightTabsOuter.style.boxSizing = "border-box";
+    }
+    if (rightTabsStrip) {
+      rightTabsStrip.classList.add("ws-right-tabbar");
+    }
+    [tabFiles, tabTests, tabLog].forEach((tEl) => {
+      if (!tEl) return;
+      tEl.classList.add("ws-right-tab");
+      const txts = tEl.querySelectorAll(".ft");
+      txts.forEach((sub, sIdx) => {
+        sub.style.position = "relative";
+        sub.style.left = "auto";
+        sub.style.top = "auto";
+        sub.style.width = "auto";
+        sub.style.height = "auto";
+        sub.style.whiteSpace = "nowrap";
+        if (sIdx === 1 && (tEl === tabTests || tEl === tabLog)) {
+          sub.classList.add("ws-tab-count");
+        }
+      });
+    });
 
     function updateRunsCounter() {
       const runCountTxt = runsFooter ? runsFooter.querySelector(".ft") : null;
@@ -2352,8 +2496,9 @@
       [[tabFiles, "files"], [tabTests, "tests"], [tabLog, "log"]].forEach(([el, key]) => {
         if (!el) return;
         const act = state.wsActiveTab === key;
-        el.style.borderBottomWidth = act ? "2px" : "0px";
-        el.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
+        el.classList.toggle("is-active", act);
+        el.style.borderBottomWidth = "";
+        el.style.borderBottomColor = "";
         const txts = el.querySelectorAll(".ft");
         if (txts[0]) {
           txts[0].style.color = act ? "var(--t-text-primary)" : "var(--t-text-muted)";
@@ -2367,6 +2512,29 @@
           txts[1].textContent = String(state.wsLog.length);
         }
       });
+      const mobileRightTab = root.querySelector('.ws-mobile-tab[data-pane="right"]');
+      if (mobileRightTab) {
+        const badge = mobileRightTab.querySelector(".ws-mobile-tab-badge");
+        if (badge) badge.textContent = `${ev.passed}/${ev.total}`;
+      }
+    }
+
+    function buildFileTree(taskFiles) {
+      const rootNode = { folders: new Map(), files: [] };
+      taskFiles.forEach((f, idx) => {
+        const parts = String(f.name || "").split("/").filter(Boolean);
+        if (!parts.length) return;
+        let cur = rootNode;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const seg = parts[i];
+          if (!cur.folders.has(seg)) {
+            cur.folders.set(seg, { name: seg, path: parts.slice(0, i + 1).join("/"), folders: new Map(), files: [] });
+          }
+          cur = cur.folders.get(seg);
+        }
+        cur.files.push({ file: f, idx, basename: parts[parts.length - 1] });
+      });
+      return rootNode;
     }
 
     function renderRightPane() {
@@ -2377,23 +2545,101 @@
       view.className = "ws-pane-view";
 
       if (state.wsActiveTab === "files") {
-        const tabs = document.createElement("div");
-        tabs.className = "ws-file-tabs";
-        CAT.workspace.files.forEach((f, idx) => {
-          const b = document.createElement("button");
-          b.className = "ws-file-tab" + (state.wsActiveFile === idx ? " active" : "");
-          b.textContent = f.name + (idx === 0 ? " ✎" : "");
-          b.addEventListener("click", (e) => {
-            e.stopPropagation();
-            state.wsActiveFile = idx;
-            renderRightPane();
-          });
-          tabs.appendChild(b);
+        const taskFiles =
+          (state.wsTaskMeta && Array.isArray(state.wsTaskMeta.files) && state.wsTaskMeta.files.length)
+            ? state.wsTaskMeta.files
+            : CAT.workspace.files;
+        if (state.wsActiveFile >= taskFiles.length) state.wsActiveFile = 0;
+
+        if (!state.wsOpenFolders || typeof state.wsOpenFolders !== "object") {
+          state.wsOpenFolders = {};
+        }
+        const explorerOpen = state.wsExplorerOpen !== false;
+
+        const explorer = document.createElement("div");
+        explorer.className = "ws-explorer";
+
+        const folderSvg = `<svg class="ws-tree-ico" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M1.75 3.5C1.75 2.81 2.31 2.25 3 2.25H6.15C6.53 2.25 6.89 2.43 7.12 2.73L7.85 3.75H13C13.69 3.75 14.25 4.31 14.25 5V12.25C14.25 12.94 13.69 13.5 13 13.5H3C2.31 13.5 1.75 12.94 1.75 12.25V3.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`;
+        const fileSvg = `<svg class="ws-tree-ico" width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3.5 2.25H9.4L12.75 5.6V13.25C12.75 13.66 12.41 14 12 14H3.5C3.09 14 2.75 13.66 2.75 13.25V3C2.75 2.59 3.09 2.25 3.5 2.25Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.25 2.5V5.75H12.5" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`;
+        const chevSvg = `<svg class="ws-tree-chev" width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+        const expHead = document.createElement("button");
+        expHead.type = "button";
+        expHead.className = "ws-explorer-head" + (explorerOpen ? " is-open" : "");
+        expHead.innerHTML = `
+          <span class="ws-explorer-title">${folderSvg}<span>Файлы проекта</span></span>
+          <span class="ws-explorer-meta">
+            <span class="ws-explorer-count">${taskFiles.length}</span>
+            ${chevSvg}
+          </span>
+        `;
+        expHead.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.wsExplorerOpen = !explorerOpen;
+          persistState();
+          renderRightPane();
         });
-        view.appendChild(tabs);
+        explorer.appendChild(expHead);
+
+        if (explorerOpen) {
+          const treeEl = document.createElement("div");
+          treeEl.className = "ws-explorer-tree";
+          const treeData = buildFileTree(taskFiles);
+
+          const renderTreeBranch = (node, container, depth) => {
+            const folders = Array.from(node.folders.values()).sort((a, b) => a.name.localeCompare(b.name));
+            folders.forEach((fNode) => {
+              const isOpen = state.wsOpenFolders[fNode.path] !== false;
+              const fBtn = document.createElement("button");
+              fBtn.type = "button";
+              fBtn.className = "ws-tree-folder" + (isOpen ? " is-open" : "");
+              fBtn.style.paddingLeft = `${10 + depth * 14}px`;
+              fBtn.innerHTML = `${chevSvg}${folderSvg}<span class="ws-tree-name">${escapeHtml(fNode.name)}</span>`;
+              fBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                state.wsOpenFolders[fNode.path] = !isOpen;
+                persistState();
+                renderRightPane();
+              });
+              container.appendChild(fBtn);
+
+              if (isOpen) {
+                const subWrap = document.createElement("div");
+                subWrap.className = "ws-tree-children";
+                renderTreeBranch(fNode, subWrap, depth + 1);
+                container.appendChild(subWrap);
+              }
+            });
+
+            const files = node.files.slice().sort((a, b) => a.basename.localeCompare(b.basename));
+            files.forEach((item) => {
+              const isAct = state.wsActiveFile === item.idx;
+              const isEditable = item.idx === 0;
+              const fileBtn = document.createElement("button");
+              fileBtn.type = "button";
+              fileBtn.className = "ws-tree-file" + (isAct ? " active" : "");
+              fileBtn.style.paddingLeft = `${24 + depth * 14}px`;
+              fileBtn.title = item.file.name;
+              fileBtn.innerHTML = `
+                <span class="ws-tree-file-main">${fileSvg}<span class="ws-tree-name">${escapeHtml(item.basename)}</span></span>
+                <span class="ws-tree-badge ${isEditable ? "edit" : "ro"}">${isEditable ? "✎" : "RO"}</span>
+              `;
+              fileBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                state.wsActiveFile = item.idx;
+                renderRightPane();
+              });
+              container.appendChild(fileBtn);
+            });
+          };
+
+          renderTreeBranch(treeData, treeEl, 0);
+          explorer.appendChild(treeEl);
+        }
+        view.appendChild(explorer);
 
         const isMain = state.wsActiveFile === 0;
-        const activeF = CAT.workspace.files[state.wsActiveFile] || CAT.workspace.files[0];
+        const activeF = taskFiles[state.wsActiveFile] || taskFiles[0];
         const edWrap = document.createElement("div");
         edWrap.className = "ws-editor-wrap";
         edWrap.innerHTML = `
@@ -2419,11 +2665,11 @@
           });
           edWrap.querySelector("#ws-reset-code").addEventListener("click", (e) => {
             e.stopPropagation();
-            state.wsCode = CAT.workspace.files[0].code;
+            state.wsCode = taskFiles[0].code;
             state.wsLastTestResult = null;
             persistState();
             renderRightPane();
-            showToast("Код orders/dedupe.py сброшен");
+            showToast(`Код ${activeF.name} сброшен`);
           });
         }
         edWrap.querySelector("#ws-copy-code").addEventListener("click", (e) => {
@@ -2435,10 +2681,12 @@
       } else if (state.wsActiveTab === "tests") {
         const ev = state.wsLastTestResult || AI.evaluateDedupeCode(state.wsCode);
         const col = ev.allPassed ? "var(--t-status-positive)" : "var(--t-status-negative)";
+        const curFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || "orders/dedupe.py";
+        const isSmokeMode = state.wsTaskMeta && state.wsTaskMeta.testVisibility === "smoke_plus_hidden";
         view.innerHTML = `
           <div>
             <div style="font-size:28px;line-height:32px;font-weight:600;color:${col};">${ev.passed} из ${ev.total}</div>
-            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.allPassed ? "Все тесты проекта прошли" : "Есть падения — исправьте orders/dedupe.py и перезапустите"} · ${ev.duration}</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.allPassed ? (isSmokeMode ? "Базовые smoke-тесты прошли · скрытые проверки запустятся при сдаче" : "Все тесты проекта прошли") : `Есть падения — исправьте ${escapeHtml(curFileName)} и перезапустите`} · ${ev.duration}</div>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col};margin-top:4px;">${escapeHtml(ev.failedSummary)}</div>
           </div>
         `;
@@ -2521,16 +2769,27 @@
             )
             .join("");
 
-          const dedupeTask = (CAT.tasksCatalog || []).find((t) => t.title === "Сервис заказов: дедупликация");
-          const whatHtml = dedupeTask
-            ? `<details class="task-tests-card" style="padding:10px 12px;">
-                <summary class="task-tests-title" style="cursor:pointer;font-size:13.5px;list-style:none;">
+          const RUNNABLE_TASKS = [
+            { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)", catalogTitle: "Сервис заказов: дедупликация" },
+            { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)", catalogTitle: "Утечка признаков в модели" },
+            { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)", catalogTitle: "Очистка датасета заказов" }
+          ];
+          const curTaskId = state.wsTaskId || "orders_dedupe";
+          const curTaskInfo = RUNNABLE_TASKS.find((t) => t.id === curTaskId) || RUNNABLE_TASKS[0];
+          const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.catalogTitle);
+          const whatHtml = activeCatalogTask
+            ? `<details class="ws-what-details">
+                <summary class="ws-what-summary">
                   <span>Что проверяет эта задача</span>
-                  <span style="font-size:11.5px;color:var(--t-text-muted);font-weight:500;">▾</span>
+                  <span class="ws-what-chev" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
                 </summary>
-                <ul class="task-tests-list" style="margin-top:8px;font-size:12.5px;line-height:18px;padding-left:16px;">
-                  ${dedupeTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
-                </ul>
+                <div class="ws-what-body">
+                  <ul class="task-tests-list ws-what-list">
+                    ${activeCatalogTask.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}
+                  </ul>
+                </div>
               </details>`
             : "";
 
@@ -2544,16 +2803,40 @@
               <div class="ws-hint-foot">Подсказки в обучении помогают пошагово разобрать подход к задаче.</div>`
             : "";
 
+          const taskMeta = state.wsTaskMeta && state.wsTaskMeta.taskId === curTaskId ? state.wsTaskMeta : null;
+          const briefHtml = taskMeta && taskMeta.brief
+            ? `<p class="ws-cond-desc">${escapeHtml(taskMeta.brief)}</p>
+               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(taskMeta.file || "")}</code> · Профиль: <code>${escapeHtml(taskMeta.taskProfile || "debug_existing")}</code></p>`
+            : `<p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
+               <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>`;
+
+          const switcherHtml = !guidedStep
+            ? `<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
+                <label for="ws-task-select" style="font-size:11.5px;font-weight:600;color:var(--t-text-muted);text-transform:uppercase;letter-spacing:0.03em;">Активная задача</label>
+                <select id="ws-task-select" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--t-border-rule);background:var(--t-bg-raised);color:var(--t-text-primary);font-size:12.5px;font-family:inherit;cursor:pointer;">
+                  ${RUNNABLE_TASKS.map((t) => `<option value="${t.id}" ${t.id === curTaskId ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
+                </select>
+              </div>`
+            : "";
+
           bodyCond.className = "ws-cond-flow";
           bodyCond.style.top = "48px";
           bodyCond.style.left = "0";
           bodyCond.style.width = "100%";
           bodyCond.innerHTML = `
-            <p class="ws-cond-desc">В проекте <code>orders-service</code> заказы приходят из двух источников, и в базе появляются дубликаты.</p>
-            <p class="ws-cond-desc">Добавьте дедупликацию в <code>orders/dedupe.py</code>: дубликат — совпадение <code>user_id</code>, <code>sku</code> и времени создания до минуты. Остаётся первый заказ, порядок и API не меняются.</p>
+            ${switcherHtml}
+            ${briefHtml}
             ${whatHtml}
             ${hintsSectionHtml}
           `;
+          const taskSel = bodyCond.querySelector("#ws-task-select");
+          if (taskSel) {
+            taskSel.addEventListener("change", async () => {
+              const nextId = taskSel.value;
+              if (!nextId || nextId === state.wsTaskId) return;
+              await loadTaskIntoWorkspace(nextId, true);
+            });
+          }
           const btn = bodyCond.querySelector("#ws-open-hint-btn");
           if (btn && left > 0) {
             btn.addEventListener("click", (e) => {
@@ -2561,13 +2844,79 @@
               state.wsHintIdx = shownCount + 1;
               state.wsDirty = true;
               persistState();
-              renderConditionAndHints();
+              async function loadTaskIntoWorkspace(taskId, resetSession) {
+          if (!AI || !AI.fetchTaskStarter) return;
+          const payload = await AI.fetchTaskStarter(taskId);
+          if (!payload || !payload.ok) return;
+          state.wsTaskId = payload.taskId || taskId;
+          state.wsTaskMeta = payload;
+          if (resetSession || !state.wsDirty) {
+            state.wsCode = payload.code || "";
+            state.wsMessages = [];
+            state.wsLog = [];
+            state.wsRuns = 0;
+            state.wsTokens = { input: 0, output: 0 };
+            state.wsHintIdx = 1;
+            state.wsActiveFile = 0;
+            state.wsDirty = false;
+            state.wsVerifiedBeforeInsert = false;
+            state.wsManualReviewed = false;
+            state.wsEditedManually = false;
+            state.wsLastTestResult = null;
+            state.wsComprehensionAnswers = [];
+          }
+          persistState();
+          renderConditionAndHints();
+          renderAgentHeader();
+          renderChat();
+          renderRightPane();
+          updateRunsCounter();
+          if (resetSession) showToast(`Открыта задача: ${payload.title || taskId}`);
+        }
+
+        renderConditionAndHints();
+        if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
+          loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
+        }
               condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
               showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
             });
           }
         };
+        async function loadTaskIntoWorkspace(taskId, resetSession) {
+          if (!AI || !AI.fetchTaskStarter) return;
+          const payload = await AI.fetchTaskStarter(taskId);
+          if (!payload || !payload.ok) return;
+          state.wsTaskId = payload.taskId || taskId;
+          state.wsTaskMeta = payload;
+          if (resetSession || !state.wsDirty) {
+            state.wsCode = payload.code || "";
+            state.wsMessages = [];
+            state.wsLog = [];
+            state.wsRuns = 0;
+            state.wsTokens = { input: 0, output: 0 };
+            state.wsHintIdx = 1;
+            state.wsActiveFile = 0;
+            state.wsDirty = false;
+            state.wsVerifiedBeforeInsert = false;
+            state.wsManualReviewed = false;
+            state.wsEditedManually = false;
+            state.wsLastTestResult = null;
+            state.wsComprehensionAnswers = [];
+          }
+          persistState();
+          renderConditionAndHints();
+          renderAgentHeader();
+          renderChat();
+          renderRightPane();
+          updateRunsCounter();
+          if (resetSession) showToast(`Открыта задача: ${payload.title || taskId}`);
+        }
+
         renderConditionAndHints();
+        if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
+          loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
+        }
       }
 
       const collapseBtn = condPanel.querySelector('[data-nm="Кнопка / Свернуть"]');
@@ -2607,34 +2956,6 @@
     // 4e. Resizable Workspace Splitters (Condition | Dialog | Right Pane)
     if (condPanel && dialogPanel && rightPanel && condPanel.parentElement === dialogPanel.parentElement) {
       const sheetEl = condPanel.parentElement;
-      const rightTabsWrap = rightPanel.querySelector('[data-nm="Вкладки"]');
-      if (rightTabsWrap) {
-        rightTabsWrap.style.width = "calc(100% - 24px)";
-        rightTabsWrap.style.left = "12px";
-        rightTabsWrap.style.display = "flex";
-        rightTabsWrap.style.alignItems = "center";
-        rightTabsWrap.style.gap = "14px";
-        Array.from(rightTabsWrap.children).forEach((tEl) => {
-          tEl.style.position = "relative";
-          tEl.style.left = "auto";
-          tEl.style.top = "auto";
-          tEl.style.width = "auto";
-          tEl.style.flexShrink = "0";
-          tEl.style.padding = "0 4px";
-          tEl.style.display = "inline-flex";
-          tEl.style.alignItems = "center";
-          tEl.style.gap = "5px";
-          Array.from(tEl.querySelectorAll(".fn, .ft")).forEach((sub) => {
-            sub.style.position = "relative";
-            sub.style.left = "auto";
-            sub.style.top = "auto";
-            sub.style.width = "auto";
-            sub.style.height = "auto";
-            sub.style.whiteSpace = "nowrap";
-            sub.style.flexShrink = "0";
-          });
-        });
-      }
 
       const applyPaneWidths = (lw, rw) => {
         const sheetW = sheetEl.clientWidth || window.innerWidth || 1424;
@@ -2856,6 +3177,7 @@
       backdrop.querySelector("#ml-add-btn").addEventListener("click", () => {
         selectedSet.forEach((nm) => {
           if (!state.rubricMetrics.some((x) => x.name === nm)) state.rubricMetrics.push({ name: nm, weight: 10 });
+        state.useCustomRubric = true;
         });
         persistState();
         closeRichModal();
@@ -3008,6 +3330,7 @@
           e.stopPropagation();
           const i = +b.dataset.rbDec;
           state.rubricMetrics[i].weight = Math.max(0, state.rubricMetrics[i].weight - 5);
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
         });
@@ -3017,6 +3340,7 @@
           e.stopPropagation();
           const i = +b.dataset.rbInc;
           state.rubricMetrics[i].weight = Math.min(100, state.rubricMetrics[i].weight + 5);
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
         });
@@ -3025,6 +3349,7 @@
         inp.addEventListener("change", () => {
           const i = +inp.dataset.rbInp;
           state.rubricMetrics[i].weight = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
         });
@@ -3037,6 +3362,7 @@
             return;
           }
           const removed = state.rubricMetrics.splice(+b.dataset.rbDel, 1)[0];
+          state.useCustomRubric = true;
           persistState();
           renderRubricCard();
           showToast(`Убрана метрика «${removed.name}»`);
@@ -3082,6 +3408,7 @@
           { name: "Граничные случаи", weight: 20 },
           { name: "Понимание решения", weight: 20 }
         ];
+        state.useCustomRubric = true;
         persistState();
         renderRubricCard();
         showToast("Создан новый профиль (4 метрики, 100%)");
@@ -3484,19 +3811,81 @@
     renderCmdK();
   }
 
+  function openComprehensionModal(questions) {
+    return new Promise((resolve) => {
+      const bd = document.createElement("div");
+      bd.className = "proto-modal-backdrop open";
+      bd.style.zIndex = "10002";
+      const qHtml = questions
+        .map(
+          (q, idx) => `
+          <div style="margin-top:14px;">
+            <label style="display:block;font-size:13.5px;font-weight:600;color:var(--t-text-primary);margin-bottom:6px;">
+              ${idx + 1}. ${escapeHtml(q.question)}
+            </label>
+            <textarea class="ws-composer-ta" data-cq-id="${escapeHtml(q.id)}" rows="3" style="width:100%;box-sizing:border-box;border:1px solid var(--t-border-rule);border-radius:8px;padding:8px 10px;background:var(--t-bg-raised);color:var(--t-text-primary);font-size:13px;" placeholder="Коротко своими словами (1–3 предложения)…"></textarea>
+          </div>`
+        )
+        .join("");
+      bd.innerHTML = `
+        <div class="proto-modal-card" style="max-width:620px;width:92vw;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Вопросы по вашему решению</div>
+            <button type="button" class="proto-modal-close" id="cq-close">✕</button>
+          </div>
+          <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">
+            Ответьте коротко перед финальной проверкой (включая скрытые тесты). Ответы напрямую влияют на метрику «Понимание решения».
+          </div>
+          ${qHtml}
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px;">
+            <button type="button" class="ws-btn-sm-ghost" id="cq-skip">Пропустить и сдать</button>
+            <button type="button" class="ws-send-btn" id="cq-submit">Отправить на проверку →</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(bd);
+      const collect = (skipped) => {
+        const answers = questions.map((q) => {
+          const ta = bd.querySelector(`[data-cq-id="${CSS.escape(q.id)}"]`);
+          return { id: q.id, question: q.question, answer: skipped ? "" : (ta ? ta.value.trim() : "") };
+        });
+        bd.remove();
+        resolve(answers);
+      };
+      bd.querySelector("#cq-submit").addEventListener("click", () => collect(false));
+      bd.querySelector("#cq-skip").addEventListener("click", () => collect(true));
+      bd.querySelector("#cq-close").addEventListener("click", () => {
+        bd.remove();
+        resolve(null);
+      });
+    });
+  }
+
   let evalInFlight = false;
 
-  // Smooth calculation loader + REAL backend Qwen 3.6 Hybrid Grader when finishing training!
+  // Smooth calculation loader + Post-submission comprehension Q&A + REAL backend Qwen 3.6 Hybrid Grader!
   async function runWithAnalysisLoader(targetScreenId) {
     if (evalInFlight) return;
     const loader = document.getElementById("calc-loader");
     if (!appApi) return;
+
+    const isEvalTarget = targetScreenId === "1:2542" || targetScreenId === "99:15900";
+    let compAnswers = state.wsComprehensionAnswers || [];
+    if (isEvalTarget && state.wsTaskMeta && Array.isArray(state.wsTaskMeta.comprehensionQuestions) && state.wsTaskMeta.comprehensionQuestions.length) {
+      const answered = await openComprehensionModal(state.wsTaskMeta.comprehensionQuestions);
+      if (answered === null) return; // User cancelled modal
+      compAnswers = answered;
+      state.wsComprehensionAnswers = compAnswers;
+      persistState();
+    }
+
     evalInFlight = true;
     if (loader) loader.classList.add("open");
     try {
-      if ((targetScreenId === "1:2542" || targetScreenId === "99:15900") && AI && AI.evaluateAttemptBackend) {
+      if (isEvalTarget && AI && AI.evaluateAttemptBackend) {
         const res = await AI.evaluateAttemptBackend({
-          taskProfile: "debug_existing",
+          taskId: state.wsTaskId || "orders_dedupe",
+          taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
           code: state.wsCode,
           messages: state.wsMessages,
           log: state.wsLog,
@@ -3508,7 +3897,9 @@
           manualReviewed: state.wsManualReviewed,
           diffsReviewed: state.wsManualReviewed ? 1 : 0,
           editedCodeManually: state.wsEditedManually,
-          manualEdits: state.wsEditedManually ? 1 : 0
+          manualEdits: state.wsEditedManually ? 1 : 0,
+          comprehensionAnswers: compAnswers,
+          customMetrics: state.useCustomRubric ? state.rubricMetrics : undefined
         });
         state.wsLastEvaluation = res;
         persistState();
@@ -3657,6 +4048,52 @@
     if (!listBox) return;
 
     root.dataset.smartCatalogBound = "1";
+    content.classList.add("catalog-content");
+    listBox.classList.add("catalog-list-box");
+
+    // Keep ONLY real runnable tasks (remove non-runnable Figma templates)
+    const RUNNABLE_CATALOG_MAP = {
+      "Сервис заказов: дедупликация": { id: "orders_dedupe" },
+      "Утечка признаков в модели": { id: "ml_leakage_cv" },
+      "Очистка датасета заказов": { id: "data_cleaning" }
+    };
+
+    const keptRows = [];
+    rows.forEach((row) => {
+      const txt = row.textContent || "";
+      const matchedEntry = Object.entries(RUNNABLE_CATALOG_MAP).find(([title]) => txt.includes(title));
+      if (!matchedEntry) {
+        row.remove();
+        return;
+      }
+      const [, meta] = matchedEntry;
+      keptRows.push(row);
+      row.classList.add("catalog-task-row");
+      const oldPill = row.querySelector(".runnable-task-pill");
+      if (oldPill) oldPill.remove();
+      row.addEventListener("click", () => {
+        if (state.wsTaskId !== meta.id) {
+          state.wsTaskId = meta.id;
+          state.wsTaskMeta = null;
+          state.wsDirty = false;
+          persistState();
+        }
+      }, true);
+    });
+
+    // Update catalog tab counters to reflect only the 3 real runnable tasks
+    const tabsBar = root.querySelector('[data-nm="Вкладки"]');
+    if (tabsBar) {
+      Array.from(tabsBar.querySelectorAll('[data-nm^="Вкладка / "]')).forEach((tab) => {
+        const tEl = tab.querySelector(".ft");
+        if (!tEl) return;
+        const raw = tEl.textContent.trim();
+        if (/^Все/i.test(raw)) tEl.textContent = "Все 3";
+        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 1";
+        else if (/^Данные и ML/i.test(raw)) tEl.textContent = "Данные и ML 2";
+        else if (/^(Фронтенд|Аналитика|QA)/i.test(raw)) tab.style.display = "none";
+      });
+    }
 
     // Keep listBox as clean vertical flow so silent semantic filtering & re-ordering never overlap
     listBox.style.height = "auto";
@@ -3665,12 +4102,13 @@
     listBox.style.paddingBottom = "24px";
     const listHeader = Array.from(listBox.children).find((ch) => !ch.getAttribute("data-nm"));
     if (listHeader) {
+      listHeader.classList.add("catalog-list-header");
       listHeader.style.position = "relative";
       listHeader.style.left = "auto";
       listHeader.style.top = "auto";
     }
 
-    const rowRecords = rows.map((row, origIdx) => {
+    const rowRecords = keptRows.map((row, origIdx) => {
       const nmTitle = (row.getAttribute("data-nm") || "").replace("Строка / ", "").trim();
       const task = CAT.tasksCatalog.find((t) => t.title === nmTitle) || null;
       row.style.position = "relative";
@@ -3776,9 +4214,19 @@
     }
 
     // Add compact smart filter inside leftCol to highlight matching tasks
+    const RUNNABLE_TITLES = new Set([
+      "Сервис заказов: дедупликация",
+      "Утечка признаков в модели",
+      "Очистка датасета заказов"
+    ]);
     const taskCards = Array.from(leftCol.children).filter((ch) => {
       const txt = ch.textContent || "";
-      return CAT.tasksCatalog.some((t) => txt.includes(t.title));
+      const isCatalogCard = CAT.tasksCatalog.some((t) => txt.includes(t.title));
+      if (isCatalogCard && !Array.from(RUNNABLE_TITLES).some((rt) => txt.includes(rt))) {
+        ch.style.display = "none";
+        return false;
+      }
+      return isCatalogCard;
     });
     if (taskCards.length >= 2) {
       const box = document.createElement("div");
@@ -3819,11 +4267,20 @@
 
   function injectWhatProblemTestsOnCondition(root, screenId) {
     if ((screenId !== "1:1872" && screenId !== "1:1371") || !CAT.tasksCatalog) return;
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    if (content) content.classList.add("task-detail-content");
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!cols) return;
+    cols.classList.add("task-detail-cols");
     const leftCol = cols.firstElementChild;
     if (!leftCol) return;
-    const task = CAT.tasksCatalog.find((t) => t.title === "Сервис заказов: дедупликация");
+    const ID_TO_TITLE = {
+      orders_dedupe: "Сервис заказов: дедупликация",
+      ml_leakage_cv: "Утечка признаков в модели",
+      data_cleaning: "Очистка датасета заказов"
+    };
+    const activeTitle = ID_TO_TITLE[state.wsTaskId || "orders_dedupe"] || "Сервис заказов: дедупликация";
+    const task = CAT.tasksCatalog.find((t) => t.title === activeTitle);
     if (!task) return;
 
     const skillsHtml = task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("");

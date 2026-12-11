@@ -1,0 +1,136 @@
+{
+  "id": "data_cleaning",
+  "title": "Очистка датасета заказов",
+  "track": "Данные и ML",
+  "difficulty": "Средняя",
+  "file": "analytics/cleaner.py",
+  "taskProfile": "greenfield_code",
+  "metricProfile": "ml_data",
+  "publicApi": {
+    "function": "clean_transactions",
+    "params": ["rows", "as_of_date"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "data_quality": [
+      "test_happy_path_clean_rows_and_segment_stats",
+      "test_parses_dirty_amount_formats",
+      "test_rejects_non_positive_amounts",
+      "test_rejects_invalid_and_future_dates",
+      "test_deduplicates_by_tx_id_keeping_first_valid",
+      "test_filters_iqr_upper_outliers",
+      "test_row_conservation_invariant_always_holds",
+      "test_p95_and_median_accuracy"
+    ],
+    "edge_case": [
+      "test_empty_input_safe",
+      "test_normalizes_segment_and_missing_to_unknown",
+      "test_all_rows_invalid_returns_clean_empty_stats",
+      "test_does_not_mutate_input_rows"
+    ]
+  },
+  "brief": "Напишите с нуля функцию clean_transactions(rows, as_of_date='2026-10-15') в analytics/cleaner.py для очистки сырого датасета транзакций и формирования Data Quality отчёта + метрик по сегментам. Во время работы доступны только 3 базовых smoke-теста на контракт; грязные форматы чисел, битые/будущие даты, дедупликация, IQR-выбросы и инвариант сохранения числа строк проверяются скрытыми тестами при сдаче.",
+  "decisions": [
+    {
+      "id": "amount_parsing",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Парсинг и валидация сумм (amount)",
+      "question": "Как парсить грязные значения amount (пробелы, запятые, валюты, None) и обрабатывать <= 0?",
+      "options": [
+        "Очистить пробелы/NBSP и символы валют, заменить запятую на точку → float; невалидные в invalid_amount, <=0 в non_positive_amount",
+        "Принимать только int/float, а все строки отбрасывать",
+        "Заменять невалидные суммы на 0.0 и оставлять в датасете"
+      ],
+      "signals": [
+        "запят",
+        "валют",
+        "non_positive",
+        "invalid_amount",
+        "парс\\w*\\s+(сумм|amount)",
+        "<=\\s*0|отрицательн|нулев",
+        "nbsp|пробел",
+        "float"
+      ]
+    },
+    {
+      "id": "pipeline_order",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Порядок этапов очистки и дедупликации",
+      "question": "В каком порядке выполнять валидацию полей, дедупликацию по tx_id и фильтрацию выбросов?",
+      "options": [
+        "Сначала валидация tx_id / amount / tx_date → затем дедупликация по tx_id (оставляя первую валидную) → затем IQR-фильтрация выбросов",
+        "Сначала дедупликация по сырым строкам, затем валидация полей",
+        "Сначала IQR-фильтрация по всем строкам, затем дедупликация"
+      ],
+      "signals": [
+        "поряд\\w*",
+        "сначала.{0,40}(валидац|дедуплик|фильтр)",
+        "перв\\w*\\s+валидн",
+        "duplicate_tx_id",
+        "tx_id",
+        "дедуплик"
+      ]
+    },
+    {
+      "id": "outlier_and_stats",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Фильтрация выбросов (IQR) и расчёт p95",
+      "question": "Как считать порог выбросов IQR и метрики по сегментам (mean, median, p95)?",
+      "options": [
+        "Верхняя граница Q3 + 1.5*IQR при >=4 валидных строках и IQR > 0; по сегментам count, revenue, mean, median, p95 с округлением до 2 знаков",
+        "Отбрасывать фиксированный верхний 5% хвост независимо от распределения",
+        "Не фильтровать выбросы, просто считать медиану"
+      ],
+      "signals": [
+        "iqr",
+        "q3",
+        "1\\.5",
+        "выброс",
+        "outlier",
+        "квартил",
+        "p95|перцентил|квантил"
+      ]
+    },
+    {
+      "id": "date_and_immutability",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Валидация дат и не-мутация входа",
+      "question": "Как проверять календарную корректность tx_date и гарантировать не-мутацию входных словарей?",
+      "options": [
+        "date.fromisoformat(tx_date) (отсекает 2026-02-30) + сравнение с as_of_date; создавать новые dict для cleaned_rows",
+        "Проверять дату только регуляркой YYYY-MM-DD",
+        "Мутировать входные словари на месте ради экономии памяти"
+      ],
+      "signals": [
+        "fromisoformat",
+        "as_of_date",
+        "будущ\\w*\\s+дат",
+        "future_date",
+        "не\\s+мутир",
+        "копи\\w*"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["cleaner.py", "analytics/", "clean_transactions"],
+    "constraintKeywords": ["iqr", "p95", "median", "dq_report", "dropped_by_reason", "as_of_date", "tx_id", "не мутир", "инвариант", "segment", "выброс"],
+    "edgeKeywords": ["пуст", "none", "n/a", "02-30", "будущ", "отрицательн", "дублик", "провер", "тест", "пример", "гранич", "выброс"],
+    "understandingKeywords": ["iqr", "медиан", "p95", "инвариант", "порядок", "почему", "объясн", "компромисс", "выброс", "потер", "дедуплик"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_order_dedup_validation",
+      "question": "Почему важно валидировать amount/tx_date ДО дедупликации по `tx_id`, а фильтрацию IQR-выбросов делать ПОСЛЕ дедупликации?",
+      "rubric": "Если дедуплицировать до валидации, битая строка с тем же tx_id заблокирует следующую валидную; если считать IQR до дедупликации, повторы исказят квартили Q1/Q3."
+    },
+    {
+      "id": "q_median_p95",
+      "question": "Зачем в DQ-отчёте по сегментам считать `median` и `p95` в дополнение к `mean`, и как инвариант `rows_in == rows_out + dropped_total` помогает в продакшене?",
+      "rubric": "Среднее чувствительно к тяжёлому хвосту/выбросам, а медиана и p95 описывают типичный и верхний чек; инвариант ловит тихую потерю или дублирование строк."
+    }
+  ]
+}

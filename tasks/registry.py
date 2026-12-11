@@ -1,0 +1,154 @@
+"""
+Central registry of runnable interview/training tasks.
+
+Supports:
+  - orders_dedupe (Backend, debug_existing, all 12 tests visible)
+  - ml_leakage_cv (Classical ML, debug_existing, 3 visible smoke + 9 hidden evaluation tests)
+  - data_cleaning (Data Analysis, greenfield_code, 3 visible smoke + 10 hidden evaluation tests)
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+from tasks.data_cleaning.runner import run_real_tests as run_data_cleaning_tests
+from tasks.ml_leakage_cv.runner import run_real_tests as run_ml_leakage_tests
+from tasks.orders_dedupe.runner import run_real_tests as run_orders_dedupe_tests
+
+TASKS_DIR = Path(__file__).resolve().parent
+DEFAULT_TASK_ID = "orders_dedupe"
+
+_TASK_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "orders_dedupe": {
+        "dir": TASKS_DIR / "orders_dedupe",
+        "starter_rel": "orders/dedupe.py",
+        "test_rel": "tests/test_dedupe.py",
+        "title": "Сервис заказов: дедупликация",
+        "track": "Бэкенд",
+        "difficulty": "Средняя",
+        "supports_hidden": False,
+        "runner": run_orders_dedupe_tests,
+    },
+    "ml_leakage_cv": {
+        "dir": TASKS_DIR / "ml_leakage_cv",
+        "starter_rel": "ml/validation.py",
+        "test_rel": "tests/test_validation.py",
+        "title": "Утечка признаков в модели",
+        "track": "Данные и ML",
+        "difficulty": "Сложная",
+        "supports_hidden": True,
+        "runner": run_ml_leakage_tests,
+    },
+    "data_cleaning": {
+        "dir": TASKS_DIR / "data_cleaning",
+        "starter_rel": "analytics/cleaner.py",
+        "test_rel": "tests/test_cleaner.py",
+        "title": "Очистка датасета заказов",
+        "track": "Данные и ML",
+        "difficulty": "Средняя",
+        "supports_hidden": True,
+        "runner": run_data_cleaning_tests,
+    },
+}
+
+
+def normalize_task_id(task_id: str | None) -> str:
+    tid = str(task_id or "").strip()
+    return tid if tid in _TASK_DEFINITIONS else DEFAULT_TASK_ID
+
+
+def load_task_spec(task_id: str | None = None) -> dict:
+    tid = normalize_task_id(task_id)
+    spec_file = _TASK_DEFINITIONS[tid]["dir"] / "task_spec.json"
+    return json.loads(spec_file.read_text(encoding="utf-8"))
+
+
+def get_task_starter_code(task_id: str | None = None) -> str:
+    tid = normalize_task_id(task_id)
+    meta = _TASK_DEFINITIONS[tid]
+    f = meta["dir"] / meta["starter_rel"]
+    return f.read_text(encoding="utf-8") if f.exists() else ""
+
+
+def get_task_visible_test_code(task_id: str | None = None) -> str:
+    """Return only the visible portion of tests so hidden tests are never leaked to the browser."""
+    tid = normalize_task_id(task_id)
+    meta = _TASK_DEFINITIONS[tid]
+    f = meta["dir"] / meta["test_rel"]
+    if not f.exists():
+        return ""
+    raw = f.read_text(encoding="utf-8")
+    if meta["supports_hidden"] and "class TestHiddenEvaluation" in raw:
+        visible_part = raw.split("class TestHiddenEvaluation")[0].rstrip()
+        return (
+            visible_part
+            + "\n\n# --- Скрытые оценочные тесты (запускаются автоматически при сдаче задачи) ---\n"
+        )
+    return raw
+
+
+def get_task_payload(task_id: str | None = None) -> dict:
+    tid = normalize_task_id(task_id)
+    meta = _TASK_DEFINITIONS[tid]
+    spec = load_task_spec(tid)
+    starter_code = get_task_starter_code(tid)
+    visible_tests = get_task_visible_test_code(tid)
+    public_decisions = [
+        {
+            "id": d["id"],
+            "title": d["title"],
+            "question": d["question"],
+            "options": d["options"],
+            "required": bool(d.get("required")),
+        }
+        for d in spec.get("decisions", [])
+    ]
+    public_questions = [
+        {"id": q["id"], "question": q["question"]}
+        for q in spec.get("comprehensionQuestions", [])
+    ]
+    return {
+        "ok": True,
+        "taskId": tid,
+        "title": spec.get("title") or meta["title"],
+        "track": spec.get("track") or meta["track"],
+        "difficulty": spec.get("difficulty") or meta["difficulty"],
+        "file": spec.get("file", meta["starter_rel"]),
+        "testFile": meta["test_rel"],
+        "code": starter_code,
+        "files": [
+            {"name": spec.get("file", meta["starter_rel"]), "code": starter_code, "editable": True},
+            {"name": meta["test_rel"], "code": visible_tests, "editable": False},
+        ],
+        "taskProfile": spec.get("taskProfile", "debug_existing"),
+        "testVisibility": spec.get("testVisibility", "all_visible"),
+        "brief": spec.get("brief", ""),
+        "decisions": public_decisions,
+        "comprehensionQuestions": public_questions,
+    }
+
+
+def list_runnable_tasks() -> list[dict]:
+    items = []
+    for tid, meta in _TASK_DEFINITIONS.items():
+        spec = load_task_spec(tid)
+        items.append({
+            "id": tid,
+            "title": spec.get("title") or meta["title"],
+            "track": spec.get("track") or meta["track"],
+            "difficulty": spec.get("difficulty") or meta["difficulty"],
+            "file": spec.get("file", meta["starter_rel"]),
+            "taskProfile": spec.get("taskProfile", "debug_existing"),
+            "testVisibility": spec.get("testVisibility", "all_visible"),
+            "brief": spec.get("brief", ""),
+        })
+    return items
+
+
+def run_task_tests(task_id: str | None, candidate_code: str, include_hidden: bool = False) -> dict:
+    tid = normalize_task_id(task_id)
+    meta = _TASK_DEFINITIONS[tid]
+    runner = meta["runner"]
+    if meta["supports_hidden"]:
+        return runner(candidate_code, include_hidden=include_hidden)
+    return runner(candidate_code)
