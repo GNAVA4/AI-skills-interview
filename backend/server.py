@@ -196,8 +196,16 @@ def evaluate_dedupe_code(code: str) -> dict:
     }
 
 
-def build_stub_agent_reply(prompt: str) -> dict:
+def build_stub_agent_reply(prompt: str, spec: dict | None = None) -> dict:
     """Backend agentic response stub (used while provider == 'stub' or if LM Studio is offline)."""
+    if spec and spec.get("id") and spec.get("id") != "orders_dedupe":
+        file_name = spec.get("file") or "solution.py"
+        return {
+            "text": f"Для задачи `{spec.get('title') or spec.get('id')}` (`{file_name}`) включена работа через подключённую LLM. Проверьте настройки модели или опишите требуемые изменения.",
+            "code": None,
+            "snippet": None,
+            "toolSummary": None,
+        }
     low = (prompt or "").lower()
     if any(w in low for w in ("слома", "баг", "убери срез", "верни")):
         return {
@@ -593,7 +601,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return
             except Exception:
                 # Graceful fallback to backend stub with decision gate applied
-                plan = build_stub_agent_reply(prompt)
+                plan = build_stub_agent_reply(prompt, spec)
                 gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
                 fallback_text = "[Бэкенд: LLM-сервер временно недоступен — ответ заглушки] " + gated_stub["text"]
                 acc = ""
@@ -615,7 +623,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return
 
         # === BACKEND STUB STREAMING BRANCH (default fallback) ===
-        plan = build_stub_agent_reply(prompt)
+        plan = build_stub_agent_reply(prompt, spec)
         gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
         acc = ""
         for i, w in enumerate(gated_stub["text"].split(" ")):

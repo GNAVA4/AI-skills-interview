@@ -327,12 +327,15 @@
 
   async function evaluateAttemptBackend(wsState) {
     if (isHttp) {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
       try {
         const tokIn = Number((wsState.tokens && wsState.tokens.input) || 0);
         const tokOut = Number((wsState.tokens && wsState.tokens.output) || 0);
         const res = await fetch("/api/ai/evaluate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: ctrl ? ctrl.signal : undefined,
           body: JSON.stringify({
             taskId: wsState.taskId || "orders_dedupe",
             taskProfile: wsState.taskProfile || "debug_existing",
@@ -356,7 +359,10 @@
           backendOnline = true;
           return await res.json();
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
     return computeAttemptEvaluation(wsState);
   }
