@@ -181,7 +181,13 @@
       ],
       "Проверка ответа ИИ": [
         { label: "Прогон автотестов", status: wsState.runs > 0 ? "done" : "missed", detail: `Запусков тестов: ${wsState.runs || 0}.` },
-        { label: "Проверка до вставки / ревью", status: (wsState.verifiedBeforeInsert || wsState.manualReviewed) ? "done" : "missed", detail: (wsState.verifiedBeforeInsert || wsState.manualReviewed) ? "Код проверен до интеграции." : "Не зафиксирована ручная проверка до вставки." }
+        {
+          label: "Проверка до вставки / ревью",
+          status: wsState.manualReviewed ? "done" : (wsState.verifiedBeforeInsert ? "partial" : "missed"),
+          detail: wsState.manualReviewed
+            ? "Проведено ручное ревью diff / кода."
+            : (wsState.verifiedBeforeInsert ? "Тесты запускались до вставки, но ручное ревью diff не зафиксировано (ревью diff: 0)." : "Ревью diff не зафиксировано (ревью diff: 0).")
+        }
       ],
       "Итерации и правки": [
         { label: "Доведение до зелёных тестов", status: evalRes.allPassed ? "done" : "missed", detail: `Пройдено тестов: ${evalRes.passed} из ${evalRes.total}.` }
@@ -209,7 +215,7 @@
     };
   }
 
-  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, onToken, onDone }) {
+  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, lastTestResult, testsStale, onThinking, onToken, onDone }) {
     // 1. Primary path: talk to local Python backend POST /api/ai/chat (SSE)!
     if (isHttp) {
       try {
@@ -222,7 +228,9 @@
             prompt,
             history,
             currentCode,
-            agentMode
+            agentMode,
+            lastTestResult: lastTestResult || undefined,
+            testsStale: Boolean(testsStale)
           })
         });
         if (res.ok && res.body) {
@@ -248,7 +256,8 @@
               if (!dataStr) continue;
               try {
                 const payload = JSON.parse(dataStr);
-                if (ev === "token" && onToken) onToken(payload.text || "");
+                if (ev === "thinking" && onThinking) onThinking(payload);
+                else if (ev === "token" && onToken) onToken(payload.text || "");
                 else if (ev === "done") {
                   onDone(payload);
                   return;
@@ -328,7 +337,7 @@
   async function evaluateAttemptBackend(wsState) {
     if (isHttp) {
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 150000) : null;
       try {
         const tokIn = Number((wsState.tokens && wsState.tokens.input) || 0);
         const tokOut = Number((wsState.tokens && wsState.tokens.output) || 0);

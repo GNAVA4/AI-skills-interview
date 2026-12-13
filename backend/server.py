@@ -104,7 +104,14 @@ def sanitize_public_config(cfg: dict) -> dict:
 
 
 def save_ai_config(cfg: dict) -> dict:
-    merged = {**DEFAULT_AI_CONFIG, **cfg}
+    existing = load_ai_config()
+    incoming = dict(cfg or {})
+    if not incoming.get("apiKey") or incoming.get("apiKey") == DEFAULT_AI_CONFIG.get("apiKey"):
+        if existing.get("apiKey") and existing.get("apiKey") != DEFAULT_AI_CONFIG.get("apiKey"):
+            incoming["apiKey"] = existing["apiKey"]
+    if not incoming.get("neuroType") and existing.get("neuroType"):
+        incoming["neuroType"] = existing["neuroType"]
+    merged = {**existing, **incoming}
     CONFIG_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
     return merged
 
@@ -574,6 +581,8 @@ class AppHandler(SimpleHTTPRequestHandler):
         history = body.get("history", [])
         current_code = body.get("currentCode", "")
         agent_mode = body.get("agentMode", "approve")
+        last_test_result = body.get("lastTestResult")
+        tests_stale = bool(body.get("testsStale"))
         spec = load_task_spec(task_id)
         profile = body.get("taskProfile") or spec.get("taskProfile", "debug_existing")
         user_texts = [
@@ -596,6 +605,9 @@ class AppHandler(SimpleHTTPRequestHandler):
                     on_token=lambda t: self._sse_event("token", {"text": t}),
                     task_profile=profile,
                     task_id=task_id,
+                    on_status=lambda st: self._sse_event("thinking", st),
+                    last_test_result=last_test_result,
+                    tests_stale=tests_stale,
                 )
                 self._sse_event("done", res)
                 return

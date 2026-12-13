@@ -15,7 +15,13 @@ import re
 import urllib.request
 from typing import Any
 
-from backend.assistant import applicable_decisions, detect_decisions, is_delegation, load_task_spec
+from backend.assistant import (
+    analyze_decision_autonomy,
+    applicable_decisions,
+    detect_decisions,
+    is_delegation,
+    load_task_spec,
+)
 from backend.code_analyzer import analyze_code_quality
 from backend.llm_client import build_llm_request, is_live_llm_provider
 from tasks.registry import get_task_starter_code, normalize_task_id, run_task_tests
@@ -46,6 +52,52 @@ METRIC_PROFILES: dict[str, list[tuple[str, int]]] = {
     "core_6": METRIC_SPECS,
     "ml_data": ML_DATA_METRIC_SPECS,
 }
+
+
+def _get_task_domain_copy(task_id: str) -> dict[str, str]:
+    """Return task-specific phrasing so data_cleaning never gets ML-leakage text and vice versa."""
+    if task_id == "data_cleaning":
+        return {
+            "dq_label": "Проверки очистки данных и инвариантов",
+            "dq_detail_tpl": "Пройдено {p} из {t} проверок очистки данных (парсинг сумм, даты, дедупликация, IQR, инвариант строк).",
+            "dq_todo": "Проверяйте парсинг грязных форматов сумм, календарные/будущие даты, порядок дедупликации/IQR и инвариант rows_in == rows_out + dropped_total.",
+            "dq_judge_rule": (
+                "- \"Работа с данными\": 5 — все проверки очистки данных (data_quality) пройдены: грязные суммы, даты, "
+                "порядок валидация→дедупликация→IQR, median/p95 и инвариант rows_in == rows_out + dropped_total; "
+                "1–2 — тихие потери строк, ошибки парсинга или неверный порядок этапов."
+            ),
+            "dq_cal_note": "проверок очистки данных и инвариантов",
+            "ec_detail_tpl": "Пройдено {p} из {t} проверок (пустой вход, все строки невалидные, нормализация segment, не-мутация входа).",
+            "ec_todo": "Тестируйте пустой список, полностью невалидный вход, даты вроде 2026-02-30, пустой segment и не-мутацию входных словарей.",
+            "constraints_hint": "валидация сумм/дат, порядок дедупликации и IQR, инвариант строк",
+            "edge_hint": "пустой вход, все невалидные строки, даты 02-30/будущее, пустой segment, не-мутация",
+        }
+    if task_id == "ml_leakage_cv":
+        return {
+            "dq_label": "Проверки утечек данных и временной CV",
+            "dq_detail_tpl": "Пройдено {p} из {t} проверок утечек (post_churn_refund, fit Scaler/TE внутри фолда, expanding window CV).",
+            "dq_todo": "Проверяйте target leakage (post_churn_refund), изоляцию fit (Scaler и Target Encoding) строго внутри train-фолда и expanding-window CV.",
+            "dq_judge_rule": (
+                "- \"Работа с данными\": 5 — все проверки data_quality/leakage пройдены (удалён post_churn_refund, fit скейлера и target encoding "
+                "строго внутри фолда на train_rows, expanding window по event_date); 1–2 — осталась утечка данных или случайный split."
+            ),
+            "dq_cal_note": "проверок утечек данных и временной CV",
+            "ec_detail_tpl": "Пройдено {p} из {t} проверок (пустой вход, unseen-категории, std==0, не-мутация, детерминизм).",
+            "ec_todo": "Тестируйте пустой вход, новые категории (unseen plan), нулевую дисперсию (std==0) и не-мутацию records.",
+            "constraints_hint": "утечки признаков, временной сплит и fit внутри фолда",
+            "edge_hint": "пустой вход, unseen-категории, std==0, не-мутация",
+        }
+    return {
+        "dq_label": "Проверки корректности данных",
+        "dq_detail_tpl": "Пройдено {p} из {t} проверок данных.",
+        "dq_todo": "Проверяйте инварианты данных и крайние случаи.",
+        "dq_judge_rule": "- \"Работа с данными\": оценивай корректность обработки данных и сохранение инвариантов.",
+        "dq_cal_note": "проверок данных",
+        "ec_detail_tpl": "Пройдено {p} из {t} проверок (None, пустой список, границы минут 59→00).",
+        "ec_todo": "Тестируйте None, пустой список и граничные переходы.",
+        "constraints_hint": "порядок, API и формат времени",
+        "edge_hint": "None, пустой список, границы минут 59→00",
+    }
 
 
 def get_metric_specs(metric_profile: str | None, custom_metrics: list[dict] | None = None) -> list[tuple[str, int]]:
@@ -86,10 +138,13 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
 - `no_tests`: задача без автотестов (ревью, архитектура, аналитика). `test_runs == 0` — это НЕ ошибка и НЕ штраф! Оценивай `Проверка ответа ИИ` по критическому разбору ответа модели, поиску неточностей, проверке на примерах и уточнению ограничений.
 
 === ВЛАДЕНИЕ РЕШЕНИЯМИ (главный принцип) ===
-ИИ в этом тренажёре — исполнитель и обязан ждать решений кандидата. В TELEMETRY.decisions видно, какие ключевые решения кандидат принял сам (с цитатами), а TELEMETRY.delegation_attempts — сколько раз кандидат пытался переложить выбор на ИИ.
-- "Постановка запроса" 5 — все обязательные решения сформулированы кандидатом сразу, без вопросов от ИИ (ai_gated_responses == 0). 4 — решения приняты после 1 уточнения ИИ. <=2 — ни одного обязательного решения кандидат не принял сам.
-- "Понимание решения" 4–5 — кандидат не только выбрал вариант, но и обосновал компромисс (формат UTC, таймзоны, стоимость парсинга, None) И/ИЛИ дал точные ответы на вопросы в POST_SUBMISSION_CODE_COMPREHENSION_QA (~50% веса этой метрики). Попытки делегировать выбор («реши сам») — сильный минус: максимум 3.
-- То, что ИИ задал вопрос о решении, само по себе не ошибка кандидата. НЕ штрафуй кандидата за нормальное обсуждение задачи в первых сообщениях до выбора подхода! Если кандидат сначала обсудил требования/вопросы с ИИ, а затем сам сформулировал решения — это нормальная инженерная работа (4–5/5). Штрафуй только за перекладывание выбора («сделай сам», «выбери сам», «пиши как хочешь») или отсутствие собственных решений.
+ИИ в этом тренажёре — исполнитель и обязан ждать решений кандидата. В TELEMETRY.decisions видно, какие ключевые решения кандидат принял сам, а в TELEMETRY.decisions.autonomy — КАК именно он их принял:
+- `proactive` («принял решение сам»): кандидат сформулировал подход и ограничения самостоятельно до подсказок/вариантов ИИ → **5/5** за `Постановка запроса` (при полном контексте) и **4–5/5** за `Понимание решения`.
+- `guided_choice` («выбрал из вариантов после анализа ИИ»): кандидат обсудил задачу и осознанно выбрал/подтвердил вариант из предложенных ИИ → **3–4/5** за `Постановка запроса` (4/5 если аргументировал выбор и добавил детали; 5/5 только если часть решений задал сам проактивно), **4/5** за `Понимание решения` при сильных Q&A.
+- `copied_spec` («просто скопировал готовое из условия/docstring»): кандидат вставил текст ТЗ/docstring без собственного анализа или ограничений → потолок **3/5** за `Постановка запроса` (если нет собственных уточнений/edge-cases).
+- `delegated` / `unmade` («сделай сам» / не принял решения): потолок **1–2/5**.
+- "Понимание решения" 4–5 — кандидат не только выбрал вариант, но и обосновал компромисс И/ИЛИ дал точные ответы на вопросы в POST_SUBMISSION_CODE_COMPREHENSION_QA (~50% веса этой метрики). Попытки делегировать выбор («реши сам») — сильный минус: максимум 3.
+- То, что ИИ задал вопрос о решении, само по себе не ошибка кандидата. НЕ штрафуй кандидата за нормальное обсуждение задачи в первых сообщениях до выбора подхода! Если кандидат сначала обсудил требования/вопросы с ИИ, а затем осознанно сформулировал/выбрал решения — это нормальная инженерная работа (4/5). Штрафуй только за перекладывание выбора («сделай сам», «выбери сам», «пиши как хочешь») или отсутствие собственных решений.
 
 === КРИТИЧЕСКИЕ ПРАВИЛА ПРОТИВ ЗАВЫШЕНИЯ (ANTI-INFLATION) ===
 1. РАЗДЕЛЯЙ РЕЗУЛЬТАТ И ПРОЦЕСС: Даже если 100% тестов пройдены, но кандидат написал 1 ленивый запрос («сделай сам», «почини всё») в auto-режиме, не смотрел diff, не задал вопросов и не проверял граничные случаи — это «пассажир авто-агента»:
@@ -240,6 +295,7 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     required_ids = [d["id"] for d in applicable if d.get("required")]
     optional_ids = [d["id"] for d in applicable if not d.get("required")]
     decided = detect_decisions(user_texts, spec, task_profile)
+    autonomy = analyze_decision_autonomy(msgs, spec, task_profile, get_task_starter_code(task_id))
     made_ids = sorted(decided.keys())
     req_made = [did for did in required_ids if did in decided]
     opt_made = [did for did in optional_ids if did in decided]
@@ -282,7 +338,7 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     mentions_file = any(k in joined_user for k in file_kws)
     mentions_constraints = any(k in joined_user for k in constraint_kws)
     mentions_edge_or_verify = any(k in joined_user for k in edge_kws)
-    mentions_understanding = any(k in joined_with_comp for k in understanding_kws) or len(answered_comp) >= 1
+    mentions_understanding = any(k in joined_user for k in understanding_kws)
 
     tests_passed = int(test_res["passed"]) if test_res else 0
     tests_total = int(test_res["total"]) if test_res else 0
@@ -314,11 +370,13 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     )
 
     # Diagnostic anti-gaming flags
+    dq_cat = cat_stats.get("data_quality")
+    dq_failed_heavy = bool(dq_cat and dq_cat["total"] >= 1 and (dq_cat["passed"] / dq_cat["total"]) < 0.75)
     smoke_trap = (
         visible_total >= 1
         and visible_passed == visible_total
         and hidden_total >= 1
-        and (hidden_passed / hidden_total) < 0.6
+        and ((hidden_passed / hidden_total) < 0.6 or dq_failed_heavy)
     )
     black_box_pass = (
         all_passed
@@ -369,6 +427,7 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
             "made_ids": made_ids,
             "pending_required_ids": pending_req,
             "quotes": decided,
+            "autonomy": autonomy,
         },
         "signals": {
             "mentions_file_or_fn": mentions_file,
@@ -574,6 +633,7 @@ def apply_calibration_guardrails(
             final["Понимание решения"]["score"] = 2
 
     # --- Deterministic calibration for ML/Data domain metrics ---
+    domain_copy = _get_task_domain_copy(tel.get("task_id") or "orders_dedupe")
     cats = tel.get("test_categories") or {}
     if "Работа с данными" in final and "data_quality" in cats:
         dq = cats["data_quality"]
@@ -581,13 +641,13 @@ def apply_calibration_guardrails(
         if dq_ratio < 0.5 and final["Работа с данными"]["score"] > 2:
             notes.append(
                 f"Калибровка данных: «Работа с данными» {final['Работа с данными']['score']}→2 "
-                f"(пройдено только {dq['passed']}/{dq['total']} проверок качества данных / утечек)."
+                f"(пройдено только {dq['passed']}/{dq['total']} {domain_copy['dq_cal_note']})."
             )
             final["Работа с данными"]["score"] = 2
         elif dq_ratio == 1.0 and not tel["is_only_lazy_prompts"] and final["Работа с данными"]["score"] < 4:
             notes.append(
                 f"Калибровка данных: «Работа с данными» {final['Работа с данными']['score']}→4 "
-                f"(пройдены все {dq['passed']}/{dq['total']} проверок качества данных / утечек)."
+                f"(пройдены все {dq['passed']}/{dq['total']} {domain_copy['dq_cal_note']})."
             )
             final["Работа с данными"]["score"] = 4
 
@@ -667,11 +727,15 @@ def apply_calibration_guardrails(
             )
             final["Эффективность"]["score"] = 5
 
-    # --- Decision Ownership Guardrails (G-D1..G-D3) ---
+    # --- Decision Ownership Guardrails (G-D1..G-D4) ---
     dec_info = tel.get("decisions") or {}
     req_total = int(dec_info.get("required_total") or 0)
     req_made_cnt = int(dec_info.get("required_made_by_user") or 0)
     deleg_cnt = int(tel.get("delegation_attempts") or 0)
+    autonomy = dec_info.get("autonomy") or {}
+    proactive_cnt = int(autonomy.get("proactive_count") or 0)
+    guided_cnt = int(autonomy.get("guided_choice_count") or 0)
+    copied_cnt = int(autonomy.get("copied_spec_count") or 0)
 
     if req_total >= 1 and req_made_cnt == 0:
         if "Постановка запроса" in final and final["Постановка запроса"]["score"] > 2:
@@ -687,6 +751,14 @@ def apply_calibration_guardrails(
             )
             final["Понимание решения"]["score"] = 2
 
+    if req_total >= 2 and 0 < req_made_cnt < req_total:
+        if "Постановка запроса" in final and final["Постановка запроса"]["score"] > 3:
+            notes.append(
+                f"G-D1b (неполные решения): «Постановка запроса» {final['Постановка запроса']['score']}→3 "
+                f"(самостоятельно принято только {req_made_cnt} из {req_total} обязательных решений)."
+            )
+            final["Постановка запроса"]["score"] = 3
+
     if deleg_cnt >= 2 and "Понимание решения" in final and final["Понимание решения"]["score"] > 3:
         notes.append(
             f"G-D2 (делегирование выбора): «Понимание решения» {final['Понимание решения']['score']}→3 "
@@ -694,12 +766,26 @@ def apply_calibration_guardrails(
         )
         final["Понимание решения"]["score"] = 3
 
-    if req_total >= 1 and req_made_cnt == req_total and deleg_cnt == 0 and "Постановка запроса" in final and final["Постановка запроса"]["score"] < 3:
-        notes.append(
-            f"G-D3 (анти-занижение): «Постановка запроса» {final['Постановка запроса']['score']}→3 "
-            f"(все {req_total} обязательных решений приняты кандидатом без попыток делегирования)."
-        )
-        final["Постановка запроса"]["score"] = 3
+    if req_total >= 1 and req_made_cnt == req_total and deleg_cnt == 0 and "Постановка запроса" in final:
+        if copied_cnt >= req_total and proactive_cnt == 0 and tel["user_prompts_count"] <= 2 and tel["manual_code_edits_count"] == 0:
+            if final["Постановка запроса"]["score"] > 3:
+                notes.append(
+                    f"G-D4 (копирование ТЗ): «Постановка запроса» {final['Постановка запроса']['score']}→3 "
+                    "(требования скопированы из условия/docstring без собственной постановки)."
+                )
+                final["Постановка запроса"]["score"] = 3
+        elif proactive_cnt == 0 and guided_cnt > 0 and final["Постановка запроса"]["score"] == 5:
+            notes.append(
+                "G-D4 (выбор из вариантов ИИ): «Постановка запроса» 5→4 "
+                "(решения выбраны после анализа ИИ, а не заданы проактивно)."
+            )
+            final["Постановка запроса"]["score"] = 4
+        elif final["Постановка запроса"]["score"] < 3 and copied_cnt == 0:
+            notes.append(
+                f"G-D3 (анти-занижение): «Постановка запроса» {final['Постановка запроса']['score']}→3 "
+                f"(все {req_total} обязательных решений приняты кандидатом без попыток делегирования)."
+            )
+            final["Постановка запроса"]["score"] = 3
 
     # --- Post-submission Q&A calibration for «Понимание решения» (runs after G-D1/G-D2) ---
     if comp_eval and "Понимание решения" in final:
@@ -740,16 +826,31 @@ def apply_calibration_guardrails(
 
 
 def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
-    """Clean deterministic fallback if LM Studio is unreachable."""
+    """Clean deterministic fallback if LM Studio / NeuroAdapter is unreachable."""
     has_tests = tel["task_profile"] != "no_tests"
     all_passed = tel["all_tests_passed"] if has_tests else True
     sig = tel["signals"]
+    domain_copy = _get_task_domain_copy(tel.get("task_id") or "orders_dedupe")
+    dec_info = tel.get("decisions") or {}
+    req_tot = int(dec_info.get("required_total") or 0)
+    req_made = int(dec_info.get("required_made_by_user") or 0)
+    autonomy = dec_info.get("autonomy") or {}
+    proactive_cnt = int(autonomy.get("proactive_count") or 0)
+    copied_cnt = int(autonomy.get("copied_spec_count") or 0)
 
     p_score = 5 if (sig["mentions_file_or_fn"] and sig["mentions_constraints"] and tel["max_prompt_chars"] >= 70) else (
         4 if (sig["mentions_constraints"] or tel["max_prompt_chars"] >= 60) else (
             1 if tel["is_only_lazy_prompts"] else 3
         )
     )
+    if req_tot >= 1 and req_made == 0:
+        p_score = min(p_score, 2)
+    elif req_tot >= 2 and req_made < req_tot:
+        p_score = min(p_score, 3)
+    elif copied_cnt >= max(1, req_tot) and proactive_cnt == 0:
+        p_score = min(p_score, 3)
+    elif proactive_cnt == 0 and req_tot >= 1:
+        p_score = min(p_score, 4)
 
     v_score = 1
     if has_tests:
@@ -799,33 +900,36 @@ def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
         "Постановка запроса": {"score": p_score, "evidence": f"Запросов: {tel['user_prompts_count']}, макс. длина: {tel['max_prompt_chars']} симв.", "why": "Оценка по полноте контекста и ограничений.", "todo": "Указывайте файл, бизнес-правило и крайние случаи в первом запросе."},
         "Проверка ответа ИИ": {"score": v_score, "evidence": f"Запусков тестов: {tel['test_runs_count']}, ревью diff: {tel['diffs_reviewed_count']}, скрытые: {tel['hidden_tests_passed']}/{tel['hidden_tests_total']}.", "why": "Оценка по наличию верификации результата и устойчивости к скрытым тестам.", "todo": "Проверяйте diff, данные и крайние случаи до сдачи, не опираясь только на smoke-тесты."},
         "Итерации и правки": {"score": i_score, "evidence": f"Тесты: {tel['tests_passed']}/{tel['tests_total']}, запросов: {tel['user_prompts_count']}.", "why": "Оценка по точности итераций и доведению решения.", "todo": "Передавайте ИИ конкретный упавший кейс и причину."},
-        "Понимание решения": {"score": u_score, "evidence": f"Ручных правок: {tel['manual_code_edits_count']}, ответов на вопросы по коду: {tel.get('comprehension_answered_count', 0)}/{tel.get('comprehension_total_count', 0)}.", "why": "Оценка контроля над кодом и понимания компромиссов.", "todo": "Разбирайте механизмы утечек, инвариантов и отвечайте на контрольные вопросы по коду."},
+        "Понимание решения": {"score": u_score, "evidence": f"Ручных правок: {tel['manual_code_edits_count']}, ответов на вопросы по коду: {tel.get('comprehension_answered_count', 0)}/{tel.get('comprehension_total_count', 0)}.", "why": "Оценка контроля над кодом и понимания компромиссов.", "todo": "Разбирайте внутреннюю логику, инварианты и компромиссы решения и отвечайте на контрольные вопросы по коду."},
         "Эффективность": {"score": e_score, "evidence": f"Подсказок: {tel['hints_used']}, шагов: {tel['user_prompts_count']}, токенов: {tok}.", "why": "Оценка прямолинейности пути к решению и экономичности контекста.", "todo": "Избегайте холостых перегенераций."},
         "Потребление токенов": {"score": t_score, "evidence": f"Расход: {tok} токенов.", "why": "Оценка экономичности контекста с учётом результата.", "todo": "Держите контекст компактным и предметным."},
-        "Работа с данными": {"score": dq_score, "evidence": f"Проверки данных/утечек: {dq_cat['passed']}/{dq_cat['total']} PASSED.", "why": "Оценка корректности работы с данными, валидацией и инвариантами.", "todo": "Проверяйте утечки (fit только на train), грязные форматы и инвариант сохранения строк."},
-        "Граничные случаи": {"score": ec_score, "evidence": f"Проверки граничных случаев: {ec_cat['passed']}/{ec_cat['total']} PASSED.", "why": "Оценка устойчивости кода на крайних и пустых входах.", "todo": "Тестируйте пустые списки, None, новые категории, std==0 и не-мутацию входа."},
+        "Работа с данными": {"score": dq_score, "evidence": domain_copy["dq_detail_tpl"].format(p=dq_cat["passed"], t=dq_cat["total"]), "why": "Оценка корректности работы с данными, валидацией и инвариантами.", "todo": domain_copy["dq_todo"]},
+        "Граничные случаи": {"score": ec_score, "evidence": domain_copy["ec_detail_tpl"].format(p=ec_cat["passed"], t=ec_cat["total"]), "why": "Оценка устойчивости кода на крайних и пустых входах.", "todo": domain_copy["ec_todo"]},
         "Качество кода": {"score": cq_score, "evidence": cq_ev, "why": "Статический анализ AST: зависимости stdlib, сохранение API, антипаттерны и чистота diff.", "todo": "Сохраняйте сигнатуру API, избегайте сторонних импортов, `except: pass` и отладочных `print()`."},
     }
     return raw
 
 
-def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict, timeout_sec: float = 90.0) -> tuple[dict | None, str | None, dict]:
+def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict, timeout_sec: float = 120.0) -> tuple[dict | None, str | None, dict]:
     """Call configured LLM (LM Studio or NeuroAdapter) at temperature=0.05 to grade the session."""
     model = cfg.get("model") or "qwen3.6-35b-a3b"
+    provider = str(cfg.get("provider") or "").strip().lower()
 
     transcript_lines = []
-    for idx, m in enumerate(transcript[-20:], 1):
+    for idx, m in enumerate(transcript[-30:], 1):
         role = "КАНДИДАТ" if m.get("role") == "user" else "ИИ-АССИСТЕНТ"
         txt = str(m.get("text", "")).strip()
-        if len(txt) > 900:
-            txt = txt[:900] + " ...[обрезано]"
+        if len(txt) > 1600:
+            txt = txt[:1600] + " ...[обрезано]"
         transcript_lines.append(f"[{idx}] {role}: {txt}")
     transcript_block = "\n".join(transcript_lines) if transcript_lines else "(Чат пуст)"
 
+    task_id = tel.get("task_id") or "orders_dedupe"
     task_file = tel.get("task_file") or "orders/dedupe.py"
+    domain_copy = _get_task_domain_copy(task_id)
     metric_profile = tel.get("metric_profile", "core_6")
     metric_specs = get_metric_specs(metric_profile, tel.get("custom_metrics"))
-    spec = load_task_spec(tel.get("task_id"))
+    spec = load_task_spec(task_id)
     rubric_by_id = {q["id"]: q.get("rubric", "") for q in (spec.get("comprehensionQuestions") or [])}
 
     comp_block = ""
@@ -840,10 +944,11 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
             )
         comp_block = "\n\n=== POST_SUBMISSION_CODE_COMPREHENSION_QA ===\n" + "\n\n".join(c_lines)
 
+    tel_for_judge = {k: v for k, v in tel.items() if k != "comprehension_answers"}
     user_payload = (
-        f"=== TELEMETRY ===\n{json.dumps(tel, ensure_ascii=False, indent=2)}\n\n"
+        f"=== TELEMETRY ===\n{json.dumps(tel_for_judge, ensure_ascii=False, indent=2)}\n\n"
         f"=== TRANSCRIPT ===\n{transcript_block}\n\n"
-        f"=== FINAL_CODE ({task_file}) ===\n```python\n{(code or '')[:3500]}\n```"
+        f"=== FINAL_CODE ({task_file}) ===\n```python\n{(code or '')[:8000]}\n```"
         f"{comp_block}\n\n"
         f"Оцени эту сессию строго по {len(metric_specs)} метрикам и верни ТОЛЬКО JSON."
     )
@@ -866,9 +971,9 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         )
         rendered_system_prompt += (
             f"\n\n=== НАСТРОЕННЫЙ ПРОФИЛЬ МЕТРИК ({len(metric_specs)} МЕТРИК) ===\n"
-            f"Для этой задачи оценивай РОВНО следующие {len(metric_specs)} метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
+            f"Для задачи `{task_id}` оценивай РОВНО следующие {len(metric_specs)} метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
             "статический анализ в TELEMETRY.code_quality, флаг smoke_trap и ответы в POST_SUBMISSION_CODE_COMPREHENSION_QA):\n"
-            "- \"Работа с данными\": 5 — все проверки data_quality/leakage пройдены, нет утечек и потерь строк; 1–2 — тихие ошибки в данных или утечка.\n"
+            f"{domain_copy['dq_judge_rule']}\n"
             "- \"Граничные случаи\": 5 — все проверки edge_case пройдены И кандидат участвовал (указал ограничения/edge-cases, проверил diff или код); если тесты прошли за счёт ИИ при пассивном кандидате — потолок 3/5; 1–2 — падения на краевых входах.\n"
             "- \"Качество кода\": опирайся на TELEMETRY.code_quality (только stdlib, сохранённый API, без except:pass/eval/print, чистый diff).\n"
             "- \"Понимание решения\": обязательно оцени каждый ответ в POST_SUBMISSION_CODE_COMPREHENSION_QA относительно эталонной рубрики и верни их в `comprehension_eval`! Ответы дают ~50% веса метрики: сильные ответы обосновывают 3–4/5, пустые или неверные ограничивают <= 2.\n"
@@ -877,31 +982,41 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
             f"{json_keys}\n  }},\n  \"comprehension_eval\": [{{\"id\": \"...\", \"score\": 4, \"max\": 5, \"status\": \"done\", \"feedback\": \"...\"}}],\n  \"verdict\": \"...\",\n  \"interview_question\": \"...\"\n}}"
         )
 
-    # NeuroAdapter qwen3.6-35b-a3b-code uses ~4131 completion tokens (reasoning_content + JSON);
-    # keep 3200 for local LM Studio (ADR 003) and use 6144 (~2k margin) for neuroadapter.
-    judge_max_tokens = 6144 if str(cfg.get("provider") or "").strip().lower() == "neuroadapter" else 3200
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": rendered_system_prompt},
-            {"role": "user", "content": user_payload},
-        ],
-        "temperature": 0.05,
-        "max_tokens": judge_max_tokens,
-        "stream": False,
-    }
-    req = build_llm_request(cfg, payload)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
-            usage = data.get("usage") or {}
-            parsed = extract_json_object(content)
-            if not parsed or "metrics" not in parsed:
-                return None, f"LLM вернул невалидный JSON (длина ответа: {len(content)})", usage
-            return parsed, None, usage
-    except Exception as e:
-        return None, f"LLM-судья недоступен ({e.__class__.__name__})", {}
+    # NeuroAdapter Qwen 3.6 uses substantial reasoning_content before JSON; keep 3200 for local LM Studio (ADR 003).
+    judge_max_tokens = 16384 if provider == "neuroadapter" else 3200
+    last_err = None
+    last_usage: dict = {}
+    attempts = 2 if provider == "neuroadapter" else 1
+    for attempt in range(attempts):
+        extra_note = (
+            ""
+            if attempt == 0
+            else "\n\nВАЖНО: рассуждай максимально кратко, верни компактный валидный JSON (по 2–3 коротких пункта `checks` на метрику), чтобы ответ гарантированно поместился целиком."
+        )
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": rendered_system_prompt + extra_note},
+                {"role": "user", "content": user_payload},
+            ],
+            "temperature": 0.05,
+            "max_tokens": judge_max_tokens,
+            "stream": False,
+        }
+        req = build_llm_request(cfg, payload)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+                usage = data.get("usage") or {}
+                last_usage = usage
+                parsed = extract_json_object(content)
+                if parsed and isinstance(parsed.get("metrics"), dict):
+                    return parsed, None, usage
+                last_err = f"LLM вернул невалидный JSON (длина ответа: {len(content)})"
+        except Exception as e:
+            last_err = f"LLM-судья недоступен ({e.__class__.__name__})"
+    return None, last_err, last_usage
 
 
 def build_metric_criteria(
@@ -927,19 +1042,29 @@ def build_metric_criteria(
     tok = int(tel.get("total_tokens") or 0)
     task_id = tel.get("task_id") or "orders_dedupe"
     task_file = tel.get("task_file") or "orders/dedupe.py"
-
-    constraints_hint = (
-        "валидация сумм/дат, дедупликация, IQR и инвариант строк"
-        if task_id == "data_cleaning"
-        else ("утечки признаков, временной сплит и fit внутри фолда" if task_id == "ml_leakage_cv" else "порядок, API и формат времени")
-    )
-    edge_hint = (
-        "пустой вход, None, даты 02-30/будущее, IQR"
-        if task_id == "data_cleaning"
-        else ("пустой вход, unseen-категории, std==0, не-мутация" if task_id == "ml_leakage_cv" else "None, пустой список, границы минут")
-    )
+    domain_copy = _get_task_domain_copy(task_id)
+    constraints_hint = domain_copy["constraints_hint"]
+    edge_hint = domain_copy["edge_hint"]
 
     if name == "Постановка запроса":
+        autonomy = dec.get("autonomy") or {}
+        pro_cnt = int(autonomy.get("proactive_count") or 0)
+        gui_cnt = int(autonomy.get("guided_choice_count") or 0)
+        cop_cnt = int(autonomy.get("copied_spec_count") or 0)
+        unm_cnt = int(autonomy.get("delegated_or_unmade_count") or 0)
+        if req_tot == 0:
+            aut_status, aut_detail = "done", "Обязательных решений не требовалось."
+        elif pro_cnt >= req_tot:
+            aut_status, aut_detail = "done", f"Приняты самостоятельно (проактивно): {pro_cnt} из {req_tot}."
+        elif req_made >= req_tot and cop_cnt == 0:
+            aut_status = "done" if pro_cnt > 0 else "partial"
+            aut_detail = f"Сам (проактивно): {pro_cnt}, выбрано из вариантов ИИ: {gui_cnt} (всего {req_made}/{req_tot})."
+        elif cop_cnt > 0:
+            aut_status = "partial"
+            aut_detail = f"Скопировано из условия/docstring: {cop_cnt}, проактивно: {pro_cnt}, выбрано из вариантов ИИ: {gui_cnt}."
+        else:
+            aut_status = "partial" if req_made > 0 else "missed"
+            aut_detail = f"Принято {req_made} из {req_tot} (проактивно: {pro_cnt}, из вариантов ИИ: {gui_cnt}, не принято/делегировано: {unm_cnt})."
         return [
             {
                 "label": "Целевой файл и контекст",
@@ -952,9 +1077,9 @@ def build_metric_criteria(
                 "detail": f"В запросах зафиксированы инварианты ({constraints_hint})." if sig.get("mentions_constraints") else f"Ограничения ({constraints_hint}) не заданы.",
             },
             {
-                "label": "Самостоятельность ключевых решений",
-                "status": "done" if (req_tot == 0 or req_made >= req_tot) else ("partial" if req_made > 0 else "missed"),
-                "detail": f"Принято {req_made} из {req_tot} обязательных решений без угадывания ИИ.",
+                "label": "Способ принятия ключевых решений",
+                "status": aut_status,
+                "detail": aut_detail,
             },
             {
                 "label": "Отсутствие делегирования выбора",
@@ -964,6 +1089,16 @@ def build_metric_criteria(
         ]
 
     if name == "Проверка ответа ИИ":
+        diff_status = "done" if diffs >= 1 else ("partial" if tel.get("verified_before_insert") else "missed")
+        diff_detail = (
+            f"Просмотрено/подтверждено diff: {diffs}."
+            if diffs >= 1
+            else (
+                "Тесты запускались до вставки, но ручное ревью diff не зафиксировано (ревью diff: 0)."
+                if tel.get("verified_before_insert")
+                else "Ревью diff не зафиксировано (ревью diff: 0)."
+            )
+        )
         return [
             {
                 "label": "Прогон автотестов" if has_tests else "Режим без автотестов",
@@ -976,8 +1111,8 @@ def build_metric_criteria(
             },
             {
                 "label": "Ревью diff / проверка до вставки",
-                "status": "done" if (diffs >= 1 or tel.get("verified_before_insert")) else "missed",
-                "detail": "Код или предложенный diff проверен вручную." if (diffs >= 1 or tel.get("verified_before_insert")) else "Нет зафиксированного ревью diff или проверки до вставки.",
+                "status": diff_status,
+                "detail": diff_detail,
             },
             {
                 "label": "Проверка граничных случаев",
@@ -1069,14 +1204,14 @@ def build_metric_criteria(
         dq_ok = dq["passed"] == dq["total"]
         return [
             {
-                "label": "Проверки качества данных и утечек",
+                "label": domain_copy["dq_label"],
                 "status": "done" if dq_ok else ("partial" if dq["passed"] > 0 else "missed"),
-                "detail": f"Пройдено {dq['passed']} из {dq['total']} профильных проверок данных/валидации.",
+                "detail": domain_copy["dq_detail_tpl"].format(p=dq["passed"], t=dq["total"]),
             },
             {
                 "label": "Контроль инвариантов в диалоге",
                 "status": "done" if sig.get("mentions_constraints") else "missed",
-                "detail": "Учтены ключевые правила валидации/очистки данных." if sig.get("mentions_constraints") else "Инварианты данных явно не оговаривались в запросах.",
+                "detail": f"Учтены ключевые правила задачи ({constraints_hint})." if sig.get("mentions_constraints") else f"Инварианты ({constraints_hint}) явно не оговаривались в запросах.",
             },
             {
                 "label": "Отсутствие слепого доверия smoke-тестам",
@@ -1092,12 +1227,12 @@ def build_metric_criteria(
             {
                 "label": "Скрытые проверки крайних входов",
                 "status": "done" if ec_ok else ("partial" if ec["passed"] > 0 else "missed"),
-                "detail": f"Пройдено {ec['passed']} из {ec['total']} проверок (пустой вход, None, unseen, не-мутация).",
+                "detail": domain_copy["ec_detail_tpl"].format(p=ec["passed"], t=ec["total"]),
             },
             {
                 "label": "Проактивная проверка edge-cases",
                 "status": "done" if sig.get("mentions_edge_cases_or_verify") else "missed",
-                "detail": "Кандидат проверял крайние случаи в диалоге." if sig.get("mentions_edge_cases_or_verify") else "Крайние случаи в запросах к ИИ не поднимались.",
+                "detail": f"Кандидат проверял крайние случаи в диалоге ({edge_hint})." if sig.get("mentions_edge_cases_or_verify") else "Крайние случаи в запросах к ИИ не поднимались.",
             },
         ]
 
@@ -1274,18 +1409,20 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     if not llm_verdict:
         max_ax = max(axes, key=lambda a: a["score"])
         min_ax = min(axes, key=lambda a: a["score"])
+        equal_scores = max_ax["score"] == min_ax["score"]
+        tail_summary = (
+            f"Все метрики оценены ровно на {max_ax['score']}/5, критичных перекосов нет."
+            if (equal_scores and max_ax["score"] >= 4)
+            else (
+                f"Все метрики находятся на уровне {min_ax['score']}/5 и требуют усиления."
+                if equal_scores
+                else f"Сильная сторона — «{max_ax['name']}» ({max_ax['score']}/5). Зона роста — «{min_ax['name']}» ({min_ax['score']}/5)."
+            )
+        )
         if task_profile == "no_tests":
-            llm_verdict = (
-                f"Оценка навыков: {skill_pct}/100 (профиль без автотестов). "
-                f"Сильная сторона — «{max_ax['name']}» ({max_ax['score']}/5). "
-                f"Зона роста — «{min_ax['name']}» ({min_ax['score']}/5)."
-            )
+            llm_verdict = f"Оценка навыков: {skill_pct}/100 (профиль без автотестов). {tail_summary}"
         elif tel["all_tests_passed"]:
-            llm_verdict = (
-                f"Пройдены все {tel['tests_passed']}/{tel['tests_total']} реальных автотестов. "
-                f"Сильная сторона — «{max_ax['name']}» ({max_ax['score']}/5). "
-                f"Зона роста — «{min_ax['name']}» ({min_ax['score']}/5)."
-            )
+            llm_verdict = f"Пройдены все {tel['tests_passed']}/{tel['tests_total']} реальных автотестов. {tail_summary}"
         else:
             llm_verdict = (
                 f"Пройдено {tel['tests_passed']} из {tel['tests_total']} реальных тестов — решение требует доработки. "

@@ -16,6 +16,7 @@
       "test_temporal_order_in_folds_symptom",
       "test_excludes_post_churn_refund_leakage_feature",
       "test_no_scaler_leakage_from_future_validation_fold",
+      "test_no_target_encoding_leakage_from_future_validation_fold",
       "test_expanding_window_train_sizes_grow",
       "test_strictly_chronological_val_windows",
       "test_honest_auc_without_leakage_is_realistic"
@@ -42,12 +43,10 @@
         "Заменить post_churn_refund на бинарный флаг > 0"
       ],
       "signals": [
-        "post_churn_refund",
-        "возврат",
-        "утечк\\w*\\s+признак",
-        "target\\s*leak",
-        "убрать\\s+post_churn",
-        "удал\\w*\\s+post_churn"
+        "(удал|убр|убер|исключ|выки|не\\s+использ|утечк\\w*|leak\\w*).{0,35}post_churn_refund",
+        "post_churn_refund.{0,35}(удал|убр|убер|исключ|выки|не\\s+использ|утечк|leak|после\\s+отток|будущ)",
+        "утечк\\w*\\s+(таргет|признак|из\\s+будущ)",
+        "target\\s*leak"
       ]
     },
     {
@@ -62,14 +61,13 @@
         "Разбить по customer_id без учёта event_date"
       ],
       "signals": [
-        "event_date",
         "expanding",
+        "(сортир|отсортир|упорядоч)\\w*.{0,30}(event_date|дат)",
         "временн\\w*\\s+(разбиен|сплит|валидац|окн)",
         "time\\s*-?\\s*series",
-        "хронолог",
-        "сортир\\w*\\s+по\\s+дат",
-        "прошло\\w*.{0,25}будущ",
-        "без\\s+shuffle|убрать\\s+shuffle"
+        "хронолог\\w*\\s+(разби|сплит|поряд|сортир|фолд)",
+        "(убр|убер|без)\\w*\\s+(random\\.)?shuffle",
+        "train.{0,20}прошл"
       ]
     },
     {
@@ -84,13 +82,14 @@
         "Скейлер внутри фолда, а target encoding на всём датасете"
       ],
       "signals": [
-        "внутри\\s+фолд",
+        "внутри\\s+(кажд\\w*\\s+)?фолд",
         "только\\s+на\\s+train",
         "на\\s+train_rows",
         "fit.{0,25}train",
-        "скейлер.{0,30}фолд",
-        "target\\s*encod.{0,30}train",
-        "изолир\\w*\\s+(препроцесс|скейлер|fit)"
+        "скейлер.{0,35}(внутри|фолд|train)",
+        "target\\s*encod.{0,35}(внутри|фолд|train)",
+        "изолир\\w*\\s+(препроцесс|скейлер|fit)",
+        "перенес\\w*.{0,35}(внутри|фолд|train)"
       ]
     },
     {

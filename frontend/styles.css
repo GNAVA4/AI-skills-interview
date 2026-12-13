@@ -838,20 +838,22 @@ body.page-dark {
 
 .ws-msg-user {
   align-self: flex-end;
-  max-width: 78%;
+  max-width: 84%;
   padding: 10px 14px;
   border-radius: 10px;
   background: var(--t-bg-raised);
   color: var(--t-text-primary);
   font-size: 14px;
   line-height: 20px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .ws-msg-ai {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 92%;
+  max-width: 96%;
 }
 
 .ws-ai-who {
@@ -1383,8 +1385,9 @@ body.page-dark {
 
 .ws-composer-ta {
   width: 100%;
-  min-height: 44px;
-  max-height: 120px;
+  min-height: 64px;
+  max-height: 200px;
+  overflow-y: auto;
   border: none;
   outline: none;
   resize: none;
@@ -1443,7 +1446,7 @@ body.page-dark {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 220px;
+  max-width: 290px;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background 0.12s, border-color 0.12s;
@@ -3738,7 +3741,7 @@ body.ws-resizing * {
 }
 
 .report-flow-cols.is-24 {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .radar-hero-card.is-comparison {
@@ -4816,5 +4819,190 @@ body.ws-resizing * {
   line-height: 18px;
   color: var(--t-text-muted);
   padding-top: 6px;
+  border-top: 1px solid var(--t-border-rule);
+}
+
+/* === Rich Chat Markdown & Thinking Animation === */
+.ws-inline-code {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--t-bg-active);
+  color: var(--t-text-primary);
+}
+
+.ws-md-link {
+  color: var(--t-text-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ws-md-h {
+  margin: 8px 0 4px;
+  font-weight: 600;
+  color: var(--t-text-primary);
+  line-height: 1.35;
+}
+.ws-md-h1, .ws-md-h2 { font-size: 15.5px; }
+.ws-md-h3, .ws-md-h4 { font-size: 14px; }
+
+.ws-md-hr {
+  border: none;
+  border-top: 1px solid var(--t-border-rule);
+  margin: 8px 0;
+}
+
+.ws-md-quote {
+  margin: 6px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--t-action-primary);
+  background: var(--t-bg-raised);
+  border-radius: 0 6px 6px 0;
+  color: var(--t-text-muted);
+  font-size: 13.5px;
+  line-height: 19px;
+}
+
+.ws-chat-olist {
+  margin: 4px 0 6px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ws-chat-olist li,
+.ws-chat-list li {
+  line-height: 20px;
+}
+
+.ws-md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 6px 0;
+}
+.ws-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.ws-md-table th,
+.ws-md-table td {
+  padding: 6px 10px;
+  border: 1px solid var(--t-border-default);
+  text-align: left;
+  vertical-align: top;
+}
+.ws-md-table th {
+  background: var(--t-bg-raised);
+  font-weight: 600;
+}
+
+.ws-thinking-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--t-bg-raised);
+  border: 1px solid var(--t-border-rule);
+  color: var(--t-text-muted);
+  font-size: 13px;
+  align-self: flex-start;
+}
+
+.ws-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ws-thinking-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--t-action-primary);
+  animation: wsDotPulse 1.2s infinite ease-in-out;
+}
+.ws-thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+.ws-thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes wsDotPulse {
+  0%, 80%, 100% { transform: scale(0.65); opacity: 0.35; }
+  40% { transform: scale(1.1); opacity: 1; }
+}
+
+.ws-thinking-timer {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11.5px;
+  color: var(--t-text-faint);
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--t-bg-sheet);
+}
+
+.ws-stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: var(--t-action-primary);
+  border-radius: 1px;
+  animation: wsCaretBlink 0.85s steps(2, start) infinite;
+}
+@keyframes wsCaretBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* === Collapsible «Путь решения» === */
+.path-live-details {
+  width: 100%;
+}
+.path-live-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.path-live-summary::-webkit-details-marker {
+  display: none;
+}
+.path-live-sum-left {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.path-live-sum-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.path-live-toggle-pill {
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--t-border-default);
+  background: var(--t-bg-raised);
+  color: var(--t-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.path-live-chev {
+  font-size: 13px;
+  color: var(--t-text-muted);
+  transition: transform 0.16s ease;
+}
+.path-live-details[open] .path-live-chev {
+  transform: rotate(180deg);
+}
+.path-live-details[open] .path-live-list,
+.path-live-details[open] .path-static-body {
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--t-border-rule);
 }
