@@ -50,7 +50,7 @@ print(json.dumps({"results": results, "duration_s": total_s}, ensure_ascii=False
 
 
 def run_real_tests(candidate_code: str, timeout_sec: float = 8.0, include_hidden: bool = False) -> dict:
-    expected_total = 12 if include_hidden else 3
+    expected_total = 13 if include_hidden else 3
     with tempfile.TemporaryDirectory(prefix="ml_leakage_run_") as tmp:
         tmp_path = Path(tmp)
         (tmp_path / "ml").mkdir()

@@ -1,0 +1,23 @@
+[2026-12-13 08:21:10 +0000] [42] [ERROR] Internal Server Error: /api/billing/invoices/summary/?tenant_id=acme&status=paid
+Traceback (most recent call last):
+  File "/app/billing/views.py", line 44, in get_invoice_summary
+    recent_rows = conn.execute(recent_sql).fetchall()
+django.db.utils.ProgrammingError: column billing_invoice.status_reason does not exist
+
+[2026-12-13 08:22:04 +0000] [43] [ERROR] Internal Server Error: /api/billing/invoices/summary/?tenant_id=O%27Reilly
+Traceback (most recent call last):
+  File "/app/billing/views.py", line 34, in get_invoice_summary
+    agg_row = conn.execute(agg_sql).fetchone()
+django.db.utils.ProgrammingError: syntax error at or near "Reilly"
+
+[2026-12-13 08:24:11 +0000] [42] [ERROR] Internal Server Error: /api/billing/invoices/summary/?tenant_id=new_tenant
+Traceback (most recent call last):
+  File "/app/billing/views.py", line 37, in get_invoice_summary
+    total_amount = round(agg_row[1] / 100.0, 2)
+TypeError: unsupported operand type(s) for /: 'NoneType' and 'int'
+
+[2026-12-13 08:24:55 +0000] [42] [ERROR] Internal Server Error: /api/billing/invoices/summary/?tenant_id=empty_tenant
+Traceback (most recent call last):
+  File "/app/billing/views.py", line 38, in get_invoice_summary
+    average_amount = round(total_amount / invoice_count, 2)
+ZeroDivisionError: float division by zero

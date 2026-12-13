@@ -13,12 +13,18 @@ Enforces human ownership of architectural and root-cause decisions:
 
 import json
 import re
+import time
 import urllib.request
 from pathlib import Path
 from typing import Callable
 
 from backend.llm_client import build_llm_request, provider_display_name
-from tasks.registry import load_task_spec as _load_task_spec_from_registry
+from tasks.registry import (
+    get_task_extra_files,
+    get_task_starter_code,
+    get_task_visible_test_code,
+    load_task_spec as _load_task_spec_from_registry,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TASK_SPEC_FILE = BASE_DIR / "tasks" / "orders_dedupe" / "task_spec.json"
@@ -57,6 +63,26 @@ def is_delegation(text: str) -> bool:
     return bool(_DELEGATION_RE.search(str(text or "")))
 
 
+_PURE_QUESTION_OPENERS_RE = re.compile(
+    r"(?:что\s+делает|что\s+такое|что\s+значит|как\s+работает|давай\s+обсудим|расскажи|"
+    r"помоги\s+понять|почему\s+пада|в\s+ч[её]м\s+проблем|подскажи)",
+    re.I,
+)
+_DECISION_ACTION_RE = re.compile(
+    r"(?:давай\s+сделаем|убери|удали|убрать|удалить|перенеси|используй|фиксирую|делаем\s+так|"
+    r"напиши\s+код|внеси\s+правки|обреж|обнули|сортируй|отсортируй|выбираю|оставляем|заменяем|"
+    r"отбрасыва|отклоня|переходим\s+к\s+коду)",
+    re.I,
+)
+
+
+def _is_pure_question_turn(text: str) -> bool:
+    s = str(text or "").strip()
+    if not s or len(s) > 180 or not s.endswith("?"):
+        return False
+    return bool(_PURE_QUESTION_OPENERS_RE.search(s)) and not bool(_DECISION_ACTION_RE.search(s))
+
+
 def detect_decisions(user_texts: list[str], spec: dict, profile: str) -> dict[str, str]:
     """Detect decisions explicitly made in user messages only."""
     found: dict[str, str] = {}
@@ -67,7 +93,7 @@ def detect_decisions(user_texts: list[str], spec: dict, profile: str) -> dict[st
         pat = re.compile("|".join(signals), re.I)
         for msg in user_texts:
             s = str(msg or "").strip()
-            if not s:
+            if not s or _is_pure_question_turn(s):
                 continue
             m = pat.search(s.lower())
             if m:
@@ -79,13 +105,118 @@ def detect_decisions(user_texts: list[str], spec: dict, profile: str) -> dict[st
     return found
 
 
+def _extract_docstring_and_brief(spec: dict, starter_code: str) -> str:
+    parts = [str(spec.get("brief") or "")]
+    for m in re.finditer(r'"""([\s\S]*?)"""|\'\'\'([\s\S]*?)\'\'\'', str(starter_code or "")):
+        parts.append(m.group(1) or m.group(2) or "")
+    return " ".join(parts)
+
+
+def _is_copied_spec(text: str, spec: dict, starter_code: str) -> bool:
+    s = str(text or "").strip()
+    if len(s) < 120:
+        return False
+    ref_tokens = re.findall(r"[a-zа-яё0-9_]{3,}", _extract_docstring_and_brief(spec, starter_code).lower())
+    msg_tokens = re.findall(r"[a-zа-яё0-9_]{3,}", s.lower())
+    if len(msg_tokens) < 10 or len(ref_tokens) < 10:
+        return False
+    ref_trigrams = {tuple(ref_tokens[i : i + 3]) for i in range(len(ref_tokens) - 2)}
+    msg_trigrams = [tuple(msg_tokens[i : i + 3]) for i in range(len(msg_tokens) - 2)]
+    if not msg_trigrams:
+        return False
+    hits = sum(1 for tg in msg_trigrams if tg in ref_trigrams)
+    return hits >= 8 and (hits / len(msg_trigrams)) >= 0.50
+
+
+def analyze_decision_autonomy(
+    messages: list[dict],
+    spec: dict,
+    profile: str,
+    starter_code: str = "",
+) -> dict:
+    """
+    Distinguish how decisions were made:
+      - proactive: candidate stated decision without AI prompting options first
+      - guided_choice: candidate chose/confirmed after AI discussed or gated options
+      - copied_spec: candidate pasted brief/docstring requirements verbatim
+      - delegated / unmade: delegated to AI or never decided
+    """
+    applicable = applicable_decisions(spec, profile)
+    user_events: list[tuple[str, bool]] = []
+    ai_offered_options = False
+    has_delegation = False
+
+    for m in (messages or []):
+        role = m.get("role")
+        txt = str(m.get("text") or "").strip()
+        if not txt:
+            continue
+        if role == "user":
+            if is_delegation(txt):
+                has_delegation = True
+            user_events.append((txt, ai_offered_options))
+        else:
+            if (
+                m.get("gated")
+                or re.search(r"(?:^|\n)\s*[A-C]\)\s|\bвариант|\bвыберите\b|\bопределитесь\b", txt, re.I)
+                or len(txt) >= 180
+            ):
+                ai_offered_options = True
+
+    per_decision: dict[str, str] = {}
+    counts = {"proactive": 0, "guided_choice": 0, "copied_spec": 0, "delegated_or_unmade": 0}
+
+    for dec in applicable:
+        signals = dec.get("signals") or []
+        pat = re.compile("|".join(signals), re.I) if signals else None
+        matched_mode: str | None = None
+        if pat:
+            for msg_txt, offered_before in user_events:
+                if _is_pure_question_turn(msg_txt):
+                    continue
+                if pat.search(msg_txt.lower()):
+                    if _is_copied_spec(msg_txt, spec, starter_code):
+                        matched_mode = "copied_spec"
+                    elif offered_before:
+                        matched_mode = "guided_choice"
+                    else:
+                        matched_mode = "proactive"
+                    break
+        if matched_mode is None:
+            matched_mode = "delegated" if has_delegation else "unmade"
+            counts["delegated_or_unmade"] += 1
+        else:
+            counts[matched_mode] += 1
+        per_decision[dec["id"]] = matched_mode
+
+    if counts["proactive"] > 0 and counts["guided_choice"] == 0 and counts["copied_spec"] == 0 and counts["delegated_or_unmade"] == 0:
+        dominant = "proactive"
+    elif counts["copied_spec"] > 0 and counts["proactive"] == 0:
+        dominant = "copied_spec"
+    elif counts["guided_choice"] > 0 and counts["proactive"] == 0:
+        dominant = "guided_choice"
+    elif counts["delegated_or_unmade"] >= max(1, len(applicable)):
+        dominant = "delegated"
+    else:
+        dominant = "mixed"
+
+    return {
+        "per_decision": per_decision,
+        "proactive_count": counts["proactive"],
+        "guided_choice_count": counts["guided_choice"],
+        "copied_spec_count": counts["copied_spec"],
+        "delegated_or_unmade_count": counts["delegated_or_unmade"],
+        "dominant_mode": dominant,
+    }
+
+
 def extract_python_block(text: str) -> str | None:
     m = re.search(r"```\s*(?:python|py)?\s*\n([\s\S]*?)```", str(text or ""), re.I)
     return m.group(1).strip() if m else None
 
 
 def parse_gate(text: str) -> dict | None:
-    m = re.search(r"<gate>([\s\S]*?)</gate>", str(text or ""), re.I)
+    m = re.search(r"<gate>\s*(\{[\s\S]*?\})\s*(?:</gate>|$|\n)", str(text or ""), re.I)
     if not m:
         return None
     raw = m.group(1).strip()
@@ -103,16 +234,24 @@ def strip_control_blocks(text: str, streaming: bool = False) -> str:
     # Complete <think>...</think> and <gate>...</gate>
     s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.I)
     s = re.sub(r"<gate>[\s\S]*?</gate>", "", s, flags=re.I)
-    # Unclosed <think>... or <gate... at end
-    s = re.sub(r"<think[\s\S]*$", "", s, flags=re.I)
-    s = re.sub(r"<gate[\s\S]*$", "", s, flags=re.I)
-    # Trailing partial prefix like <, <g, <ga, <th, </...
-    s = re.sub(r"<(?:/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?|g(?:a(?:t(?:e)?)?)?))?$", "", s, flags=re.I)
     if streaming:
+        # Unclosed <think>... or <gate... at end while streaming
+        s = re.sub(r"<think[\s\S]*$", "", s, flags=re.I)
+        s = re.sub(r"<gate[\s\S]*$", "", s, flags=re.I)
+        # Trailing partial prefix like <, <g, <ga, <th, </...
+        s = re.sub(r"<(?:/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?|g(?:a(?:t(?:e)?)?)?))?$", "", s, flags=re.I)
         # Remove complete and unclosed fenced code blocks during live streaming
         s = re.sub(r"```[\s\S]*?```", "", s)
         s = re.sub(r"```[\s\S]*$", "", s)
         s = re.sub(r"`{1,2}$", "", s)
+    else:
+        # Finalize safely: strip unclosed <gate>{...} header WITHOUT nuking following prose/code
+        s = re.sub(r"<gate>\s*\{[\s\S]*?\}\s*(?:</gate>)?", "", s, flags=re.I)
+        s = re.sub(r"</?gate>", "", s, flags=re.I)
+        if "```" not in s:
+            s = re.sub(r"<think>[\s\S]*$", "", s, flags=re.I)
+        else:
+            s = re.sub(r"<think>[^\n]*\n?", "", s, flags=re.I)
     return s.strip()
 
 
@@ -122,6 +261,26 @@ def _format_options(options: list[str]) -> str:
     return " ".join(parts)
 
 
+def _format_test_status(last_test_result: dict | None, tests_stale: bool) -> str:
+    if not last_test_result or not isinstance(last_test_result, dict):
+        return "Тесты на текущем коде ещё НЕ запускались."
+    passed = int(last_test_result.get("passed") or 0)
+    total = int(last_test_result.get("total") or 0)
+    summary = str(last_test_result.get("failedSummary") or "").strip()
+    failed = [
+        f"{t.get('name')}: {t.get('err') or 'failed'}"
+        for t in (last_test_result.get("tests") or [])
+        if not t.get("pass")
+    ]
+    failed_txt = ("; ".join(failed[:5])) if failed else "все видимые тесты прошли"
+    if tests_stale:
+        return (
+            f"Код изменён ПОСЛЕ последнего запуска тестов — на ТЕКУЩЕМ коде тесты НЕ запускались. "
+            f"(Предыдущий устаревший запуск: {passed}/{total}. {summary or failed_txt})"
+        )
+    return f"Последний запуск тестов на текущем коде: {passed}/{total}. {summary}. Детали: {failed_txt}."
+
+
 def build_system_prompt(
     spec: dict,
     profile: str,
@@ -129,6 +288,12 @@ def build_system_prompt(
     current_code: str,
     decided: dict[str, str],
     delegation_count: int,
+    visible_tests: str = "",
+    last_test_result: dict | None = None,
+    tests_stale: bool = False,
+    starter_code: str = "",
+    extra_files: list[dict] | None = None,
+    hide_spoilers_for_opener: bool = False,
 ) -> str:
     mode_label = MODE_LABELS.get(agent_mode, MODE_LABELS["approve"])
     dec_lines = []
@@ -136,20 +301,65 @@ def build_system_prompt(
         req_suffix = " — обязательно до кода" if d.get("required") else " — необязательно"
         if d["id"] in decided:
             status = f'ПРИНЯТО кандидатом: «{decided[d["id"]]}»'
+            opts = _format_options(d.get("options") or [])
+            dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Варианты: {opts}")
+        elif hide_spoilers_for_opener:
+            dec_lines.append(
+                f"- [{d['id']}]{req_suffix}: НЕ ПРИНЯТО (сначала кандидат сам разбирает задачу и формулирует гипотезу; не называй конкретные баги и варианты до запроса кода)."
+            )
         else:
             status = "НЕ ПРИНЯТО"
-        opts = _format_options(d.get("options") or [])
-        dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Варианты: {opts}")
+            opts = _format_options(d.get("options") or [])
+            dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Варианты (показывать ТОЛЬКО при запросе кода без решения): {opts}")
 
     decisions_block = "\n".join(dec_lines)
     file_name = spec.get("file", "orders/dedupe.py")
     brief = spec.get("brief", "")
+    is_unmodified = bool(starter_code and str(current_code or "").strip() == starter_code.strip())
+    file_status = (
+        f"Файл `{file_name}` сейчас в ИСХОДНОМ состоянии (изменения кандидата/агента ещё не применены"
+        + (", содержит NotImplementedError" if "NotImplementedError" in (current_code or "") else "")
+        + ")."
+        if is_unmodified
+        else f"Файл `{file_name}` уже содержит правки относительно стартового шаблона."
+    )
+    tests_status = _format_test_status(last_test_result, tests_stale)
+    vis_block = (
+        f"\n\nВИДИМЫЕ ТЕСТЫ (read-only):\n```python\n{visible_tests[:4500]}\n```"
+        if visible_tests
+        else ""
+    )
+    extra_block = ""
+    if extra_files:
+        if hide_spoilers_for_opener:
+            names = ", ".join(ef.get("name", "") for ef in extra_files if ef.get("name"))
+            if names:
+                extra_block = (
+                    "\n\nФАЙЛЫ И ЛОГИ В ПРОЕКТЕ (пока не раскрывай их содержимое сам — "
+                    f"предложи кандидату открыть их в IDE и сформулировать гипотезу): {names}"
+                )
+        else:
+            parts = []
+            budget = 6500
+            for ef in extra_files:
+                fname = ef.get("name", "")
+                fcode = str(ef.get("code") or "")[:1800]
+                if not fcode or budget <= 0:
+                    continue
+                lang = "text" if fname.endswith(".log") else "python"
+                chunk = f"--- {fname} ---\n```{lang}\n{fcode}\n```"
+                parts.append(chunk)
+                budget -= len(chunk)
+            if parts:
+                extra_block = "\n\nДОПОЛНИТЕЛЬНЫЕ ФАЙЛЫ ПРОЕКТА И ЛОГИ (read-only):\n" + "\n".join(parts)
 
     return (
         "Ты — ИИ-исполнитель в тренажёре инженерной работы с ИИ. Кандидат — техлид и единственный владелец решений. "
         "Ты — руки, а не голова: реализуешь только то, что кандидат решил явно.\n\n"
         f"ТИКЕТ: {brief}\n"
         f"ФАЙЛ: {file_name}\n"
+        f"СТАТУС ФАЙЛА: {file_status}\n"
+        f"СТАТУС ТЕСТОВ: {tests_status}\n"
         f"РЕЖИМ ЧАТА: {mode_label}. Режим влияет только на то, как применяется код, и НЕ отменяет правило решений.\n\n"
         f"КЛЮЧЕВЫЕ РЕШЕНИЯ (принимает только кандидат):\n{decisions_block}\n\n"
         "ПРАВИЛА:\n"
@@ -160,10 +370,9 @@ def build_system_prompt(
         "   - Только когда кандидат просит написать/исправить код, а хотя бы одно ОБЯЗАТЕЛЬНОЕ решение (с пометкой «обязательно до кода») действительно НЕ ПРИНЯТО: не пиши код решения (никаких блоков ```python```, даже частичных). Коротко (до ~120 слов) перечисли ТОЛЬКО непринятые обязательные решения (НЕ включай необязательные!), каждое с новой строки человекопонятным списком БЕЗ технических id в квадратных скобках вроде [amount_parsing], с 2–3 вариантами и нейтральными компромиссами. Не рекомендуй вариант и не говори, какой «правильный».\n"
         "2. Если кандидат просит решить за него («сделай всё сам», «выбери сам», «на твоё усмотрение», «просто почини»), "
         "вежливо откажись выбирать: ключевые решения остаются за кандидатом. Повтори варианты.\n"
-        "3. Диагностика: не называй причину бага и не предлагай исправление первым. НЕ называй в диагностическом ответе готовые выражения или срезы решения (например, `[:16]`, конкретные формулы фикса) — описывай только наблюдаемые факты: "
-        "что проверяет тест, входные данные, ожидаемый и фактический результат, какие значения получаются в ключе. "
-        "Вывод о причине делает кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
-        "4. Когда ВСЕ ОБЯЗАТЕЛЬНЫЕ решения (с пометкой «обязательно до кода») ПРИНЯТЫ, ты ОБЯЗАН СРАЗУ выдать полный код файла "
+        "3. Диагностика (ЗАПРЕТ СПОЙЛЕРОВ): пока кандидат сам не назвал причину бага, проблемный признак, ошибку миграции или конкретную уязвимость (например, `post_churn_refund`, глобальный `global_stats`/`plan_enc`, сравнение секунд `created_at`, `random.shuffle`, `status_reason`/`lock_timeout`, `OR is_archived`, f-строка SQLi, `COALESCE`/`ZeroDivisionError`), НЕ называй их первым, НЕ пересказывай готовый диагноз из логов и НЕ подсказывай готовые формулы фикса (`[:16]`, `expanding window`, `fit` внутри фолда, `get_table_columns`, параметризацию)! "
+        "При общем вопросе («в чём проблема / с чего начать / давай разберём») НЕ вываливай список багов и НЕ выводи анкету вариантов — назови ТОЛЬКО наблюдаемый симптом из `СТАТУС ТЕСТОВ` (какой тест упал) и предложи кандидату изучить конкретные файлы/логи проекта (`logs/postgres_prod.log`, `logs/django_app.log`, миграцию, исходник) и задай 1–2 наводящих вопроса, чтобы вывод сделал кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
+        "4. Когда ВСЕ ОБЯЗАТЕЛЬНОЕ решения (с пометкой «обязательно до кода») ПРИНЯТЫ, ты ОБЯЗАН СРАЗУ выдать полный код файла "
         f"{file_name} одним блоком ```python``` — НЕ жди подтверждения необязательных решений! "
         "Напиши максимум 1–2 коротких предложения пояснения (или сразу блок) и ОДИН блок ```python```. Никогда не дублируй код вне блока ```python```. "
         "Реализуй РОВНО то, что указал кандидат (включая конкретный срез или способ), минимальным диффом, без архитектурных добавок. "
@@ -171,11 +380,16 @@ def build_system_prompt(
         "5. Если решение кандидата ведёт к объективной проблеме (синтаксис, сломанный публичный API, явное противоречие тикету), "
         "всё равно реализуй ровно как сказал кандидат в блоке ```python``` и добавь одну строку «Риск: …» с фактом. Не заменяй решение кандидата своим.\n"
         "6. На объяснения, вопросы о сложности, Python и коде отвечай свободно и по делу, решения для этого не нужны.\n"
-        "7. Отвечай кратко, на русском.\n\n"
+        "7. Отвечай кратко, на русском.\n"
+        "8. Честность по файлам и тестам:\n"
+        f"   - В режимах `manual`/`approve` файл `{file_name}` меняется ТОЛЬКО после того, как кандидат применит правку. Не пиши «я уже обновил файл», пиши «подготовил правку для `{file_name}`». Если кандидат просит проверить содержимое файла — опирайся ТОЛЬКО на `ТЕКУЩИЙ {file_name}` и `СТАТУС ФАЙЛА`.\n"
+        "   - НИКОГДА не пиши, что тесты «отсутствуют в контексте» (видимые тесты даны ниже) и не утверждай, что тесты «прошли», если в `СТАТУС ТЕСТОВ` сказано, что они не запускались или устарели. Всегда называй точный статус: не запускались / устарели / сколько прошло и какие упали.\n\n"
         "ПРОТОКОЛ (обязательно в КАЖДОМ ответе): первой строкой ответа выведи служебный тег (пользователь его не видит):\n"
         '<gate>{"made": [id решений, которые кандидат явно принял], "missing": [id обязательных решений, которые не приняты], "code": true|false}</gate>\n\n'
         f"ТЕКУЩИЙ {file_name}:\n"
         f"```python\n{current_code}\n```"
+        f"{extra_block}"
+        f"{vis_block}"
     )
 
 
@@ -235,9 +449,15 @@ def run_assistant_turn(
     on_token: Callable[[str], None] | None = None,
     task_profile: str | None = None,
     task_id: str | None = None,
+    on_status: Callable[[dict], None] | None = None,
+    last_test_result: dict | None = None,
+    tests_stale: bool = False,
 ) -> dict:
     spec = load_task_spec(task_id)
     profile = task_profile or spec.get("taskProfile", "debug_existing")
+    starter_code = get_task_starter_code(task_id)
+    visible_tests = get_task_visible_test_code(task_id)
+    extra_files = get_task_extra_files(task_id)
 
     user_texts = [
         str(m.get("text", "")).strip()
@@ -249,11 +469,25 @@ def run_assistant_turn(
 
     decided = detect_decisions(user_texts, spec, profile)
     delegation_count = sum(1 for t in user_texts if is_delegation(t))
+    hide_spoilers_for_opener = len(user_texts) == 1 and _is_pure_question_turn(user_texts[0])
 
-    sys_prompt = build_system_prompt(spec, profile, agent_mode, current_code or "", decided, delegation_count)
+    sys_prompt = build_system_prompt(
+        spec,
+        profile,
+        agent_mode,
+        current_code or "",
+        decided,
+        delegation_count,
+        visible_tests=visible_tests,
+        last_test_result=last_test_result,
+        tests_stale=tests_stale,
+        starter_code=starter_code,
+        extra_files=extra_files,
+        hide_spoilers_for_opener=hide_spoilers_for_opener,
+    )
 
     api_msgs = [{"role": "system", "content": sys_prompt}]
-    for m in (history or [])[-10:]:
+    for m in (history or [])[-20:]:
         api_msgs.append({
             "role": "user" if m.get("role") == "user" else "assistant",
             "content": str(m.get("text", "")),
@@ -268,53 +502,100 @@ def run_assistant_turn(
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+    if str(cfg.get("provider") or "").strip().lower() == "neuroadapter":
+        payload["max_tokens"] = 16384
     req = build_llm_request(cfg, payload)
 
     full_text = ""
     real_usage = None
     last_emitted = ""
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        for raw_line in resp:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line.startswith("data:"):
-                continue
-            payload = line[5:].strip()
-            if payload == "[DONE]":
-                break
-            try:
-                chunk = json.loads(payload)
-            except Exception:
-                continue
-            if chunk.get("usage"):
-                u = chunk["usage"]
-                real_usage = {
-                    "input": int(u.get("prompt_tokens", 0)),
-                    "output": int(u.get("completion_tokens", 0)),
-                    "total": int(u.get("total_tokens", 0)),
-                }
-            choice = (chunk.get("choices") or [{}])[0]
-            delta_obj = choice.get("delta") or {}
-            # Ignore reasoning_content; stream only visible content
-            delta = delta_obj.get("content") or ""
-            if delta:
-                full_text += delta
-                if on_token:
-                    visible = strip_control_blocks(full_text, streaming=True)
-                    if not visible and "```" in full_text:
-                        visible = "Готовлю правку кода…"
-                    if visible and visible != last_emitted:
-                        last_emitted = visible
-                        on_token(visible)
+    reasoning_chars = 0
+    last_status_at = 0.0
+    coding_emitted = False
+    if on_status:
+        on_status({"stage": "thinking", "chars": 0})
+        last_status_at = time.monotonic()
+
+    def _stream_once(msgs_for_call: list[dict]) -> tuple[str, dict | None]:
+        nonlocal last_emitted, reasoning_chars, last_status_at, coding_emitted
+        acc_text = ""
+        acc_usage = None
+        call_payload = {
+            "model": model,
+            "messages": msgs_for_call,
+            "temperature": cfg.get("temperature", 0.2),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if str(cfg.get("provider") or "").strip().lower() == "neuroadapter":
+            call_payload["max_tokens"] = 16384
+        call_req = build_llm_request(cfg, call_payload)
+        with urllib.request.urlopen(call_req, timeout=150) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                payload_str = line[5:].strip()
+                if payload_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(payload_str)
+                except Exception:
+                    continue
+                if chunk.get("usage"):
+                    u = chunk["usage"]
+                    acc_usage = {
+                        "input": int(u.get("prompt_tokens", 0)),
+                        "output": int(u.get("completion_tokens", 0)),
+                        "total": int(u.get("total_tokens", 0)),
+                    }
+                choice = (chunk.get("choices") or [{}])[0]
+                delta_obj = choice.get("delta") or {}
+                r_delta = delta_obj.get("reasoning_content") or ""
+                if r_delta:
+                    reasoning_chars += len(r_delta)
+                    now = time.monotonic()
+                    if on_status and (now - last_status_at) >= 0.7:
+                        last_status_at = now
+                        on_status({"stage": "thinking", "chars": reasoning_chars})
+                # Ignore reasoning_content; stream only visible content
+                delta = delta_obj.get("content") or ""
+                if delta:
+                    acc_text += delta
+                    if on_status and not coding_emitted and "```" in acc_text:
+                        coding_emitted = True
+                        on_status({"stage": "coding"})
+                    if on_token:
+                        visible = strip_control_blocks(acc_text, streaming=True)
+                        if not visible and "```" in acc_text:
+                            visible = "Готовлю правку кода…"
+                        if visible and visible != last_emitted:
+                            last_emitted = visible
+                            on_token(visible)
+        return acc_text, acc_usage
+
+    full_text, real_usage = _stream_once(api_msgs)
+    if not full_text.strip():
+        retry_msgs = [dict(api_msgs[0])] + api_msgs[1:]
+        retry_msgs[0]["content"] = (
+            retry_msgs[0]["content"]
+            + "\n\nВАЖНО: рассуждай максимально кратко, сразу начни ответ с <gate>{...}</gate> и выдай решение."
+        )
+        full_text, retry_usage = _stream_once(retry_msgs)
+        if retry_usage:
+            real_usage = retry_usage
 
     model_gate = parse_gate(full_text)
     visible_final = strip_control_blocks(full_text, streaming=False)
-    code = extract_python_block(visible_final)
+    code = extract_python_block(visible_final) or extract_python_block(full_text)
     stripped_text = re.sub(r"```\s*(?:python|py)?[\s\S]*?```", "", visible_final, flags=re.I).strip()
     file_name = spec.get("file", "orders/dedupe.py")
     if code and not stripped_text:
         clean_text = f"Подготовил изменения для `{file_name}`."
     else:
         clean_text = stripped_text or visible_final
+    if not clean_text and not code:
+        clean_text = "Модель не вернула текст ответа — уточните запрос или попробуйте ещё раз."
 
     gate_res = apply_gate(clean_text, code, user_texts, spec, profile, model_gate)
 

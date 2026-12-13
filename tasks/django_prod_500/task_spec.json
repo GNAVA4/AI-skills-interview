@@ -1,0 +1,132 @@
+{
+  "id": "django_prod_500",
+  "title": "Прод упал с 500: инцидент Django + PostgreSQL",
+  "track": "Бэкенд",
+  "difficulty": "Сложная",
+  "file": "billing/views.py",
+  "taskProfile": "debug_existing",
+  "metricProfile": "backend_incident",
+  "publicApi": {
+    "function": "get_invoice_summary",
+    "params": ["conn", "tenant_id", "status", "include_archived"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "incident_diagnosis": [
+      "test_prod_without_migration_returns_accurate_totals_and_none_reason",
+      "test_migrated_db_returns_actual_status_reason",
+      "test_tenant_isolation_with_status_and_archived_filter",
+      "test_include_archived_true_vs_false"
+    ],
+    "security_sql": [
+      "test_sql_injection_in_tenant_id_blocked",
+      "test_sql_injection_in_status_blocked",
+      "test_tenant_name_with_apostrophe_no_500"
+    ],
+    "edge_case": [
+      "test_empty_tenant_no_null_or_zero_division_500",
+      "test_invalid_empty_tenant_id_returns_400",
+      "test_recent_invoices_ordered_desc_and_capped_at_5"
+    ]
+  },
+  "brief": "После ночного релиза на продакшене эндпоинт GET /api/billing/invoices/summary/ начал падать с ошибкой 500. В проекте доступны логи контейнера PostgreSQL (logs/postgres_prod.log), логи Django/Gunicorn (logs/django_app.log), проблемная миграция 0014_add_status_reason.py, модель billing/models.py и код вьюхи billing/views.py. Найдите первопричины инцидента по логам и коду, устраните 500-ки, утечку между тенантами и SQL-инъекцию, сохранив совместимость со схемой БД как без миграции, так и после неё. Во время работы доступны 3 smoke-теста; полная проверка (включая SQLi, изоляцию тенантов и пустые данные) запускается при сдаче.",
+  "decisions": [
+    {
+      "id": "migration_schema_drift",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Совместимость со схемой БД (status_reason)",
+      "question": "Миграция 0014 не применилась в проде (lock_timeout). Как billing/views.py должен читать status_reason?",
+      "options": [
+        "Проверять наличие колонки через get_table_columns(conn, 'billing_invoice'): читать status_reason если колонка есть, иначе возвращать None",
+        "Всегда выбирать status_reason и глушить ошибку через try/except: pass",
+        "Жёстко убрать status_reason из ответа насовсем"
+      ],
+      "signals": [
+        "get_table_columns",
+        "(провер\\w*|наличи\\w*|существ\\w*).{0,35}status_reason",
+        "status_reason.{0,35}(если\\s+есть|нет\\s+колонки|отсутств|none|схем)",
+        "миграц\\w*.{0,35}(не\\s+примен|упал|lock_timeout|отста)"
+      ]
+    },
+    {
+      "id": "sql_security_and_isolation",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Параметризация SQL и изоляция тенантов",
+      "question": "Как исправить SQL-инъекцию и логику фильтра WHERE в billing/views.py?",
+      "options": [
+        "Перевести все SQL-запросы на параметризацию (? / %s) и заключить фильтры tenant_id/status/is_archived в корректный AND со скобками",
+        "Экранировать одинарные кавычки через replace(\"'\", \"''\") в f-строках",
+        "Оставить f-строки и просто добавить скобки вокруг OR is_archived = 0"
+      ],
+      "signals": [
+        "параметриз\\w*",
+        "плейсхолдер",
+        "placeholder",
+        "sqlite3|psycopg|execute\\([^)]*,\\s*\\[|\\?",
+        "(sql[ -]?инъекц|sqli|f-?строк).{0,35}(убр|замен|парамет|исправ)",
+        "(скобк|приоритет|and.{0,20}or|изоляц\\w*\\s+тенант|is_archived)"
+      ]
+    },
+    {
+      "id": "null_and_error_handling",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Пустой тенант, NULL и валидация входа",
+      "question": "Как обрабатывать пустой tenant_id, SUM(amount_cents) = NULL и деление на 0?",
+      "options": [
+        "Возвращать 400 при пустом tenant_id; использовать COALESCE(SUM(...), 0) и average_amount = 0.0 при count == 0",
+        "Оборачивать всю функцию в try/except Exception: return {'status_code': 200}",
+        "Возвращать 500 при отсутствии инвойсов у нового тенанта"
+      ],
+      "signals": [
+        "coalesce",
+        "(пуст\\w*|невалидн\\w*).{0,30}tenant_id.{0,25}400",
+        "400.{0,30}tenant_id",
+        "(делен\\w*\\s+на\\s+(0|ноль)|zerodivision|invoice_count\\s*==\\s*0)",
+        "(none|null).{0,30}(sum|amount_cents|0\\.0)"
+      ]
+    },
+    {
+      "id": "safe_migration_plan",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Безопасная миграция на 42M строк",
+      "question": "Как безопасно выкатить добавление колонки status_reason на таблицу 42M строк в PostgreSQL?",
+      "options": [
+        "Expand-and-contract: добавить nullable-колонку (без rewrite), сделать backfill батчами, затем при необходимости constraint NOT VALID",
+        "Повторять ALTER TABLE ADD COLUMN NOT NULL без default с увеличенным таймаутом"
+      ],
+      "signals": [
+        "nullable|null=true",
+        "expand",
+        "backfill|батч",
+        "not\\s+valid|lock_timeout"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["views.py", "billing/", "get_invoice_summary", "postgres_prod.log", "django_app.log", "0014_add_status_reason"],
+    "constraintKeywords": ["status_reason", "get_table_columns", "параметриз", "coalesce", "is_archived", "tenant_id", "400", "lock_timeout", "инъекц", "sqli"],
+    "edgeKeywords": ["пуст", "none", "null", "coalesce", "ноль", "zero", "апостроф", "reilly", "archived", "400", "инъекц", "sqli", "пример", "тест"],
+    "understandingKeywords": ["lock_timeout", "миграц", "приоритет", "precedence", "инъекц", "sqli", "coalesce", "nullable", "backfill", "почему", "объясн", "причин"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_migration_lock",
+      "question": "Почему миграция `0014_add_status_reason.py` упала с `lock_timeout` в PostgreSQL на таблице 42M строк, и как выкатывать такие изменения без простоя?",
+      "rubric": "Объясняет эксклюзивную блокировку AccessExclusiveLock при ALTER TABLE без default/nullable (или перезапись/ожидание активных запросов) и безопасный паттерн: добавить NULL-колонку / default, backfill батчами и только потом ограничения."
+    },
+    {
+      "id": "q_sql_precedence_and_injection",
+      "question": "Какие две критические проблемы были в исходном `WHERE` в `billing/views.py` и почему параметризация + исправление `OR is_archived = 0` решают их?",
+      "rubric": "Называет SQL-инъекцию / падение на апострофе (`O'Reilly`) из-за f-строк и нарушение приоритета `AND` над `OR`, из-за которого утекали чужие неархивные счета."
+    },
+    {
+      "id": "q_null_agg_vs_silent_except",
+      "question": "Почему при пустом тенанте возникали `TypeError` и `ZeroDivisionError`, и почему `COALESCE` + явная проверка `count == 0` лучше, чем `try/except: pass`?",
+      "rubric": "SUM по 0 строкам возвращает NULL (None в Python), а count=0 даёт деление на ноль; COALESCE + явная проверка сохраняют честный контракт и не скрывают реальные сбои БД."
+    }
+  ]
+}

@@ -17,6 +17,7 @@ from typing import Any
 STDLIB_MODULES = set(getattr(sys, "stdlib_module_names", ())) | {
     "math", "random", "statistics", "datetime", "re", "json", "collections",
     "itertools", "functools", "typing", "copy", "decimal", "dataclasses", "csv",
+    "sqlite3",
 }
 
 
@@ -26,7 +27,7 @@ def analyze_code_quality(
     expected_fn: str | None = None,
     expected_params: list[str] | None = None,
     task_profile: str = "debug_existing",
-    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics"),
+    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing"),
 ) -> dict[str, Any]:
     src = str(code or "")
     issues: list[str] = []
@@ -42,6 +43,7 @@ def analyze_code_quality(
             "stdlib_only": False,
             "non_stdlib_imports": [],
             "antipatterns": [f"SyntaxError: {e.msg} (line {e.lineno})"],
+            "sql_fstring_risk": False,
             "diff_ratio": 1.0,
             "issues": [f"Синтаксическая ошибка в строке {e.lineno}: {e.msg}"],
             "strengths": [],
@@ -89,8 +91,9 @@ def analyze_code_quality(
             else:
                 strengths.append(f"Публичная функция `{expected_fn}` сохранена")
 
-    # 3. Anti-patterns: bare except / except: pass, eval/exec, debug print()
+    # 3. Anti-patterns: bare except / except: pass, eval/exec, debug print(), f-string SQL
     antipatterns: list[str] = []
+    sql_fstring_risk = False
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
             if node.type is None:
@@ -102,6 +105,18 @@ def analyze_code_quality(
                 antipatterns.append(f"Опасный вызов `{node.func.id}()`")
             elif node.func.id == "print":
                 antipatterns.append("Отладочный `print()` оставлен в коде")
+        elif isinstance(node, ast.JoinedStr):
+            const_txt = " ".join(
+                str(v.value) for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+            ).upper()
+            if any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
+                if any(v for v in node.values if isinstance(v, ast.FormattedValue)):
+                    # Check if interpolation looks like direct user data (tenant_id / status) rather than safe column list
+                    expr_src = ast.unparse(node) if hasattr(ast, "unparse") else ""
+                    if any(tok in expr_src for tok in ("tenant_id", "status =", "where_clause")):
+                        sql_fstring_risk = True
+    if sql_fstring_risk:
+        antipatterns.append("Потенциальная SQL-инъекция через f-строку в SQL-запросе")
     antipatterns = sorted(set(antipatterns))
     issues.extend(antipatterns)
     if not antipatterns:
@@ -141,6 +156,7 @@ def analyze_code_quality(
         "stdlib_only": stdlib_only,
         "non_stdlib_imports": non_stdlib,
         "antipatterns": antipatterns,
+        "sql_fstring_risk": sql_fstring_risk,
         "diff_ratio": diff_ratio,
         "issues": issues,
         "strengths": strengths,

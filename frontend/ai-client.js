@@ -8,10 +8,10 @@
    * Gracefully falls back to local offline stub when opened directly via file://.
    */
   const DEFAULT_CONFIG = {
-    provider: "lmstudio", // 'lmstudio' | 'stub'
-    baseUrl: "http://127.0.0.1:1234/v1",
-    model: "qwen3.6-35b-a3b",
-    apiKey: "lm-studio",
+    provider: "neuroadapter", // 'neuroadapter' | 'lmstudio' | 'stub'
+    baseUrl: "https://vegastage.ru/neuroadapter/api/generate",
+    model: "qwen3.6-35b-a3b-code",
+    apiKey: "",
     temperature: 0.2
   };
 
@@ -27,6 +27,9 @@
       if (res.ok) {
         cachedConfig = { ...DEFAULT_CONFIG, ...(await res.json()) };
         backendOnline = true;
+        try {
+          localStorage.setItem("proto_ai_cfg_v2", JSON.stringify(cachedConfig));
+        } catch (_) {}
       }
     } catch (_) {
       backendOnline = false;
@@ -35,6 +38,9 @@
   }
 
   function loadConfig() {
+    if (backendOnline || cachedConfig.locked) {
+      return { ...cachedConfig };
+    }
     try {
       const local = JSON.parse(localStorage.getItem("proto_ai_cfg_v2") || "null");
       return { ...cachedConfig, ...(local || {}) };
@@ -65,13 +71,17 @@
     return cachedConfig;
   }
 
-  async function testLMStudioConnection(baseUrl) {
+  async function testLMStudioConnection(baseUrl, provider, model) {
     if (isHttp) {
       try {
         const res = await fetch("/api/ai/test-connection", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ baseUrl: baseUrl || cachedConfig.baseUrl })
+          body: JSON.stringify({
+            baseUrl: baseUrl || cachedConfig.baseUrl,
+            provider: provider || cachedConfig.provider,
+            model: model || cachedConfig.model
+          })
         });
         if (res.ok) {
           backendOnline = true;
@@ -82,7 +92,7 @@
     return {
       ok: false,
       models: [],
-      error: "Бэкенд server.py не запущен — запустите `python server.py` для подключения к LM Studio без CORS"
+      error: "Бэкенд server.py не запущен — запустите `python server.py` для проверки подключения ИИ"
     };
   }
 
@@ -170,7 +180,7 @@
     const modeLabels = { manual: "ручной режим", approve: "агент с подтверждением", auto: "авто-агент" };
     const verdict = evalRes.allPassed
       ? `Все ${evalRes.passed} из ${evalRes.total} тестов пройдены — задача решена полностью (${modeLabels[wsState.agentMode] || "ручной режим"}). Сильная сторона — «${names[maxIdx]}» (${scores[maxIdx]}/5). Главная зона роста — «${names[minIdx]}» (${scores[minIdx]}/5): ${minIdx === 1 ? "проверяйте код от ИИ тестами или на примере до интеграции." : "уделяйте больше внимания граничным случаям и проверке инвариантов."}`
-      : `Пройдено ${evalRes.passed} из ${evalRes.total} тестов — решение требует доработки (проверьте обрезку created_at до минуты).`;
+      : `По текущей сессии (запросов: ${userMsgs.length}, запусков тестов: ${wsState.runs || 0}): сильная сторона — «${names[maxIdx]}» (${scores[maxIdx]}/5), зона роста — «${names[minIdx]}» (${scores[minIdx]}/5). Задача также требует доработки: пройдено ${evalRes.passed} из ${evalRes.total} тестов.`;
 
     const tokObj = wsState.tokens || { input: 2610, output: 1230 };
     const tokTotal = (tokObj.input || 0) + (tokObj.output || 0);
@@ -181,7 +191,13 @@
       ],
       "Проверка ответа ИИ": [
         { label: "Прогон автотестов", status: wsState.runs > 0 ? "done" : "missed", detail: `Запусков тестов: ${wsState.runs || 0}.` },
-        { label: "Проверка до вставки / ревью", status: (wsState.verifiedBeforeInsert || wsState.manualReviewed) ? "done" : "missed", detail: (wsState.verifiedBeforeInsert || wsState.manualReviewed) ? "Код проверен до интеграции." : "Не зафиксирована ручная проверка до вставки." }
+        {
+          label: "Проверка до вставки / ревью",
+          status: wsState.manualReviewed ? "done" : (wsState.verifiedBeforeInsert ? "partial" : "missed"),
+          detail: wsState.manualReviewed
+            ? "Проведено ручное ревью diff / кода."
+            : (wsState.verifiedBeforeInsert ? "Тесты запускались до вставки, но ручное ревью diff не зафиксировано (ревью diff: 0)." : "Ревью diff не зафиксировано (ревью diff: 0).")
+        }
       ],
       "Итерации и правки": [
         { label: "Доведение до зелёных тестов", status: evalRes.allPassed ? "done" : "missed", detail: `Пройдено тестов: ${evalRes.passed} из ${evalRes.total}.` }
@@ -192,6 +208,13 @@
       "Эффективность": [
         { label: "Путь к решению", status: effScore >= 4 ? "done" : "partial", detail: `Подсказок открыто: ${hintsUsed}, запросов: ${userMsgs.length}.` }
       ]
+    };
+    const offlineWhy = {
+      "Постановка запроса": `Плюс: запросов в сессии ${userMsgs.length}. Минус: ${promptScore >= 5 ? "ключевые ограничения указаны." : "не все ограничения и граничные случаи зафиксированы сразу."}`,
+      "Проверка ответа ИИ": `Плюс: запусков тестов ${wsState.runs || 0}. Минус: ${wsState.manualReviewed ? "код просмотрен вручную." : "ревью diff не зафиксировано."}${!evalRes.allPassed ? ` Задача также требует доработки (${evalRes.passed}/${evalRes.total}).` : ""}`,
+      "Итерации и правки": `Плюс: пройдено ${evalRes.passed}/${evalRes.total} тестов за ${userMsgs.length} запросов. Минус: ${evalRes.allPassed ? "доведено до 100%." : "решение пока не доведено до всех зелёных тестов."}`,
+      "Понимание решения": `Плюс: ${understandScore >= 4 ? "есть ручной контроль или вопросы по коду." : "базовое понимание задачи."} Минус: ${wsState.editedCodeManually ? "есть ручные правки." : "нет самостоятельных правок кода."}`,
+      "Эффективность": `Плюс: подсказок ${hintsUsed}, запросов ${userMsgs.length}. Минус: ${evalRes.allPassed ? "лишних затрат немного." : "задача ещё требует доработки."}`
     };
     return {
       mode: "training",
@@ -204,12 +227,12 @@
       tokens: { input: tokObj.input || 0, output: tokObj.output || 0, total: tokTotal },
       meta: `Python 3.11 · Сдано сегодня · Запросов: ${userMsgs.length} · Тесты: ${evalRes.passed}/${evalRes.total} · Токены: ${tokTotal.toLocaleString("ru-RU")} (справочно)`,
       verdict,
-      axes: names.map((n, i) => ({ name: n, score: scores[i], max: 5, weight: weights[i], criteria: offlineCriteria[n] || [] })),
+      axes: names.map((n, i) => ({ name: n, score: scores[i], max: 5, weight: weights[i], why: offlineWhy[n] || "", criteria: offlineCriteria[n] || [] })),
       hasCustomChanges: Boolean(wsState.dirty)
     };
   }
 
-  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, onToken, onDone }) {
+  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, lastTestResult, testsStale, onThinking, onToken, onDone }) {
     // 1. Primary path: talk to local Python backend POST /api/ai/chat (SSE)!
     if (isHttp) {
       try {
@@ -222,7 +245,9 @@
             prompt,
             history,
             currentCode,
-            agentMode
+            agentMode,
+            lastTestResult: lastTestResult || undefined,
+            testsStale: Boolean(testsStale)
           })
         });
         if (res.ok && res.body) {
@@ -248,7 +273,8 @@
               if (!dataStr) continue;
               try {
                 const payload = JSON.parse(dataStr);
-                if (ev === "token" && onToken) onToken(payload.text || "");
+                if (ev === "thinking" && onThinking) onThinking(payload);
+                else if (ev === "token" && onToken) onToken(payload.text || "");
                 else if (ev === "done") {
                   onDone(payload);
                   return;
@@ -328,7 +354,7 @@
   async function evaluateAttemptBackend(wsState) {
     if (isHttp) {
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 150000) : null;
       try {
         const tokIn = Number((wsState.tokens && wsState.tokens.input) || 0);
         const tokOut = Number((wsState.tokens && wsState.tokens.output) || 0);

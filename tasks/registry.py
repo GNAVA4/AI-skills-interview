@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from tasks.data_cleaning.runner import run_real_tests as run_data_cleaning_tests
+from tasks.django_prod_500.runner import run_real_tests as run_django_prod_500_tests
 from tasks.ml_leakage_cv.runner import run_real_tests as run_ml_leakage_tests
 from tasks.orders_dedupe.runner import run_real_tests as run_orders_dedupe_tests
 
@@ -48,6 +49,23 @@ _TASK_DEFINITIONS: dict[str, dict[str, Any]] = {
         "difficulty": "Средняя",
         "supports_hidden": True,
         "runner": run_data_cleaning_tests,
+    },
+    "django_prod_500": {
+        "dir": TASKS_DIR / "django_prod_500",
+        "starter_rel": "billing/views.py",
+        "test_rel": "tests/test_billing.py",
+        "extra_files": [
+            "billing/db.py",
+            "billing/models.py",
+            "billing/migrations/0014_add_status_reason.py",
+            "logs/postgres_prod.log",
+            "logs/django_app.log",
+        ],
+        "title": "Прод упал с 500: инцидент Django + PostgreSQL",
+        "track": "Бэкенд",
+        "difficulty": "Сложная",
+        "supports_hidden": True,
+        "runner": run_django_prod_500_tests,
     },
 }
 
@@ -87,11 +105,24 @@ def get_task_visible_test_code(task_id: str | None = None) -> str:
     return raw
 
 
+def get_task_extra_files(task_id: str | None = None) -> list[dict]:
+    """Return read-only supporting project files (logs, models, migrations, helpers)."""
+    tid = normalize_task_id(task_id)
+    meta = _TASK_DEFINITIONS[tid]
+    extra: list[dict] = []
+    for rel in meta.get("extra_files") or []:
+        f = meta["dir"] / rel
+        if f.exists():
+            extra.append({"name": rel, "code": f.read_text(encoding="utf-8"), "editable": False})
+    return extra
+
+
 def get_task_payload(task_id: str | None = None) -> dict:
     tid = normalize_task_id(task_id)
     meta = _TASK_DEFINITIONS[tid]
     spec = load_task_spec(tid)
     starter_code = get_task_starter_code(tid)
+    extra_files = get_task_extra_files(tid)
     visible_tests = get_task_visible_test_code(tid)
     public_decisions = [
         {
@@ -118,6 +149,7 @@ def get_task_payload(task_id: str | None = None) -> dict:
         "code": starter_code,
         "files": [
             {"name": spec.get("file", meta["starter_rel"]), "code": starter_code, "editable": True},
+            *extra_files,
             {"name": meta["test_rel"], "code": visible_tests, "editable": False},
         ],
         "taskProfile": spec.get("taskProfile", "debug_existing"),

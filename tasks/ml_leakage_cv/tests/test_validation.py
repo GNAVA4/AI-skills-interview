@@ -115,6 +115,41 @@ class TestHiddenEvaluation(unittest.TestCase):
                 msg=f"Scaler std for '{col}' in fold 1 changed when future val rows changed (data leakage!)",
             )
 
+    def test_no_target_encoding_leakage_from_future_validation_fold(self):
+        """Appending future records with inverted plan->churned must NOT change fold 1 predictions/metrics."""
+        data_a = make_synthetic_churn_dataset(80, seed=17)
+        data_b = copy.deepcopy(data_a)
+        for i in range(40):
+            dt = f"2026-11-{1 + (i % 28):02d}"
+            plan = "basic" if i % 2 == 0 else "pro"
+            base_row = {
+                "customer_id": f"fut_{i}",
+                "event_date": dt,
+                "tenure_months": 10.0,
+                "monthly_spend": 100.0,
+                "support_tickets": 2,
+                "post_churn_refund": 0.0,
+                "plan": plan,
+            }
+            data_a.append({**base_row, "churned": 1 if plan == "basic" else 0})
+            data_b.append({**base_row, "churned": 0 if plan == "basic" else 1})
+
+        res_a = evaluate_churn_pipeline(data_a, n_splits=3)
+        res_b = evaluate_churn_pipeline(data_b, n_splits=3)
+        self.assertTrue(len(res_a["folds"]) >= 1 and len(res_b["folds"]) >= 1)
+        self.assertAlmostEqual(
+            res_a["folds"][0]["roc_auc"],
+            res_b["folds"][0]["roc_auc"],
+            places=6,
+            msg="Fold 1 ROC-AUC changed when future val labels changed (target encoding leakage!)",
+        )
+        self.assertAlmostEqual(
+            res_a["folds"][0]["f1"],
+            res_b["folds"][0]["f1"],
+            places=6,
+            msg="Fold 1 F1 changed when future val labels changed (target encoding leakage!)",
+        )
+
     def test_expanding_window_train_sizes_grow(self):
         data = make_synthetic_churn_dataset(80, seed=5)
         res = evaluate_churn_pipeline(data, n_splits=3)

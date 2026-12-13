@@ -30,11 +30,11 @@
       leadDesc: "Команда ML собрала пайплайн оценки модели оттока клиентов (ml/validation.py), но в продакшене качество резко ниже оффлайн-метрик.",
       ruleDesc: "Найдите и устраните все источники утечки данных (target leakage и global fit до сплита), постройте временную expanding-window CV и сохраните контракт evaluate_churn_pipeline(records, n_splits=3).",
       filesSummary: "ml/validation.py (редактируемый)\ntests/test_validation.py (3 smoke-теста; 9 скрытых при сдаче)",
-      testsSummary: "3 базовых smoke-теста в процессе работы + 9 скрытых проверок на утечки, временной порядок, unseen-категории и честный ROC-AUC при сдаче",
+      testsSummary: "3 базовых smoke-теста в процессе работы + 10 скрытых проверок на утечки, временной порядок, unseen-категории и честный ROC-AUC при сдаче",
       constraintsSummary: "Только стандартная библиотека Python (без numpy/sklearn). Контракт evaluate_churn_pipeline менять нельзя",
       file: "ml/validation.py",
       taskProfile: "debug_existing",
-      testLabel: "3 smoke + 9 скрытых",
+      testLabel: "3 smoke + 10 скрытых",
       smokeTotal: 3
     },
     data_cleaning: {
@@ -50,6 +50,22 @@
       constraintsSummary: "Только стандартная библиотека Python (без pandas/numpy). Сохраняйте инвариант числа строк и не мутируйте вход",
       file: "analytics/cleaner.py",
       taskProfile: "greenfield_code",
+      testLabel: "3 smoke + 10 скрытых",
+      smokeTotal: 3
+    },
+    django_prod_500: {
+      id: "django_prod_500",
+      title: "Прод упал с 500: инцидент Django + PostgreSQL",
+      track: "Бэкенд",
+      difficulty: "Сложная",
+      metaLine: "Бэкенд · сложная · 7 файлов и логов · около 1.5 часов · 3 smoke + 10 скрытых тестов",
+      leadDesc: "После релиза на продакшене эндпоинт GET /api/billing/invoices/summary/ начал падать с HTTP 500.",
+      ruleDesc: "Разберите логи PostgreSQL и Django (logs/postgres_prod.log, logs/django_app.log) и миграцию 0014, почините billing/views.py (рассинхрон status_reason, SQLi, приоритет AND/OR, NULL/400) с сохранением контракта.",
+      filesSummary: "billing/views.py (редактируемый)\nlogs/postgres_prod.log, logs/django_app.log\nbilling/migrations/0014_add_status_reason.py\ntests/test_billing.py (3 smoke; 10 скрытых)",
+      testsSummary: "3 smoke-теста во время работы + 10 скрытых проверок (непромигрированная БД, SQLi, апостроф O'Reilly, изоляция тенантов, NULL/400) при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python + sqlite3. Сохраняйте контракт get_invoice_summary(conn, tenant_id, status, include_archived)",
+      file: "billing/views.py",
+      taskProfile: "debug_existing",
       testLabel: "3 smoke + 10 скрытых",
       smokeTotal: 3
     }
@@ -102,8 +118,10 @@
     wsDirty: false,
     wsVerifiedBeforeInsert: false,
     wsManualReviewed: false,
+    wsDiffsReviewedCount: 0,
     wsEditedManually: false,
     wsLastTestResult: null,
+    wsLastTestCode: "",
     wsLastEvaluation: null,
     candidateComments: {},
     candidateDecisions: {},
@@ -140,8 +158,10 @@
     try {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem("proto_ai_cfg_v1");
+      localStorage.removeItem("proto_ai_cfg_v2");
     } catch (_) {}
     state = JSON.parse(JSON.stringify(DEFAULT_STATE));
+    if (AI && AI.syncBackendConfig) AI.syncBackendConfig();
     showToast("✓ Все демо-данные сброшены к исходному состоянию");
     if (appApi) appApi.reloadCurrent();
   }
@@ -164,9 +184,22 @@
   }
 
   function fmtInline(s) {
-    return escapeHtml(s)
-      .replace(/`([^`\n]+)`/g, '<code style="font-family:\'IBM Plex Mono\',monospace;font-size:0.9em;padding:1px 5px;border-radius:4px;background:var(--t-bg-active);">$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    let html = escapeHtml(s);
+    const codeTokens = [];
+    html = html.replace(/`([^`\n]+)`/g, (_, inner) => {
+      const idx = codeTokens.length;
+      codeTokens.push(
+        `<code class="ws-inline-code">${inner}</code>`
+      );
+      return `\u0000CODE${idx}\u0000`;
+    });
+    html = html
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="ws-md-link">$1</a>')
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/__([^_\n]+)__/g, "<strong>$1</strong>")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>")
+      .replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    return html.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || "");
   }
 
   function fmtText(s) {
@@ -203,32 +236,101 @@
     let last = 0;
     const re = /```\s*(?:python|py|[a-z0-9_-]+)?\s*\n([\s\S]*?)```/gi;
     let m;
+
     const renderProse = (txt) => {
-      const lines = txt.split(/\n/);
+      const lines = txt.split(/\r?\n/);
       let html = "";
-      let inList = false;
-      lines.forEach((line) => {
-        const trimmed = line.trim();
-        const bullet = trimmed.match(/^[-•*]\s+(.*)$/);
-        if (bullet) {
-          if (!inList) {
-            html += '<ul class="ws-chat-list">';
-            inList = true;
-          }
-          html += `<li>${fmtInline(bullet[1])}</li>`;
-        } else {
-          if (inList) {
-            html += "</ul>";
-            inList = false;
-          }
-          if (trimmed) {
-            html += `<p class="ws-chat-p">${fmtInline(trimmed)}</p>`;
-          }
+      let i = 0;
+      let paraLines = [];
+
+      const flushPara = () => {
+        if (paraLines.length) {
+          html += `<p class="ws-chat-p">${paraLines.map((l) => fmtInline(l)).join("<br>")}</p>`;
+          paraLines = [];
         }
-      });
-      if (inList) html += "</ul>";
+      };
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (!trimmed) {
+          flushPara();
+          i++;
+          continue;
+        }
+        if (/^(?:---+|\*\*\*+)$/.test(trimmed)) {
+          flushPara();
+          html += '<hr class="ws-md-hr" />';
+          i++;
+          continue;
+        }
+        const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          flushPara();
+          const lvl = Math.min(4, hMatch[1].length);
+          html += `<h4 class="ws-md-h ws-md-h${lvl}">${fmtInline(hMatch[2])}</h4>`;
+          i++;
+          continue;
+        }
+        if (trimmed.startsWith(">")) {
+          flushPara();
+          const qLines = [];
+          while (i < lines.length && lines[i].trim().startsWith(">")) {
+            qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+            i++;
+          }
+          html += `<blockquote class="ws-md-quote">${qLines.map((ql) => fmtInline(ql)).join("<br>")}</blockquote>`;
+          continue;
+        }
+        if (
+          trimmed.startsWith("|") &&
+          i + 1 < lines.length &&
+          /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(lines[i + 1].trim())
+        ) {
+          flushPara();
+          const parseRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+          const headers = parseRow(trimmed);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].trim().startsWith("|")) {
+            rows.push(parseRow(lines[i]));
+            i++;
+          }
+          html += `<div class="ws-md-table-wrap"><table class="ws-md-table"><thead><tr>${headers.map((h) => `<th>${fmtInline(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${fmtInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+          continue;
+        }
+        if (/^[-•*]\s+(.+)$/.test(trimmed)) {
+          flushPara();
+          html += '<ul class="ws-chat-list">';
+          while (i < lines.length && /^[-•*]\s+(.+)$/.test(lines[i].trim())) {
+            const bm = lines[i].trim().match(/^[-•*]\s+(.+)$/);
+            html += `<li>${fmtInline(bm[1])}</li>`;
+            i++;
+          }
+          html += "</ul>";
+          continue;
+        }
+        if (/^\d+[.)]\s+(.+)$/.test(trimmed)) {
+          flushPara();
+          const firstMatch = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
+          const startAttr = firstMatch && Number(firstMatch[1]) > 1 ? ` start="${Number(firstMatch[1])}"` : "";
+          html += `<ol class="ws-chat-olist"${startAttr}>`;
+          while (i < lines.length && /^\d+[.)]\s+(.+)$/.test(lines[i].trim())) {
+            const om = lines[i].trim().match(/^\d+[.)]\s+(.+)$/);
+            html += `<li>${fmtInline(om[1])}</li>`;
+            i++;
+          }
+          html += "</ol>";
+          continue;
+        }
+        paraLines.push(trimmed);
+        i++;
+      }
+      flushPara();
       return html;
     };
+
     while ((m = re.exec(raw)) !== null) {
       if (m.index > last) parts.push(renderProse(raw.slice(last, m.index)));
       const code = m[1].trim();
@@ -501,35 +603,44 @@
     `);
   }
 
-  // LM Studio / Qwen 3.6 API Configuration Modal
+  // AI Provider Configuration Modal (NeuroAdapter · LM Studio · Offline Stub)
   function openLMStudioModal(onSaved) {
     const cfg = AI.loadConfig();
+    const isLocked = Boolean(cfg.locked);
+    const disAttr = isLocked ? "disabled" : "";
     openRichModal(`
-      <div class="rm-card" style="width:560px;" onclick="event.stopPropagation()">
+      <div class="rm-card" style="width:580px;" onclick="event.stopPropagation()">
         <div class="rm-head">
           <div>
-            <span class="rm-group-pill">Подключение ИИ · OpenAI-compatible API</span>
-            <h3 class="rm-title">Настройка модели (LM Studio · Qwen 3.6)</h3>
-            <p class="rm-short">Переключайте между офлайн-заглушкой и реальным локальным сервером LM Studio.</p>
+            <span class="rm-group-pill">Подключение ИИ · NeuroAdapter / OpenAI-compatible API</span>
+            <h3 class="rm-title">Настройка модели ИИ (NeuroAdapter · LM Studio)</h3>
+            <p class="rm-short">По умолчанию подключена кафедральная нейросеть NeuroAdapter. Можно переключить на локальный LM Studio или демо-заглушку.</p>
           </div>
           <button class="rm-close" data-rm-close>✕</button>
         </div>
         <div class="rm-body">
           <div>
             <div class="rm-sec-label">Источник ответов (на бэкенде server.py)</div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px;">
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" ? "checked" : ""} />
+                <input type="radio" name="ai-prov" value="neuroadapter" ${cfg.provider === "neuroadapter" ? "checked" : ""} ${disAttr} />
                 <div>
-                  <div style="font-size:13.5px;font-weight:600;">Бэкенд-заглушка</div>
-                  <div style="font-size:12px;color:var(--t-text-muted);">POST /api/ai/chat (SSE)</div>
+                  <div style="font-size:13px;font-weight:600;">NeuroAdapter</div>
+                  <div style="font-size:11.5px;color:var(--t-text-muted);">Кафедра · по умолчанию</div>
                 </div>
               </label>
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} />
+                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} ${disAttr} />
                 <div>
-                  <div style="font-size:13.5px;font-weight:600;">LM Studio через бэкенд</div>
-                  <div style="font-size:12px;color:var(--t-text-muted);">Прокси → Qwen 3.6 (без CORS)</div>
+                  <div style="font-size:13px;font-weight:600;">LM Studio</div>
+                  <div style="font-size:11.5px;color:var(--t-text-muted);">Локально · без CORS</div>
+                </div>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
+                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" && cfg.provider !== "neuroadapter" ? "checked" : ""} ${disAttr} />
+                <div>
+                  <div style="font-size:13px;font-weight:600;">Заглушка</div>
+                  <div style="font-size:11.5px;color:var(--t-text-muted);">Офлайн-режим</div>
                 </div>
               </label>
             </div>
@@ -537,26 +648,30 @@
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div>
-              <div class="rm-sec-label">LM Studio URL (для server.py)</div>
-              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.baseUrl)}" placeholder="http://127.0.0.1:1234/v1" />
+              <div class="rm-sec-label">API URL (для server.py)</div>
+              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.baseUrl || (isLocked ? "Зафиксирован на сервере" : ""))}" placeholder="https://vegastage.ru/neuroadapter/api/generate" ${disAttr} />
             </div>
             <div>
               <div class="rm-sec-label">ID модели</div>
-              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6" />
+              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6-35b-a3b-code" ${disAttr} />
             </div>
           </div>
 
           <div id="lm-status-box" style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);border:1px solid var(--t-border-rule);font-size:12.5px;color:var(--t-text-muted);line-height:18px;">
-            Запросы идут через локальный бэкенд <code>server.py</code> (<code>/api/ai/chat</code>, <code>/api/ai/evaluate</code>, <code>/api/workspace/run-tests</code>) — CORS в браузере не требуется. В LM Studio достаточно запустить <b>Local Server</b> с <b>Qwen 3.6</b>.
+            ${
+              isLocked
+                ? "Конфигурация кафедрального <b>NeuroAdapter</b> зафиксирована на сервере через переменные окружения — переключение в браузере отключено."
+                : "Запросы идут через бэкенд <code>server.py</code> (<code>/api/ai/chat</code>, <code>/api/ai/evaluate</code>, <code>/api/workspace/run-tests</code>) — CORS в браузере не требуется."
+            }
           </div>
 
           <div style="display:flex;gap:8px;">
-            <button class="rb-btn-outline" id="lm-test-btn">Проверить подключение (/v1/models)</button>
+            <button class="rb-btn-outline" id="lm-test-btn">Проверить подключение</button>
           </div>
         </div>
         <div class="rm-foot" style="gap:8px;">
           <button class="rb-btn-outline" data-rm-close>Отмена</button>
-          <button class="rm-btn-primary" id="lm-save-btn">Сохранить настройки</button>
+          <button class="rm-btn-primary" id="lm-save-btn" ${disAttr}>Сохранить настройки</button>
         </div>
       </div>
     `);
@@ -565,29 +680,55 @@
     const statusBox = bd.querySelector("#lm-status-box");
     const urlInp = bd.querySelector("#lm-url");
     const modelInp = bd.querySelector("#lm-model");
+    const NEURO_DEF_URL = "https://vegastage.ru/neuroadapter/api/generate";
+    const LM_DEF_URL = "http://127.0.0.1:1234/v1";
+
+    bd.querySelectorAll('input[name="ai-prov"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        const v = radio.value;
+        const curUrl = urlInp.value.trim();
+        const curModel = modelInp.value.trim();
+        if (v === "neuroadapter") {
+          if (!curUrl || curUrl === LM_DEF_URL) urlInp.value = NEURO_DEF_URL;
+          if (!curModel || curModel === "qwen3.6-35b-a3b") modelInp.value = "qwen3.6-35b-a3b-code";
+        } else if (v === "lmstudio") {
+          if (!curUrl || curUrl === NEURO_DEF_URL) urlInp.value = LM_DEF_URL;
+          if (!curModel || curModel === "qwen3.6-35b-a3b-code") modelInp.value = "qwen3.6-35b-a3b";
+        }
+      });
+    });
 
     bd.querySelector("#lm-test-btn").addEventListener("click", async () => {
-      statusBox.textContent = "Проверяем подключение к " + urlInp.value + "…";
-      const res = await AI.testLMStudioConnection(urlInp.value);
+      const selectedProv = bd.querySelector('input[name="ai-prov"]:checked')?.value || cfg.provider || "neuroadapter";
+      statusBox.textContent = "Проверяем подключение (" + selectedProv + ")…";
+      const res = await AI.testLMStudioConnection(urlInp.value, selectedProv, modelInp.value);
       if (res.ok) {
-        if (res.models.length) modelInp.value = res.models[0];
-        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ LM Studio подключён!</span> Найденные модели: <code>${escapeHtml(res.models.join(", ") || "default")}</code>`;
+        if (res.models && res.models.length) modelInp.value = res.models[0];
+        const provName = (res.provider || selectedProv) === "neuroadapter" ? "NeuroAdapter" : "LM Studio";
+        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ ${provName} подключён!</span> Модели: <code>${escapeHtml((res.models || []).join(", ") || modelInp.value || "default")}</code>`;
       } else {
         statusBox.innerHTML = `<span style="color:var(--t-status-warning);font-weight:600;">⚠ ${escapeHtml(res.error)}</span>`;
       }
     });
 
-    bd.querySelector("#lm-save-btn").addEventListener("click", () => {
-      const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "mock";
+    bd.querySelector("#lm-save-btn").addEventListener("click", async () => {
+      if (isLocked) return;
+      const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "neuroadapter";
       const nextCfg = {
         ...cfg,
         provider: prov,
-        baseUrl: urlInp.value.trim() || AI.DEFAULT_CONFIG.baseUrl,
-        model: modelInp.value.trim() || "qwen3.6"
+        baseUrl: urlInp.value.trim() || (prov === "neuroadapter" ? NEURO_DEF_URL : LM_DEF_URL),
+        model: modelInp.value.trim() || (prov === "neuroadapter" ? "qwen3.6-35b-a3b-code" : "qwen3.6-35b-a3b")
       };
-      AI.saveConfig(nextCfg);
+      await AI.saveConfig(nextCfg);
       closeRichModal();
-      showToast(prov === "lmstudio" ? `ИИ: LM Studio (${nextCfg.model})` : "ИИ: Офлайн-заглушка (демо)");
+      showToast(
+        prov === "neuroadapter"
+          ? `ИИ: NeuroAdapter (${nextCfg.model})`
+          : prov === "lmstudio"
+            ? `ИИ: LM Studio (${nextCfg.model})`
+            : "ИИ: Офлайн-заглушка (демо)"
+      );
       if (onSaved) onSaved();
     });
   }
@@ -1599,8 +1740,20 @@
 
     convertReportToFlowLayout(root, screenId, report, getReason);
 
+    const contentEl = root.querySelector('[data-nm="Содержимое"]');
+    const colsEl = root.querySelector('[data-nm="Колонки"]');
     const pathCard = root.querySelector('[data-nm="Путь решения"]');
     const isTraining = screenId === "1:2542" || screenId === "99:15900";
+    const is43 = screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851";
+
+    if (pathCard && contentEl && colsEl && !is43) {
+      const oldCol = pathCard.parentElement;
+      contentEl.insertBefore(pathCard, colsEl.nextSibling);
+      if (oldCol && oldCol.parentElement === colsEl && oldCol.children.length === 0) {
+        oldCol.remove();
+      }
+    }
+
     if (pathCard && isTraining && (report.hasCustomChanges || state.wsMessages.length > 0 || state.wsLog.length > 0)) {
       renderLiveSolutionPath(pathCard, report);
     } else if (pathCard) {
@@ -1619,6 +1772,34 @@
           }
         }
       });
+      if (!pathCard.querySelector("details.path-live-details")) {
+        const children = Array.from(pathCard.children);
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "path-static-body";
+        children.forEach((ch) => bodyWrap.appendChild(ch));
+        const details = document.createElement("details");
+        details.className = "path-live-details";
+        details.innerHTML = `
+          <summary class="path-live-summary">
+            <span class="path-live-sum-left">
+              <span class="path-live-title">Путь решения</span>
+              <span class="path-live-sub">Хронология шагов сессии</span>
+            </span>
+            <span class="path-live-sum-right">
+              <span class="path-live-toggle-pill">Развернуть</span>
+              <span class="path-live-chev" aria-hidden="true">▾</span>
+            </span>
+          </summary>
+        `;
+        details.appendChild(bodyWrap);
+        const pill = details.querySelector(".path-live-toggle-pill");
+        details.addEventListener("toggle", () => {
+          if (pill) pill.textContent = details.open ? "Свернуть" : "Развернуть";
+        });
+        pathCard.classList.add("path-live-card");
+        pathCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;padding:18px 22px;";
+        pathCard.appendChild(details);
+      }
     }
   }
 
@@ -1723,25 +1904,40 @@
     const subTxt = `${steps.length} шагов · ${warnCount ? `${warnCount} замечания` : "без замечаний"}`;
 
     pathCard.classList.add("path-live-card");
-    pathCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;padding:24px;display:flex;flex-direction:column;gap:14px;";
+    pathCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;padding:18px 22px;display:flex;flex-direction:column;gap:0;";
     pathCard.innerHTML = `
-      <div class="path-live-head">
-        <span class="path-live-title">Путь решения</span>
-        <span class="path-live-sub">${escapeHtml(subTxt)}</span>
-      </div>
-      <div class="path-live-list">
-        ${steps
-          .map(
-            (st, idx) => `
-            <button type="button" class="path-live-row ${st.status === "warn" ? "is-warn" : ""}" data-live-step="${idx}">
-              <span class="path-live-time">${escapeHtml(st.time)}</span>
-              <span class="path-live-ico ${st.status === "warn" ? "warn" : "ok"}">${st.status === "warn" ? "!" : "✓"}</span>
-              <span class="path-live-text">${escapeHtml(st.title)}</span>
-            </button>`
-          )
-          .join("")}
-      </div>
+      <details class="path-live-details">
+        <summary class="path-live-summary">
+          <span class="path-live-sum-left">
+            <span class="path-live-title">Путь решения</span>
+            <span class="path-live-sub">${escapeHtml(subTxt)}</span>
+          </span>
+          <span class="path-live-sum-right">
+            <span class="path-live-toggle-pill">Развернуть</span>
+            <span class="path-live-chev" aria-hidden="true">▾</span>
+          </span>
+        </summary>
+        <div class="path-live-list">
+          ${steps
+            .map(
+              (st, idx) => `
+              <button type="button" class="path-live-row ${st.status === "warn" ? "is-warn" : ""}" data-live-step="${idx}">
+                <span class="path-live-time">${escapeHtml(st.time)}</span>
+                <span class="path-live-ico ${st.status === "warn" ? "warn" : "ok"}">${st.status === "warn" ? "!" : "✓"}</span>
+                <span class="path-live-text">${escapeHtml(st.title)}</span>
+              </button>`
+            )
+            .join("")}
+        </div>
+      </details>
     `;
+    const pathDetails = pathCard.querySelector(".path-live-details");
+    const pathPill = pathCard.querySelector(".path-live-toggle-pill");
+    if (pathDetails && pathPill) {
+      pathDetails.addEventListener("toggle", () => {
+        pathPill.textContent = pathDetails.open ? "Свернуть" : "Развернуть";
+      });
+    }
 
     pathCard.querySelectorAll("[data-live-step]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -2332,7 +2528,7 @@
       shell.className = "ws-composer-shell";
       shell.innerHTML = `
         <div class="ws-composer-card">
-          <textarea class="ws-composer-ta" rows="2" placeholder="Что нужно сделать в проекте… (Enter — отправить)"></textarea>
+          <textarea class="ws-composer-ta" rows="3" placeholder="Что нужно сделать в проекте… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
           <div class="ws-composer-foot">
             <div class="ws-composer-left">
               <div class="ws-mode-menu" id="ws-mode-menu">
@@ -2367,6 +2563,12 @@
 
       const ta = shell.querySelector(".ws-composer-ta");
       ta.value = prevVal;
+      const syncTaHeight = () => {
+        ta.style.height = "auto";
+        ta.style.height = Math.min(200, Math.max(64, ta.scrollHeight)) + "px";
+      };
+      syncTaHeight();
+      ta.addEventListener("input", syncTaHeight);
       const menu = shell.querySelector("#ws-mode-menu");
       const trigger = shell.querySelector("#ws-mode-trigger");
 
@@ -2381,6 +2583,11 @@
           state.wsAgentMode = opt.dataset.am;
           persistState();
           renderClaudeStyleComposer();
+    if (AI && AI.syncBackendConfig) {
+      AI.syncBackendConfig().then(() => {
+        if (inputArea && document.contains(inputArea)) renderClaudeStyleComposer();
+      });
+    }
           showToast("Режим чата: " + MODE_META[state.wsAgentMode].label);
         });
       });
@@ -2390,6 +2597,11 @@
         menu.classList.remove("open");
         openLMStudioModal(() => {
           renderClaudeStyleComposer();
+    if (AI && AI.syncBackendConfig) {
+      AI.syncBackendConfig().then(() => {
+        if (inputArea && document.contains(inputArea)) renderClaudeStyleComposer();
+      });
+    }
         });
       });
 
@@ -2406,6 +2618,7 @@
           return;
         }
         ta.value = "";
+        syncTaHeight();
         menu.classList.remove("open");
         sendUserPrompt(val);
       };
@@ -2469,9 +2682,11 @@
         ? await AI.runTestsBackend(state.wsCode, state.wsTaskId || "orders_dedupe")
         : AI.evaluateDedupeCode(state.wsCode);
       state.wsLastTestResult = ev;
+      state.wsLastTestCode = state.wsCode;
       state.wsRuns++;
       state.wsDirty = true;
-      if (!fromAgent) state.wsVerifiedBeforeInsert = true;
+      const anyAiInserted = (state.wsMessages || []).some((m) => m.inserted);
+      if (!fromAgent && !anyAiInserted) state.wsVerifiedBeforeInsert = true;
       state.wsLog.push({
         time: nowHHMM(),
         tag: fromAgent ? "Агент · Тесты" : "Тесты",
@@ -2680,6 +2895,13 @@
             if (window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
               window.__CODE_VIEW__.bindCodeViewToggles(card);
             }
+            card.querySelectorAll(".cv-tab-btn").forEach((tb) => {
+              tb.addEventListener("click", () => {
+                state.wsManualReviewed = true;
+                state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
+                persistState();
+              });
+            });
             if (st === "pending" && tc.fullCode) {
               const acts = document.createElement("div");
               acts.className = "ws-tool-actions";
@@ -2690,6 +2912,7 @@
                 e.stopPropagation();
                 tc.status = "applied";
                 state.wsManualReviewed = true;
+                state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
                 applyCodePatch(tc.fullCode, m, "Агент · подтверждено");
                 showToast(`✓ Правка агента применена к ${tc.target || activeFileName}`);
               });
@@ -2700,6 +2923,7 @@
                 e.stopPropagation();
                 tc.status = "rejected";
                 state.wsManualReviewed = true;
+                state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
                 persistState();
                 renderChat();
                 showToast("Правка отклонена");
@@ -2715,6 +2939,13 @@
           if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
             cb.innerHTML = window.__CODE_VIEW__.renderDiffHtml(m.prevCode, m.code || m.snippet, { title: activeFileName, defaultMode: m.prevCode ? "diff" : "code" });
             window.__CODE_VIEW__.bindCodeViewToggles(cb);
+            cb.querySelectorAll(".cv-tab-btn").forEach((tb) => {
+              tb.addEventListener("click", () => {
+                state.wsManualReviewed = true;
+                state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
+                persistState();
+              });
+            });
           } else {
             cb.className = "ws-code-box";
             cb.textContent = m.snippet || m.code;
@@ -2772,27 +3003,60 @@
       persistState();
       renderChat();
 
-      // Live streaming bubble
+      // Live streaming bubble with animated thinking state
       const streamBox = document.createElement("div");
       streamBox.className = "ws-msg-ai";
-      streamBox.innerHTML = `<div class="ws-ai-who">ИИ-помощник · ${modeNames[state.wsAgentMode]}…</div><div class="ws-ai-text" id="ws-stream-txt">▍</div>`;
+      streamBox.innerHTML = `
+        <div class="ws-ai-who">ИИ-помощник · ${modeNames[state.wsAgentMode]}</div>
+        <div class="ws-thinking-row" id="ws-thinking-row">
+          <span class="ws-thinking-dots"><span></span><span></span><span></span></span>
+          <span class="ws-thinking-label">ИИ анализирует задачу…</span>
+          <span class="ws-thinking-timer" id="ws-thinking-timer">0с</span>
+        </div>
+        <div class="ws-ai-text" id="ws-stream-txt" style="display:none;"></div>
+      `;
       chatWrap.appendChild(streamBox);
       chatWrap.scrollTop = chatWrap.scrollHeight;
       const streamTxt = streamBox.querySelector("#ws-stream-txt");
+      const thinkRow = streamBox.querySelector("#ws-thinking-row");
+      const thinkLbl = streamBox.querySelector(".ws-thinking-label");
+      const thinkTimerEl = streamBox.querySelector("#ws-thinking-timer");
+      const startedAt = Date.now();
+      const thinkInterval = setInterval(() => {
+        if (thinkTimerEl) {
+          thinkTimerEl.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}с`;
+        }
+      }, 1000);
 
-      await AI.streamChat({
-        taskId: state.wsTaskId || "orders_dedupe",
-        taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
-        prompt: clean,
-        history: state.wsMessages.slice(0, -1),
-        currentCode: state.wsCode,
-        agentMode: state.wsAgentMode,
-        onToken(partial) {
-          streamTxt.innerHTML = fmtChatText(partial) + " ▍";
-          chatWrap.scrollTop = chatWrap.scrollHeight;
-        },
-        async onDone(res) {
-          isStreaming = false;
+      try {
+        await AI.streamChat({
+          taskId: state.wsTaskId || "orders_dedupe",
+          taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
+          prompt: clean,
+          history: state.wsMessages.slice(0, -1),
+          currentCode: state.wsCode,
+          agentMode: state.wsAgentMode,
+          lastTestResult: state.wsLastTestResult || null,
+          testsStale: Boolean(state.wsLastTestResult && state.wsLastTestCode !== state.wsCode),
+          onThinking(st) {
+            if (!thinkLbl) return;
+            if (st && st.stage === "coding") {
+              thinkLbl.textContent = "ИИ формирует код…";
+            } else {
+              thinkLbl.textContent = "ИИ обдумывает решение…";
+            }
+          },
+          onToken(partial) {
+            if (thinkRow) thinkRow.style.display = "none";
+            if (streamTxt) {
+              streamTxt.style.display = "";
+              streamTxt.innerHTML = fmtChatText(partial) + '<span class="ws-stream-caret"></span>';
+            }
+            chatWrap.scrollTop = chatWrap.scrollHeight;
+          },
+          async onDone(res) {
+            clearInterval(thinkInterval);
+            isStreaming = false;
           const prevCodeSnapshot = state.wsCode || "";
           const pendingDecs = Array.isArray(res.pendingDecisions) ? res.pendingDecisions : [];
           const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
@@ -2850,10 +3114,19 @@
           persistState();
           renderAgentHeader();
           renderClaudeStyleComposer();
+    if (AI && AI.syncBackendConfig) {
+      AI.syncBackendConfig().then(() => {
+        if (inputArea && document.contains(inputArea)) renderClaudeStyleComposer();
+      });
+    }
           renderChat();
           renderRightPane();
         }
       });
+      } finally {
+        clearInterval(thinkInterval);
+        if (isStreaming) isStreaming = false;
+      }
     }
 
     // 4c. Right Pane (Editable Files IDE / Live Tests / Log)
@@ -3205,10 +3478,13 @@
       const bodyCond = condPanel.querySelector('[data-nm="Текст условия"]');
       if (bodyCond) {
         const renderConditionAndHints = () => {
-          const total = CAT.workspace.hints.length;
+          const curTaskId = state.wsTaskId || "orders_dedupe";
+          const taskHints =
+            (CAT.workspace.hintsByTask && CAT.workspace.hintsByTask[curTaskId]) || CAT.workspace.hints;
+          const total = taskHints.length;
           const shownCount = Math.max(1, Math.min(total, state.wsHintIdx || 1));
           const left = total - shownCount;
-          const hintsHtml = CAT.workspace.hints
+          const hintsHtml = taskHints
             .slice(0, shownCount)
             .map(
               (h, idx) => `
@@ -3219,11 +3495,11 @@
             )
             .join("");
 
-          const curTaskId = state.wsTaskId || "orders_dedupe";
           const curTaskInfo = getActiveTaskInfo();
           const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.title);
           const RUNNABLE_TASKS = [
             { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)" },
+            { id: "django_prod_500", label: "Прод упал с 500: инцидент Django + PostgreSQL (Бэкенд · инцидент)" },
             { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)" },
             { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)" }
           ];
@@ -3304,7 +3580,8 @@
         const wsTitleEl = Array.from(root.querySelectorAll(".ws-topbar .ft")).find((t) =>
           t.textContent.includes("Сервис заказов: дедупликация") ||
           t.textContent.includes("Утечка признаков") ||
-          t.textContent.includes("Очистка датасета")
+          t.textContent.includes("Очистка датасета") ||
+          t.textContent.includes("Прод упал с 500")
         );
         function syncWorkspaceTopbarTitle(customTitle) {
           if (wsTitleEl) {
@@ -3330,8 +3607,10 @@
             state.wsDirty = false;
             state.wsVerifiedBeforeInsert = false;
             state.wsManualReviewed = false;
+            state.wsDiffsReviewedCount = 0;
             state.wsEditedManually = false;
             state.wsLastTestResult = null;
+            state.wsLastTestCode = "";
             state.wsComprehensionAnswers = [];
           }
           persistState();
@@ -3418,8 +3697,8 @@
           state.wsPaneWidths = null;
           state.wsCollapsed = false;
           persistState();
-          condPanel.style.width = "300px";
-          rightPanel.style.width = "clamp(340px, 28vw, 480px)";
+          condPanel.style.width = "248px";
+          rightPanel.style.width = "clamp(300px, 25vw, 430px)";
           showToast("Ширина окон сброшена по умолчанию");
         });
 
@@ -3475,6 +3754,11 @@
 
     renderAgentHeader();
     renderClaudeStyleComposer();
+    if (AI && AI.syncBackendConfig) {
+      AI.syncBackendConfig().then(() => {
+        if (inputArea && document.contains(inputArea)) renderClaudeStyleComposer();
+      });
+    }
     renderChat();
     renderRightPane();
   }
@@ -4357,7 +4641,7 @@
           agentMode: state.wsAgentMode,
           verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
           manualReviewed: state.wsManualReviewed,
-          diffsReviewed: state.wsManualReviewed ? 1 : 0,
+          diffsReviewed: Math.max(state.wsDiffsReviewedCount || 0, state.wsManualReviewed ? 1 : 0),
           editedCodeManually: state.wsEditedManually,
           manualEdits: state.wsEditedManually ? 1 : 0,
           comprehensionAnswers: compAnswers,
@@ -4389,7 +4673,9 @@
     утечк: ["leakage", "leak", "будущ", "фолд", "cv", "валидац", "ml"],
     leakage: ["утечк", "будущ", "фолд", "ml"],
     ml: ["модел", "признак", "датасет", "pandas", "отток", "утечк", "метрик"],
-    sql: ["запрос", "индекс", "explain", "когорт", "оконн", "баз", "join"],
+    sql: ["запрос", "индекс", "explain", "когорт", "оконн", "баз", "join", "postgresql", "postgres", "sqli", "инъекц"],
+    django: ["500", "инцидент", "postgresql", "миграц", "логи", "lock_timeout", "status_reason", "views"],
+    миграц: ["django", "postgresql", "alter", "lock_timeout", "500", "схем"],
     индекс: ["sql", "explain", "медлен", "оптимиз", "concurrently"],
     csv: ["excel", "utf", "bom", "кодировк", "выгруз", "экранир", "аналитик"],
     кодировк: ["utf", "bom", "csv", "excel"],
@@ -4516,11 +4802,13 @@
     // Keep ONLY real runnable tasks (remove non-runnable Figma templates)
     const RUNNABLE_CATALOG_MAP = {
       "Сервис заказов: дедупликация": { id: "orders_dedupe" },
+      "Прод упал с 500: инцидент Django + PostgreSQL": { id: "django_prod_500" },
       "Утечка признаков в модели": { id: "ml_leakage_cv" },
       "Очистка датасета заказов": { id: "data_cleaning" }
     };
 
     const keptRows = [];
+    const presentIds = new Set();
     rows.forEach((row) => {
       const txt = row.textContent || "";
       const matchedEntry = Object.entries(RUNNABLE_CATALOG_MAP).find(([title]) => txt.includes(title));
@@ -4529,6 +4817,16 @@
         return;
       }
       const [, meta] = matchedEntry;
+      presentIds.add(meta.id);
+      const taskInfo = RUNNABLE_TASKS_INFO[meta.id];
+      if (taskInfo) {
+        Array.from(row.querySelectorAll(".ft")).forEach((t) => {
+          const s = t.textContent.trim();
+          if (s === "Средняя" || s === "Лёгкая" || s === "Сложная") {
+            t.textContent = taskInfo.difficulty;
+          }
+        });
+      }
       keptRows.push(row);
       row.classList.add("catalog-task-row");
       const oldPill = row.querySelector(".runnable-task-pill");
@@ -4538,42 +4836,48 @@
       row.addEventListener("click", onPick, true);
     });
 
-    // In 5.1 Task Bank, only orders_dedupe exists in Figma template — clone rows for the other 2 runnable tasks
-    if (screenId === "1:5172" && keptRows.length === 1) {
-      const tplRow = keptRows[0];
-      ["ml_leakage_cv", "data_cleaning"].forEach((tid) => {
+    // Clone missing runnable tasks (e.g. django_prod_500 on 1:1246/1:1671, or ml/data/django on 1:5172) from the orders_dedupe row
+    const tplRow = keptRows.find((r) => (r.textContent || "").includes("Сервис заказов: дедупликация")) || keptRows[0];
+    if (tplRow) {
+      const targetDetailScreen =
+        screenId === "1:5172"
+          ? "1:5360"
+          : (screenId === "1:1246" || screenId === "65:10096" ? "1:1371" : "1:1872");
+      Object.keys(RUNNABLE_TASKS_INFO).forEach((tid) => {
+        if (presentIds.has(tid)) return;
         const info = RUNNABLE_TASKS_INFO[tid];
         if (!info) return;
         const clone = tplRow.cloneNode(true);
         clone.setAttribute("data-nm", `Строка / ${info.title}`);
-        clone.classList.add("catalog-task-row");
+        clone.classList.add("catalog-task-row", "is-clickable");
         Array.from(clone.querySelectorAll(".ft")).forEach((t) => {
           const s = t.textContent.trim();
           if (s.includes("Сервис заказов: дедупликация")) t.textContent = info.title;
-          else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · 2 файла · ${info.testLabel}`;
+          else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · 7 файлов · ${info.testLabel}`;
           else if (s === "Средняя" || s === "Лёгкая" || s === "Сложная") t.textContent = info.difficulty;
         });
-        const onPickClone = () => {
+        const onPickClone = (e) => {
+          e.stopPropagation();
           selectTaskId(info.id);
-          if (appApi && appApi.navigateTo) appApi.navigateTo("1:5360");
+          if (appApi && appApi.navigateTo) appApi.navigateTo(targetDetailScreen);
         };
-        clone.classList.add("is-clickable");
         clone.addEventListener("pointerdown", () => selectTaskId(info.id), true);
-        clone.addEventListener("click", onPickClone);
+        clone.addEventListener("click", onPickClone, true);
         listBox.appendChild(clone);
         keptRows.push(clone);
+        presentIds.add(tid);
       });
     }
 
-    // Update catalog tab counters to reflect only the 3 real runnable tasks
+    // Update catalog tab counters to reflect only the real runnable tasks
     const tabsBar = root.querySelector('[data-nm="Вкладки"]');
     if (tabsBar) {
       Array.from(tabsBar.querySelectorAll('[data-nm^="Вкладка / "]')).forEach((tab) => {
         const tEl = tab.querySelector(".ft");
         if (!tEl) return;
         const raw = tEl.textContent.trim();
-        if (/^Все/i.test(raw)) tEl.textContent = "Все 3";
-        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 1";
+        if (/^Все/i.test(raw)) tEl.textContent = "Все 4";
+        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 2";
         else if (/^Данные и ML/i.test(raw)) tEl.textContent = "Данные и ML 2";
         else if (/^(Фронтенд|Аналитика|QA)/i.test(raw)) tab.style.display = "none";
       });
@@ -4706,6 +5010,7 @@
     // Keep only runnable tasks in leftCol; clone from orders_dedupe card if needed
     const RUNNABLE_TITLES = new Set([
       "Сервис заказов: дедупликация",
+      "Прод упал с 500: инцидент Django + PostgreSQL",
       "Утечка признаков в модели",
       "Очистка датасета заказов"
     ]);
@@ -4719,11 +5024,11 @@
       return isCatalogCard;
     });
 
-    if (taskCards.length === 1) {
+    if (taskCards.length >= 1) {
       const tpl = taskCards[0];
-      ["ml_leakage_cv", "data_cleaning"].forEach((tid) => {
+      Object.keys(RUNNABLE_TASKS_INFO).forEach((tid) => {
         const info = RUNNABLE_TASKS_INFO[tid];
-        if (!info) return;
+        if (!info || taskCards.some((tc) => (tc.textContent || "").includes(info.title))) return;
         const clone = tpl.cloneNode(true);
         clone.setAttribute("data-nm", `Задача / ${info.title}`);
         Array.from(clone.querySelectorAll(".ft")).forEach((t) => {
