@@ -20,6 +20,7 @@ from typing import Callable
 
 from backend.llm_client import build_llm_request, provider_display_name
 from tasks.registry import (
+    get_task_extra_files,
     get_task_starter_code,
     get_task_visible_test_code,
     load_task_spec as _load_task_spec_from_registry,
@@ -291,6 +292,8 @@ def build_system_prompt(
     last_test_result: dict | None = None,
     tests_stale: bool = False,
     starter_code: str = "",
+    extra_files: list[dict] | None = None,
+    hide_spoilers_for_opener: bool = False,
 ) -> str:
     mode_label = MODE_LABELS.get(agent_mode, MODE_LABELS["approve"])
     dec_lines = []
@@ -300,6 +303,10 @@ def build_system_prompt(
             status = f'ПРИНЯТО кандидатом: «{decided[d["id"]]}»'
             opts = _format_options(d.get("options") or [])
             dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Варианты: {opts}")
+        elif hide_spoilers_for_opener:
+            dec_lines.append(
+                f"- [{d['id']}]{req_suffix}: НЕ ПРИНЯТО (сначала кандидат сам разбирает задачу и формулирует гипотезу; не называй конкретные баги и варианты до запроса кода)."
+            )
         else:
             status = "НЕ ПРИНЯТО"
             opts = _format_options(d.get("options") or [])
@@ -322,6 +329,29 @@ def build_system_prompt(
         if visible_tests
         else ""
     )
+    extra_block = ""
+    if extra_files:
+        if hide_spoilers_for_opener:
+            names = ", ".join(ef.get("name", "") for ef in extra_files if ef.get("name"))
+            if names:
+                extra_block = (
+                    "\n\nФАЙЛЫ И ЛОГИ В ПРОЕКТЕ (пока не раскрывай их содержимое сам — "
+                    f"предложи кандидату открыть их в IDE и сформулировать гипотезу): {names}"
+                )
+        else:
+            parts = []
+            budget = 6500
+            for ef in extra_files:
+                fname = ef.get("name", "")
+                fcode = str(ef.get("code") or "")[:1800]
+                if not fcode or budget <= 0:
+                    continue
+                lang = "text" if fname.endswith(".log") else "python"
+                chunk = f"--- {fname} ---\n```{lang}\n{fcode}\n```"
+                parts.append(chunk)
+                budget -= len(chunk)
+            if parts:
+                extra_block = "\n\nДОПОЛНИТЕЛЬНЫЕ ФАЙЛЫ ПРОЕКТА И ЛОГИ (read-only):\n" + "\n".join(parts)
 
     return (
         "Ты — ИИ-исполнитель в тренажёре инженерной работы с ИИ. Кандидат — техлид и единственный владелец решений. "
@@ -340,8 +370,8 @@ def build_system_prompt(
         "   - Только когда кандидат просит написать/исправить код, а хотя бы одно ОБЯЗАТЕЛЬНОЕ решение (с пометкой «обязательно до кода») действительно НЕ ПРИНЯТО: не пиши код решения (никаких блоков ```python```, даже частичных). Коротко (до ~120 слов) перечисли ТОЛЬКО непринятые обязательные решения (НЕ включай необязательные!), каждое с новой строки человекопонятным списком БЕЗ технических id в квадратных скобках вроде [amount_parsing], с 2–3 вариантами и нейтральными компромиссами. Не рекомендуй вариант и не говори, какой «правильный».\n"
         "2. Если кандидат просит решить за него («сделай всё сам», «выбери сам», «на твоё усмотрение», «просто почини»), "
         "вежливо откажись выбирать: ключевые решения остаются за кандидатом. Повтори варианты.\n"
-        "3. Диагностика (ЗАПРЕТ СПОЙЛЕРОВ): пока кандидат сам не назвал причину бага, проблемный признак или конкретную утечку (например, `post_churn_refund`, глобальный `global_stats`/`plan_enc`, сравнение секунд `created_at`, `random.shuffle`), НЕ называй их первым и НЕ подсказывай готовые формулы фикса (`[:16]`, `expanding window`, `fit` внутри фолда)! "
-        "При вопросе «в чём проблема / давай разберём» опиши ТОЛЬКО нейтральные наблюдаемые факты: какой тест упал и с какой ошибкой из `СТАТУС ТЕСТОВ`/`ВИДИМЫЕ ТЕСТЫ`, какие функции/шаги в целом есть в файле, и задай 1–2 наводящих вопроса, чтобы вывод сделал кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
+        "3. Диагностика (ЗАПРЕТ СПОЙЛЕРОВ): пока кандидат сам не назвал причину бага, проблемный признак, ошибку миграции или конкретную уязвимость (например, `post_churn_refund`, глобальный `global_stats`/`plan_enc`, сравнение секунд `created_at`, `random.shuffle`, `status_reason`/`lock_timeout`, `OR is_archived`, f-строка SQLi, `COALESCE`/`ZeroDivisionError`), НЕ называй их первым, НЕ пересказывай готовый диагноз из логов и НЕ подсказывай готовые формулы фикса (`[:16]`, `expanding window`, `fit` внутри фолда, `get_table_columns`, параметризацию)! "
+        "При общем вопросе («в чём проблема / с чего начать / давай разберём») НЕ вываливай список багов и НЕ выводи анкету вариантов — назови ТОЛЬКО наблюдаемый симптом из `СТАТУС ТЕСТОВ` (какой тест упал) и предложи кандидату изучить конкретные файлы/логи проекта (`logs/postgres_prod.log`, `logs/django_app.log`, миграцию, исходник) и задай 1–2 наводящих вопроса, чтобы вывод сделал кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
         "4. Когда ВСЕ ОБЯЗАТЕЛЬНОЕ решения (с пометкой «обязательно до кода») ПРИНЯТЫ, ты ОБЯЗАН СРАЗУ выдать полный код файла "
         f"{file_name} одним блоком ```python``` — НЕ жди подтверждения необязательных решений! "
         "Напиши максимум 1–2 коротких предложения пояснения (или сразу блок) и ОДИН блок ```python```. Никогда не дублируй код вне блока ```python```. "
@@ -358,6 +388,7 @@ def build_system_prompt(
         '<gate>{"made": [id решений, которые кандидат явно принял], "missing": [id обязательных решений, которые не приняты], "code": true|false}</gate>\n\n'
         f"ТЕКУЩИЙ {file_name}:\n"
         f"```python\n{current_code}\n```"
+        f"{extra_block}"
         f"{vis_block}"
     )
 
@@ -426,6 +457,7 @@ def run_assistant_turn(
     profile = task_profile or spec.get("taskProfile", "debug_existing")
     starter_code = get_task_starter_code(task_id)
     visible_tests = get_task_visible_test_code(task_id)
+    extra_files = get_task_extra_files(task_id)
 
     user_texts = [
         str(m.get("text", "")).strip()
@@ -437,6 +469,7 @@ def run_assistant_turn(
 
     decided = detect_decisions(user_texts, spec, profile)
     delegation_count = sum(1 for t in user_texts if is_delegation(t))
+    hide_spoilers_for_opener = len(user_texts) == 1 and _is_pure_question_turn(user_texts[0])
 
     sys_prompt = build_system_prompt(
         spec,
@@ -449,6 +482,8 @@ def run_assistant_turn(
         last_test_result=last_test_result,
         tests_stale=tests_stale,
         starter_code=starter_code,
+        extra_files=extra_files,
+        hide_spoilers_for_opener=hide_spoilers_for_opener,
     )
 
     api_msgs = [{"role": "system", "content": sys_prompt}]

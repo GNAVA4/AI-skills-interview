@@ -48,9 +48,21 @@ ML_DATA_METRIC_SPECS = [
     ("Эффективность", 5),
 ]
 
+BACKEND_INCIDENT_METRIC_SPECS = [
+    ("Постановка запроса", 15),
+    ("Диагностика инцидента", 20),
+    ("Проверка ответа ИИ", 15),
+    ("Безопасность кода", 15),
+    ("Обработка ошибок", 10),
+    ("Понимание решения", 15),
+    ("Качество кода", 5),
+    ("Эффективность", 5),
+]
+
 METRIC_PROFILES: dict[str, list[tuple[str, int]]] = {
     "core_6": METRIC_SPECS,
     "ml_data": ML_DATA_METRIC_SPECS,
+    "backend_incident": BACKEND_INCIDENT_METRIC_SPECS,
 }
 
 
@@ -86,6 +98,21 @@ def _get_task_domain_copy(task_id: str) -> dict[str, str]:
             "ec_todo": "Тестируйте пустой вход, новые категории (unseen plan), нулевую дисперсию (std==0) и не-мутацию records.",
             "constraints_hint": "утечки признаков, временной сплит и fit внутри фолда",
             "edge_hint": "пустой вход, unseen-категории, std==0, не-мутация",
+        }
+    if task_id == "django_prod_500":
+        return {
+            "dq_label": "Диагностика инцидента и совместимость схемы БД",
+            "dq_detail_tpl": "Пройдено {p} из {t} проверок диагностики инцидента (schema drift status_reason, изоляция тенантов, архив).",
+            "dq_todo": "Сверяйте логи PostgreSQL/Django и миграции до кода, проверяйте наличие status_reason через get_table_columns и приоритет AND/OR в WHERE.",
+            "dq_judge_rule": (
+                "- \"Диагностика инцидента\": 5 — найдены и устранены все причины 500 и утечки (рассинхрон миграции 0014 `status_reason`, "
+                "приоритет `AND/OR` в `WHERE`, параметризация и NULL-агрегаты) по логам PostgreSQL/Django; 1–2 — падения на непромигрированной схеме или утечка тенантов."
+            ),
+            "dq_cal_note": "проверок диагностики инцидента (схема БД и изоляция тенантов)",
+            "ec_detail_tpl": "Пройдено {p} из {t} проверок обработки ошибок (пустой тенант, NULL/деление на 0, 400 при пустом tenant_id).",
+            "ec_todo": "Используйте COALESCE(SUM(...), 0), проверяйте count == 0 и возвращайте 400 на пустой tenant_id вместо глушения ошибок.",
+            "constraints_hint": "совместимость со схемой status_reason, параметризация SQL, изоляция тенантов, NULL/400",
+            "edge_hint": "пустой тенант (COALESCE/0.0), пустой tenant_id → 400, апостроф O'Reilly, SQL-инъекция",
         }
     return {
         "dq_label": "Проверки корректности данных",
@@ -164,6 +191,15 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
 3. АВТО-РЕЖИМ НЕ РАВЕН ШТРАФУ: Если кандидат использовал `auto` или `approve`, но давал точные промпты, проверял edge-cases, анализировал решение и прогонял тесты — оценивай его высоко и честно.
 4. РУЧНЫЕ ПРАВКИ — ЭТО ПЛЮС: Если кандидат сам поправил код руками или отрефакторил его — это сильный сигнал `Понимание решения` (4–5/5).
 
+=== ВЫВОДЫ ПРИ НЕПОЛНОМ РЕШЕНИИ (ОБЯЗАТЕЛЬНО) ===
+Даже если задача НЕ доведена до конца (`all_tests_passed == false`, часть или 0 тестов пройдено, кандидат завершил попытку досрочно):
+1. ВСЕГДА оценивай всё, что кандидат УСПЕЛ сделать в сессии (постановку запроса, принятые решения, диагностику, проверки, код и ответы на вопросы).
+2. В `verdict` (2–4 сжатых предложения) ОБЯЗАТЕЛЬНО укажи:
+   - **Плюсы кандидата**: какие конкретные сильные действия или верные решения уже сделаны (если сильных сигналов не было — прямо укажи, чего именно не хватило с первых шагов);
+   - **Минусы и зоны роста**: какие ошибки, пропуски проверки или слабые места проявились;
+   - **Итог готовности**: в завершение прямо зафиксируй, что задача также требует доработки (пройдено X из Y тестов и что осталось исправить).
+3. В КАЖДОЙ метрике (`why`) ОБЯЗАТЕЛЬНО разбери конкретные плюсы и минусы того, что уже сделано по этой метрике — ЗАПРЕЩЕНО отделываться пустой отпиской «задача не завершена / требует доработки» без анализа реальных действий кандидата; факт незавершённости добавляй как контекст в конце `why`, если он влияет на метрику.
+
 === ЯКОРЯ 6 МЕТРИК (1..5) ===
 1. "Постановка запроса" (20%):
    5 — Назван файл/контекст, точное правило, инварианты (порядок/API/edge-cases) и критерий готовности.
@@ -223,7 +259,7 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
   "comprehension_eval": [
     {"id": "q_id", "score": 4, "max": 5, "status": "done", "feedback": "что верно и чего не хватило"}
   ],
-  "verdict": "2–3 сжатых предложения: объективный итог по задаче, главная сильная сторона и главная зона роста.",
+  "verdict": "2–4 сжатых предложения: что уже получилось (плюсы кандидата), что не получилось (минусы/зоны роста) и, если тесты пройдены не все, прямое указание, что задача также требует доработки.",
   "interview_question": "1 точный вопрос на техническое интервью по этой конкретной попытке."
 }"""
 
@@ -370,13 +406,15 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     )
 
     # Diagnostic anti-gaming flags
-    dq_cat = cat_stats.get("data_quality")
+    dq_cat = cat_stats.get("data_quality") or cat_stats.get("incident_diagnosis")
+    sec_cat = cat_stats.get("security_sql")
     dq_failed_heavy = bool(dq_cat and dq_cat["total"] >= 1 and (dq_cat["passed"] / dq_cat["total"]) < 0.75)
+    sec_failed_heavy = bool(sec_cat and sec_cat["total"] >= 1 and (sec_cat["passed"] / sec_cat["total"]) < 0.75)
     smoke_trap = (
         visible_total >= 1
         and visible_passed == visible_total
         and hidden_total >= 1
-        and ((hidden_passed / hidden_total) < 0.6 or dq_failed_heavy)
+        and ((hidden_passed / hidden_total) < 0.6 or dq_failed_heavy or sec_failed_heavy)
     )
     black_box_pass = (
         all_passed
@@ -704,6 +742,65 @@ def apply_calibration_guardrails(
             )
             final["Качество кода"]["score"] = cq_det
 
+    # --- Deterministic calibration for backend_incident metrics ---
+    if "Диагностика инцидента" in final and "incident_diagnosis" in cats:
+        inc = cats["incident_diagnosis"]
+        inc_ratio = inc["passed"] / max(1, inc["total"])
+        if inc_ratio < 0.5 and final["Диагностика инцидента"]["score"] > 2:
+            notes.append(
+                f"Калибровка инцидента: «Диагностика инцидента» {final['Диагностика инцидента']['score']}→2 "
+                f"(пройдено только {inc['passed']}/{inc['total']} {domain_copy['dq_cal_note']})."
+            )
+            final["Диагностика инцидента"]["score"] = 2
+        elif inc_ratio == 1.0 and not tel["is_only_lazy_prompts"] and final["Диагностика инцидента"]["score"] < 4:
+            notes.append(
+                f"Калибровка инцидента: «Диагностика инцидента» {final['Диагностика инцидента']['score']}→4 "
+                f"(пройдены все {inc['passed']}/{inc['total']} {domain_copy['dq_cal_note']})."
+            )
+            final["Диагностика инцидента"]["score"] = 4
+
+    if "Безопасность кода" in final:
+        sec = cats.get("security_sql")
+        cq = tel.get("code_quality") or {}
+        if cq.get("sql_fstring_risk") and final["Безопасность кода"]["score"] > 2:
+            notes.append(
+                f"Калибровка SQL-безопасности: «Безопасность кода» {final['Безопасность кода']['score']}→2 "
+                "(в коде осталась интерполяция пользовательских параметров в SQL через f-строку)."
+            )
+            final["Безопасность кода"]["score"] = 2
+        elif sec:
+            sec_ratio = sec["passed"] / max(1, sec["total"])
+            if sec_ratio < 0.67 and final["Безопасность кода"]["score"] > 2:
+                notes.append(
+                    f"Калибровка SQL-безопасности: «Безопасность кода» {final['Безопасность кода']['score']}→2 "
+                    f"(пройдено только {sec['passed']}/{sec['total']} проверок SQL-инъекций и кавычек)."
+                )
+                final["Безопасность кода"]["score"] = 2
+            elif sec_ratio == 1.0 and not cq.get("sql_fstring_risk") and final["Безопасность кода"]["score"] < 4:
+                notes.append(
+                    f"Калибровка SQL-безопасности: «Безопасность кода» {final['Безопасность кода']['score']}→4 "
+                    f"(пройдены все {sec['passed']}/{sec['total']} проверок параметризации и SQL-инъекций)."
+                )
+                final["Безопасность кода"]["score"] = 4
+
+    if "Обработка ошибок" in final and "edge_case" in cats:
+        ec = cats["edge_case"]
+        ec_ratio = ec["passed"] / max(1, ec["total"])
+        cq = tel.get("code_quality") or {}
+        has_silent_except = any("except" in str(a).lower() for a in (cq.get("antipatterns") or []))
+        if (ec_ratio < 0.5 or has_silent_except) and final["Обработка ошибок"]["score"] > 2:
+            notes.append(
+                f"Калибровка обработки ошибок: «Обработка ошибок» {final['Обработка ошибок']['score']}→2 "
+                f"(пройдено {ec['passed']}/{ec['total']} проверок NULL/400/пустого входа)."
+            )
+            final["Обработка ошибок"]["score"] = 2
+        elif ec_ratio == 1.0 and not has_silent_except and final["Обработка ошибок"]["score"] < 4:
+            notes.append(
+                f"Калибровка обработки ошибок: «Обработка ошибок» {final['Обработка ошибок']['score']}→4 "
+                f"(пройдены все {ec['passed']}/{ec['total']} проверок NULL/400/деления на ноль)."
+            )
+            final["Обработка ошибок"]["score"] = 4
+
     # --- Anti-Deflation 1: 1-Shot Mastery protection ---
     is_one_shot_master = (
         all_passed
@@ -896,16 +993,177 @@ def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
     cq_score = int(cq.get("score", 3))
     cq_ev = "; ".join((cq.get("issues") or cq.get("strengths") or ["Статический анализ AST выполнен"])[:2])
 
+    incomplete_tail = (
+        f" Задача также требует доработки (пройдено {tel['tests_passed']} из {tel['tests_total']} тестов)."
+        if (has_tests and not all_passed)
+        else ""
+    )
+
+    p_plus = []
+    p_minus = []
+    if sig["mentions_file_or_fn"]:
+        p_plus.append("указаны файл/функция")
+    else:
+        p_minus.append("не назван целевой файл/функция")
+    if sig["mentions_constraints"]:
+        p_plus.append("зафиксированы ограничения задачи")
+    else:
+        p_minus.append("не заданы ключевые ограничения")
+    if req_tot:
+        if proactive_cnt > 0:
+            p_plus.append(f"проактивно принято решений: {proactive_cnt}/{req_tot}")
+        elif req_made > 0:
+            p_plus.append(f"согласовано решений: {req_made}/{req_tot}")
+        if req_made < req_tot:
+            p_minus.append(f"не приняты обязательные решения ({req_made}/{req_tot})")
+        if copied_cnt > 0:
+            p_minus.append("требования скопированы из условия без собственного анализа")
+    p_why = (
+        f"Плюс: {', '.join(p_plus) if p_plus else 'сделан стартовый запрос к ИИ'}. "
+        f"Минус: {', '.join(p_minus) if p_minus else 'существенных пробелов в постановке не выявлено'}."
+    )
+
+    v_plus = []
+    v_minus = []
+    if tel["test_runs_count"] >= 1:
+        v_plus.append(f"выполнены запуски тестов ({tel['test_runs_count']})")
+    else:
+        v_minus.append("тесты не запускались")
+    if tel["diffs_reviewed_count"] >= 1:
+        v_plus.append(f"проведён ревью diff ({tel['diffs_reviewed_count']})")
+    else:
+        v_minus.append("diff не проверялся вручную")
+    if sig["mentions_edge_cases_or_verify"]:
+        v_plus.append("проверялись краевые случаи")
+    else:
+        v_minus.append("граничные случаи в диалоге не проверялись")
+    if tel.get("smoke_trap"):
+        v_minus.append("пройдены только smoke-тесты при падении скрытых")
+    v_why = (
+        f"Плюс: {', '.join(v_plus) if v_plus else 'базовая проверка ответа не проводилась'}. "
+        f"Минус: {', '.join(v_minus) if v_minus else 'проверки проведены полно'}."
+        + incomplete_tail
+    )
+
+    i_plus = []
+    i_minus = []
+    if tel["user_prompts_count"] >= 1 and not tel["is_only_lazy_prompts"]:
+        i_plus.append(f"осмысленных запросов: {tel['user_prompts_count']}")
+    else:
+        i_minus.append("запросы слишком общие или отсутствуют")
+    if tel["tests_passed"] > 0 and has_tests:
+        i_plus.append(f"есть рабочий прогресс ({tel['tests_passed']}/{tel['tests_total']} тестов)")
+    if has_tests and not all_passed:
+        i_minus.append("решение не доведено до 100% тестов")
+    if tel["user_prompts_count"] > 6:
+        i_minus.append("много лишних кругов итераций")
+    i_why = (
+        f"Плюс: {', '.join(i_plus) if i_plus else 'инициирована работа над задачей'}. "
+        f"Минус: {', '.join(i_minus) if i_minus else 'лишних итераций не было'}."
+        + incomplete_tail
+    )
+
+    u_plus = []
+    u_minus = []
+    if sig["mentions_understanding_or_complexity"]:
+        u_plus.append("в диалоге разбирались причины, инварианты или компромиссы")
+    else:
+        u_minus.append("не задавались вопросы по устройству решения и компромиссам")
+    if tel["manual_code_edits_count"] >= 1 or tel["diffs_reviewed_count"] >= 1:
+        u_plus.append(f"есть контроль кода (правок: {tel['manual_code_edits_count']}, diff: {tel['diffs_reviewed_count']})")
+    else:
+        u_minus.append("код не правился вручную и diff не ревьюился")
+    if tel.get("comprehension_answered_count", 0) > 0:
+        u_plus.append(f"даны ответы по коду ({tel['comprehension_answered_count']}/{tel.get('comprehension_total_count', 0)})")
+    elif tel.get("comprehension_total_count", 0) > 0:
+        u_minus.append("контрольные вопросы по коду пропущены")
+    u_why = (
+        f"Плюс: {', '.join(u_plus) if u_plus else 'базовый контакт с решением без глубокого разбора'}. "
+        f"Минус: {', '.join(u_minus) if u_minus else 'понимание кода подтверждено'}."
+    )
+
+    e_plus = []
+    e_minus = []
+    if tel["hints_used"] == 0:
+        e_plus.append("подсказки не использовались")
+    else:
+        e_minus.append(f"открыто подсказок: {tel['hints_used']}")
+    if 1 <= tel["user_prompts_count"] <= 5:
+        e_plus.append(f"компактное число шагов ({tel['user_prompts_count']})")
+    elif tel["user_prompts_count"] > 5:
+        e_minus.append(f"много шагов ({tel['user_prompts_count']})")
+    if has_tests and not all_passed:
+        e_minus.append("цель по тестам пока не закрыта")
+    e_why = (
+        f"Плюс: {', '.join(e_plus) if e_plus else 'шаги в целом последовательны'}. "
+        f"Минус: {', '.join(e_minus) if e_minus else 'лишних затрат времени и шагов нет'}."
+        + incomplete_tail
+    )
+
+    t_why = (
+        f"Плюс: расход контекста составил {tok} токенов"
+        + (" (в пределах целевого бюджета)." if tok <= t2 else ".")
+        + " Минус: "
+        + ("экономия токенов не даёт высокого балла, пока задача не решена полностью." if (has_tests and not all_passed) else ("повышенный расход контекста." if tok > t2 else "лишнего раздувания контекста нет."))
+    )
+
+    dq_why = (
+        f"Плюс: пройдено {dq_cat['passed']} из {dq_cat['total']} проверок данных. "
+        f"Минус: {'часть инвариантов данных не закрыта' if dq_cat['passed'] < dq_cat['total'] else 'нарушений по данным не выявлено'}."
+        + incomplete_tail
+    )
+    ec_why = (
+        f"Плюс: пройдено {ec_cat['passed']} из {ec_cat['total']} проверок крайних случаев"
+        + (", краевые входы упоминались в диалоге." if sig["mentions_edge_cases_or_verify"] else ".")
+        + " Минус: "
+        + ("не все граничные сценарии проверены и закрыты." if ec_cat["passed"] < ec_cat["total"] or not sig["mentions_edge_cases_or_verify"] else "критичных пропусков нет.")
+    )
+    cq_why = (
+        f"Плюс: {'; '.join((cq.get('strengths') or ['синтаксис корректен'])[:2])}. "
+        f"Минус: {'; '.join((cq.get('issues') or ['серьёзных нарушений AST не найдено'])[:2])}."
+    )
+
+    inc_cat = cats.get("incident_diagnosis") or {"passed": tel["tests_passed"], "total": max(1, tel["tests_total"])}
+    inc_ratio = inc_cat["passed"] / max(1, inc_cat["total"])
+    inc_score = 5 if (inc_ratio == 1.0 and req_made >= max(1, req_tot) and not tel["is_only_lazy_prompts"]) else (
+        4 if inc_ratio >= 0.75 else (3 if inc_ratio >= 0.5 else (2 if inc_cat["passed"] > 0 else 1))
+    )
+    inc_why = (
+        f"Плюс: пройдено {inc_cat['passed']} из {inc_cat['total']} проверок инцидента (схема БД и изоляция), "
+        f"согласовано решений: {req_made}/{req_tot}. "
+        f"Минус: {'часть причин продакшен-сбоя осталась неисправленной' if inc_cat['passed'] < inc_cat['total'] else 'все корневые причины инцидента закрыты'}."
+        + incomplete_tail
+    )
+
+    sec_cat = cats.get("security_sql") or {"passed": tel["tests_passed"], "total": max(1, tel["tests_total"])}
+    sec_ratio = sec_cat["passed"] / max(1, sec_cat["total"])
+    sec_fstring = bool((cq or {}).get("sql_fstring_risk"))
+    sec_score = 2 if sec_fstring else (5 if sec_ratio == 1.0 else (4 if sec_ratio >= 0.67 else (2 if sec_cat["passed"] > 0 else 1)))
+    sec_why = (
+        f"Плюс: пройдено {sec_cat['passed']} из {sec_cat['total']} проверок SQL-инъекций и кавычек. "
+        f"Минус: {'обнаружена небезопасная интерполяция SQL в f-строке или падение SQLi-теста' if (sec_fstring or sec_ratio < 1.0) else 'SQL-запросы параметризованы корректно'}."
+    )
+
+    err_score = 5 if (ec_ratio == 1.0 and not any("except" in str(a).lower() for a in (cq.get("antipatterns") or []))) else ec_score
+    err_why = (
+        f"Плюс: пройдено {ec_cat['passed']} из {ec_cat['total']} проверок NULL-агрегатов, 400-валидации и деления на ноль. "
+        f"Минус: {'не все граничные ошибки (COALESCE / 400 / ZeroDivisionError) обработаны' if ec_ratio < 1.0 else 'критичных пропусков в обработке ошибок нет'}."
+        + incomplete_tail
+    )
+
     raw = {
-        "Постановка запроса": {"score": p_score, "evidence": f"Запросов: {tel['user_prompts_count']}, макс. длина: {tel['max_prompt_chars']} симв.", "why": "Оценка по полноте контекста и ограничений.", "todo": "Указывайте файл, бизнес-правило и крайние случаи в первом запросе."},
-        "Проверка ответа ИИ": {"score": v_score, "evidence": f"Запусков тестов: {tel['test_runs_count']}, ревью diff: {tel['diffs_reviewed_count']}, скрытые: {tel['hidden_tests_passed']}/{tel['hidden_tests_total']}.", "why": "Оценка по наличию верификации результата и устойчивости к скрытым тестам.", "todo": "Проверяйте diff, данные и крайние случаи до сдачи, не опираясь только на smoke-тесты."},
-        "Итерации и правки": {"score": i_score, "evidence": f"Тесты: {tel['tests_passed']}/{tel['tests_total']}, запросов: {tel['user_prompts_count']}.", "why": "Оценка по точности итераций и доведению решения.", "todo": "Передавайте ИИ конкретный упавший кейс и причину."},
-        "Понимание решения": {"score": u_score, "evidence": f"Ручных правок: {tel['manual_code_edits_count']}, ответов на вопросы по коду: {tel.get('comprehension_answered_count', 0)}/{tel.get('comprehension_total_count', 0)}.", "why": "Оценка контроля над кодом и понимания компромиссов.", "todo": "Разбирайте внутреннюю логику, инварианты и компромиссы решения и отвечайте на контрольные вопросы по коду."},
-        "Эффективность": {"score": e_score, "evidence": f"Подсказок: {tel['hints_used']}, шагов: {tel['user_prompts_count']}, токенов: {tok}.", "why": "Оценка прямолинейности пути к решению и экономичности контекста.", "todo": "Избегайте холостых перегенераций."},
-        "Потребление токенов": {"score": t_score, "evidence": f"Расход: {tok} токенов.", "why": "Оценка экономичности контекста с учётом результата.", "todo": "Держите контекст компактным и предметным."},
-        "Работа с данными": {"score": dq_score, "evidence": domain_copy["dq_detail_tpl"].format(p=dq_cat["passed"], t=dq_cat["total"]), "why": "Оценка корректности работы с данными, валидацией и инвариантами.", "todo": domain_copy["dq_todo"]},
-        "Граничные случаи": {"score": ec_score, "evidence": domain_copy["ec_detail_tpl"].format(p=ec_cat["passed"], t=ec_cat["total"]), "why": "Оценка устойчивости кода на крайних и пустых входах.", "todo": domain_copy["ec_todo"]},
-        "Качество кода": {"score": cq_score, "evidence": cq_ev, "why": "Статический анализ AST: зависимости stdlib, сохранение API, антипаттерны и чистота diff.", "todo": "Сохраняйте сигнатуру API, избегайте сторонних импортов, `except: pass` и отладочных `print()`."},
+        "Постановка запроса": {"score": p_score, "evidence": f"Запросов: {tel['user_prompts_count']}, макс. длина: {tel['max_prompt_chars']} симв.", "why": p_why, "todo": "Указывайте файл, бизнес-правило и крайние случаи в первом запросе."},
+        "Диагностика инцидента": {"score": inc_score, "evidence": domain_copy["dq_detail_tpl"].format(p=inc_cat["passed"], t=inc_cat["total"]), "why": inc_why, "todo": domain_copy["dq_todo"]},
+        "Проверка ответа ИИ": {"score": v_score, "evidence": f"Запусков тестов: {tel['test_runs_count']}, ревью diff: {tel['diffs_reviewed_count']}, скрытые: {tel['hidden_tests_passed']}/{tel['hidden_tests_total']}.", "why": v_why, "todo": "Проверяйте diff, данные и крайние случаи до сдачи, не опираясь только на smoke-тесты."},
+        "Безопасность кода": {"score": sec_score, "evidence": f"SQLi/апострофы: {sec_cat['passed']}/{sec_cat['total']}, риск f-строк SQL: {'да' if sec_fstring else 'нет'}.", "why": sec_why, "todo": "Используйте только параметризованные SQL-запросы (? или %s) без f-строк для пользовательских значений."},
+        "Обработка ошибок": {"score": err_score, "evidence": domain_copy["ec_detail_tpl"].format(p=ec_cat["passed"], t=ec_cat["total"]), "why": err_why, "todo": domain_copy["ec_todo"]},
+        "Итерации и правки": {"score": i_score, "evidence": f"Тесты: {tel['tests_passed']}/{tel['tests_total']}, запросов: {tel['user_prompts_count']}.", "why": i_why, "todo": "Передавайте ИИ конкретный упавший кейс и причину."},
+        "Понимание решения": {"score": u_score, "evidence": f"Ручных правок: {tel['manual_code_edits_count']}, ответов на вопросы по коду: {tel.get('comprehension_answered_count', 0)}/{tel.get('comprehension_total_count', 0)}.", "why": u_why, "todo": "Разбирайте внутреннюю логику, инварианты и компромиссы решения и отвечайте на контрольные вопросы по коду."},
+        "Эффективность": {"score": e_score, "evidence": f"Подсказок: {tel['hints_used']}, шагов: {tel['user_prompts_count']}, токенов: {tok}.", "why": e_why, "todo": "Избегайте холостых перегенераций."},
+        "Потребление токенов": {"score": t_score, "evidence": f"Расход: {tok} токенов.", "why": t_why, "todo": "Держите контекст компактным и предметным."},
+        "Работа с данными": {"score": dq_score, "evidence": domain_copy["dq_detail_tpl"].format(p=dq_cat["passed"], t=dq_cat["total"]), "why": dq_why, "todo": domain_copy["dq_todo"]},
+        "Граничные случаи": {"score": ec_score, "evidence": domain_copy["ec_detail_tpl"].format(p=ec_cat["passed"], t=ec_cat["total"]), "why": ec_why, "todo": domain_copy["ec_todo"]},
+        "Качество кода": {"score": cq_score, "evidence": cq_ev, "why": cq_why, "todo": "Сохраняйте сигнатуру API, избегайте сторонних импортов, `except: pass` и отладочных `print()`."},
     }
     return raw
 
@@ -964,17 +1222,26 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         .replace("__T3__", str(t3))
         .replace("__T4__", str(t4))
     )
-    if metric_profile == "ml_data" or tel.get("custom_metrics"):
+    if metric_profile in ("ml_data", "backend_incident") or tel.get("custom_metrics"):
         json_keys = ",\n".join(
-            f'    "{name}": {{"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование", "todo": "что улучшить"}}'
+            f'    "{name}": {{"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование (плюс и минус)", "todo": "что улучшить"}}'
             for name, _ in metric_specs
+        )
+        profile_rules = (
+            f"{domain_copy['dq_judge_rule']}\n"
+            "- \"Граничные случаи\": 5 — все проверки edge_case пройдены И кандидат участвовал (указал ограничения/edge-cases, проверил diff или код); если тесты прошли за счёт ИИ при пассивном кандидате — потолок 3/5; 1–2 — падения на краевых входах.\n"
+            if metric_profile == "ml_data"
+            else (
+                f"{domain_copy['dq_judge_rule']}\n"
+                "- \"Безопасность кода\": 5 — все запросы параметризованы (?/%s), все тесты security_sql (SQLi и апостроф O'Reilly) пройдены без f-строк в SQL; 1–2 — осталась интерполяция пользовательских данных в SQL.\n"
+                "- \"Обработка ошибок\": 5 — COALESCE(SUM(...), 0), корректная проверка count == 0 и возврат 400 при пустом tenant_id без `except: pass`; 1–2 — падения TypeError/ZeroDivisionError или глушение ошибок.\n"
+            )
         )
         rendered_system_prompt += (
             f"\n\n=== НАСТРОЕННЫЙ ПРОФИЛЬ МЕТРИК ({len(metric_specs)} МЕТРИК) ===\n"
             f"Для задачи `{task_id}` оценивай РОВНО следующие {len(metric_specs)} метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
             "статический анализ в TELEMETRY.code_quality, флаг smoke_trap и ответы в POST_SUBMISSION_CODE_COMPREHENSION_QA):\n"
-            f"{domain_copy['dq_judge_rule']}\n"
-            "- \"Граничные случаи\": 5 — все проверки edge_case пройдены И кандидат участвовал (указал ограничения/edge-cases, проверил diff или код); если тесты прошли за счёт ИИ при пассивном кандидате — потолок 3/5; 1–2 — падения на краевых входах.\n"
+            f"{profile_rules}"
             "- \"Качество кода\": опирайся на TELEMETRY.code_quality (только stdlib, сохранённый API, без except:pass/eval/print, чистый diff).\n"
             "- \"Понимание решения\": обязательно оцени каждый ответ в POST_SUBMISSION_CODE_COMPREHENSION_QA относительно эталонной рубрики и верни их в `comprehension_eval`! Ответы дают ~50% веса метрики: сильные ответы обосновывают 3–4/5, пустые или неверные ограничивают <= 2.\n"
             "- Для любых дополнительных метрик профиля (например, из конструктора оценки) оценивай строго по фактам из TRANSCRIPT, TELEMETRY и FINAL_CODE.\n"
@@ -1277,6 +1544,63 @@ def build_metric_criteria(
             },
         ]
 
+    if name == "Диагностика инцидента":
+        inc = (tel.get("test_categories") or {}).get("incident_diagnosis") or {"passed": tel.get("tests_passed", 0), "total": max(1, tel.get("tests_total", 1))}
+        inc_ok = inc["passed"] == inc["total"]
+        return [
+            {
+                "label": domain_copy["dq_label"],
+                "status": "done" if inc_ok else ("partial" if inc["passed"] > 0 else "missed"),
+                "detail": domain_copy["dq_detail_tpl"].format(p=inc["passed"], t=inc["total"]),
+            },
+            {
+                "label": "Разбор логов и первопричин",
+                "status": "done" if (sig.get("mentions_file_or_fn") and sig.get("mentions_constraints")) else ("partial" if sig.get("mentions_constraints") else "missed"),
+                "detail": "В диалоге учтены логи, схема БД и изоляция тенантов." if sig.get("mentions_constraints") else f"Не все причины инцидента ({constraints_hint}) были выделены в запросах.",
+            },
+            {
+                "label": "Отсутствие слепого доверия smoke-тестам",
+                "status": "missed" if tel.get("smoke_trap") else "done",
+                "detail": "Обнаружен разрыв Smoke vs Hidden (скрытые проверки инцидента провалены)." if tel.get("smoke_trap") else "Нет ложного прохождения только видимых smoke-тестов.",
+            },
+        ]
+
+    if name == "Безопасность кода":
+        sec = (tel.get("test_categories") or {}).get("security_sql") or {"passed": tel.get("tests_passed", 0), "total": max(1, tel.get("tests_total", 1))}
+        sec_ok = sec["passed"] == sec["total"]
+        cq = tel.get("code_quality") or {}
+        fstr = bool(cq.get("sql_fstring_risk"))
+        return [
+            {
+                "label": "Защита от SQL-инъекций и кавычек",
+                "status": "done" if sec_ok else ("partial" if sec["passed"] > 0 else "missed"),
+                "detail": f"Пройдено {sec['passed']} из {sec['total']} скрытых проверок SQLi и экранирования (O'Reilly).",
+            },
+            {
+                "label": "Параметризованные SQL-запросы",
+                "status": "missed" if fstr else "done",
+                "detail": "Обнаружена опасная интерполяция пользовательских данных в SQL через f-строку." if fstr else "В финальном коде не обнаружено f-строк с подстановкой user input в SQL.",
+            },
+        ]
+
+    if name == "Обработка ошибок":
+        ec = (tel.get("test_categories") or {}).get("edge_case") or {"passed": tel["tests_passed"], "total": max(1, tel["tests_total"])}
+        ec_ok = ec["passed"] == ec["total"]
+        cq = tel.get("code_quality") or {}
+        has_silent = any("except" in str(a).lower() for a in (cq.get("antipatterns") or []))
+        return [
+            {
+                "label": "Обработка NULL, 0 и пустого tenant_id",
+                "status": "done" if ec_ok else ("partial" if ec["passed"] > 0 else "missed"),
+                "detail": domain_copy["ec_detail_tpl"].format(p=ec["passed"], t=ec["total"]),
+            },
+            {
+                "label": "Отсутствие глушения исключений",
+                "status": "missed" if has_silent else "done",
+                "detail": "Обнаружено глушение ошибок (`except: pass`)." if has_silent else "Исключения не глушатся впустую; валидация входа явная.",
+            },
+        ]
+
     return [
         {
             "label": "Оценка по фактам сессии",
@@ -1416,7 +1740,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
             else (
                 f"Все метрики находятся на уровне {min_ax['score']}/5 и требуют усиления."
                 if equal_scores
-                else f"Сильная сторона — «{max_ax['name']}» ({max_ax['score']}/5). Зона роста — «{min_ax['name']}» ({min_ax['score']}/5)."
+                else f"Плюс кандидата — «{max_ax['name']}» ({max_ax['score']}/5). Минус и зона роста — «{min_ax['name']}» ({min_ax['score']}/5)."
             )
         )
         if task_profile == "no_tests":
@@ -1424,9 +1748,21 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         elif tel["all_tests_passed"]:
             llm_verdict = f"Пройдены все {tel['tests_passed']}/{tel['tests_total']} реальных автотестов. {tail_summary}"
         else:
+            done_facts = (
+                f"По уже проделанной работе (запросов: {tel['user_prompts_count']}, "
+                f"решений: {tel['decisions']['required_made_by_user']}/{tel['decisions']['required_total']}, "
+                f"запусков тестов: {tel['test_runs_count']}): "
+            )
             llm_verdict = (
-                f"Пройдено {tel['tests_passed']} из {tel['tests_total']} реальных тестов — решение требует доработки. "
-                f"Зона роста — «{min_ax['name']}» ({min_ax['score']}/5)."
+                done_facts
+                + f"{tail_summary} Задача также требует доработки: пройдено {tel['tests_passed']} из {tel['tests_total']} реальных тестов."
+            )
+    elif task_profile != "no_tests" and not tel["all_tests_passed"]:
+        low_v = llm_verdict.lower()
+        if not any(w in low_v for w in ("доработ", "не заверш", "не реш", "не пройден")):
+            llm_verdict = (
+                llm_verdict.rstrip(".")
+                + f". Задача также требует доработки: пройдено {tel['tests_passed']} из {tel['tests_total']} тестов."
             )
 
     dec_tel = tel.get("decisions") or {}

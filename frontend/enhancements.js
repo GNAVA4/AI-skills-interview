@@ -52,6 +52,22 @@
       taskProfile: "greenfield_code",
       testLabel: "3 smoke + 10 скрытых",
       smokeTotal: 3
+    },
+    django_prod_500: {
+      id: "django_prod_500",
+      title: "Прод упал с 500: инцидент Django + PostgreSQL",
+      track: "Бэкенд",
+      difficulty: "Сложная",
+      metaLine: "Бэкенд · сложная · 7 файлов и логов · около 1.5 часов · 3 smoke + 10 скрытых тестов",
+      leadDesc: "После релиза на продакшене эндпоинт GET /api/billing/invoices/summary/ начал падать с HTTP 500.",
+      ruleDesc: "Разберите логи PostgreSQL и Django (logs/postgres_prod.log, logs/django_app.log) и миграцию 0014, почините billing/views.py (рассинхрон status_reason, SQLi, приоритет AND/OR, NULL/400) с сохранением контракта.",
+      filesSummary: "billing/views.py (редактируемый)\nlogs/postgres_prod.log, logs/django_app.log\nbilling/migrations/0014_add_status_reason.py\ntests/test_billing.py (3 smoke; 10 скрытых)",
+      testsSummary: "3 smoke-теста во время работы + 10 скрытых проверок (непромигрированная БД, SQLi, апостроф O'Reilly, изоляция тенантов, NULL/400) при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python + sqlite3. Сохраняйте контракт get_invoice_summary(conn, tenant_id, status, include_archived)",
+      file: "billing/views.py",
+      taskProfile: "debug_existing",
+      testLabel: "3 smoke + 10 скрытых",
+      smokeTotal: 3
     }
   };
 
@@ -142,8 +158,10 @@
     try {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem("proto_ai_cfg_v1");
+      localStorage.removeItem("proto_ai_cfg_v2");
     } catch (_) {}
     state = JSON.parse(JSON.stringify(DEFAULT_STATE));
+    if (AI && AI.syncBackendConfig) AI.syncBackendConfig();
     showToast("✓ Все демо-данные сброшены к исходному состоянию");
     if (appApi) appApi.reloadCurrent();
   }
@@ -585,16 +603,18 @@
     `);
   }
 
-  // LM Studio / Qwen 3.6 API Configuration Modal
+  // AI Provider Configuration Modal (NeuroAdapter · LM Studio · Offline Stub)
   function openLMStudioModal(onSaved) {
     const cfg = AI.loadConfig();
+    const isLocked = Boolean(cfg.locked);
+    const disAttr = isLocked ? "disabled" : "";
     openRichModal(`
-      <div class="rm-card" style="width:560px;" onclick="event.stopPropagation()">
+      <div class="rm-card" style="width:580px;" onclick="event.stopPropagation()">
         <div class="rm-head">
           <div>
-            <span class="rm-group-pill">Подключение ИИ · OpenAI-compatible API</span>
-            <h3 class="rm-title">Настройка модели (LM Studio · Qwen 3.6)</h3>
-            <p class="rm-short">Переключайте между офлайн-заглушкой и реальным локальным сервером LM Studio.</p>
+            <span class="rm-group-pill">Подключение ИИ · NeuroAdapter / OpenAI-compatible API</span>
+            <h3 class="rm-title">Настройка модели ИИ (NeuroAdapter · LM Studio)</h3>
+            <p class="rm-short">По умолчанию подключена кафедральная нейросеть NeuroAdapter. Можно переключить на локальный LM Studio или демо-заглушку.</p>
           </div>
           <button class="rm-close" data-rm-close>✕</button>
         </div>
@@ -603,24 +623,24 @@
             <div class="rm-sec-label">Источник ответов (на бэкенде server.py)</div>
             <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px;">
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" && cfg.provider !== "neuroadapter" ? "checked" : ""} />
+                <input type="radio" name="ai-prov" value="neuroadapter" ${cfg.provider === "neuroadapter" ? "checked" : ""} ${disAttr} />
                 <div>
-                  <div style="font-size:13px;font-weight:600;">Заглушка</div>
-                  <div style="font-size:11.5px;color:var(--t-text-muted);">Офлайн-режим</div>
+                  <div style="font-size:13px;font-weight:600;">NeuroAdapter</div>
+                  <div style="font-size:11.5px;color:var(--t-text-muted);">Кафедра · по умолчанию</div>
                 </div>
               </label>
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} />
+                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} ${disAttr} />
                 <div>
                   <div style="font-size:13px;font-weight:600;">LM Studio</div>
                   <div style="font-size:11.5px;color:var(--t-text-muted);">Локально · без CORS</div>
                 </div>
               </label>
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="neuroadapter" ${cfg.provider === "neuroadapter" ? "checked" : ""} />
+                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" && cfg.provider !== "neuroadapter" ? "checked" : ""} ${disAttr} />
                 <div>
-                  <div style="font-size:13px;font-weight:600;">NeuroAdapter</div>
-                  <div style="font-size:11.5px;color:var(--t-text-muted);">Кафедральный API</div>
+                  <div style="font-size:13px;font-weight:600;">Заглушка</div>
+                  <div style="font-size:11.5px;color:var(--t-text-muted);">Офлайн-режим</div>
                 </div>
               </label>
             </div>
@@ -628,26 +648,30 @@
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div>
-              <div class="rm-sec-label">LM Studio URL (для server.py)</div>
-              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.baseUrl)}" placeholder="http://127.0.0.1:1234/v1" />
+              <div class="rm-sec-label">API URL (для server.py)</div>
+              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.baseUrl || (isLocked ? "Зафиксирован на сервере" : ""))}" placeholder="https://vegastage.ru/neuroadapter/api/generate" ${disAttr} />
             </div>
             <div>
               <div class="rm-sec-label">ID модели</div>
-              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6" />
+              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6-35b-a3b-code" ${disAttr} />
             </div>
           </div>
 
           <div id="lm-status-box" style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);border:1px solid var(--t-border-rule);font-size:12.5px;color:var(--t-text-muted);line-height:18px;">
-            Запросы идут через локальный бэкенд <code>server.py</code> (<code>/api/ai/chat</code>, <code>/api/ai/evaluate</code>, <code>/api/workspace/run-tests</code>) — CORS в браузере не требуется. В LM Studio достаточно запустить <b>Local Server</b> с <b>Qwen 3.6</b>.
+            ${
+              isLocked
+                ? "Конфигурация кафедрального <b>NeuroAdapter</b> зафиксирована на сервере через переменные окружения — переключение в браузере отключено."
+                : "Запросы идут через бэкенд <code>server.py</code> (<code>/api/ai/chat</code>, <code>/api/ai/evaluate</code>, <code>/api/workspace/run-tests</code>) — CORS в браузере не требуется."
+            }
           </div>
 
           <div style="display:flex;gap:8px;">
-            <button class="rb-btn-outline" id="lm-test-btn">Проверить подключение (/v1/models)</button>
+            <button class="rb-btn-outline" id="lm-test-btn">Проверить подключение</button>
           </div>
         </div>
         <div class="rm-foot" style="gap:8px;">
           <button class="rb-btn-outline" data-rm-close>Отмена</button>
-          <button class="rm-btn-primary" id="lm-save-btn">Сохранить настройки</button>
+          <button class="rm-btn-primary" id="lm-save-btn" ${disAttr}>Сохранить настройки</button>
         </div>
       </div>
     `);
@@ -656,29 +680,55 @@
     const statusBox = bd.querySelector("#lm-status-box");
     const urlInp = bd.querySelector("#lm-url");
     const modelInp = bd.querySelector("#lm-model");
+    const NEURO_DEF_URL = "https://vegastage.ru/neuroadapter/api/generate";
+    const LM_DEF_URL = "http://127.0.0.1:1234/v1";
+
+    bd.querySelectorAll('input[name="ai-prov"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        const v = radio.value;
+        const curUrl = urlInp.value.trim();
+        const curModel = modelInp.value.trim();
+        if (v === "neuroadapter") {
+          if (!curUrl || curUrl === LM_DEF_URL) urlInp.value = NEURO_DEF_URL;
+          if (!curModel || curModel === "qwen3.6-35b-a3b") modelInp.value = "qwen3.6-35b-a3b-code";
+        } else if (v === "lmstudio") {
+          if (!curUrl || curUrl === NEURO_DEF_URL) urlInp.value = LM_DEF_URL;
+          if (!curModel || curModel === "qwen3.6-35b-a3b-code") modelInp.value = "qwen3.6-35b-a3b";
+        }
+      });
+    });
 
     bd.querySelector("#lm-test-btn").addEventListener("click", async () => {
-      statusBox.textContent = "Проверяем подключение к " + urlInp.value + "…";
-      const res = await AI.testLMStudioConnection(urlInp.value);
+      const selectedProv = bd.querySelector('input[name="ai-prov"]:checked')?.value || cfg.provider || "neuroadapter";
+      statusBox.textContent = "Проверяем подключение (" + selectedProv + ")…";
+      const res = await AI.testLMStudioConnection(urlInp.value, selectedProv, modelInp.value);
       if (res.ok) {
-        if (res.models.length) modelInp.value = res.models[0];
-        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ LM Studio подключён!</span> Найденные модели: <code>${escapeHtml(res.models.join(", ") || "default")}</code>`;
+        if (res.models && res.models.length) modelInp.value = res.models[0];
+        const provName = (res.provider || selectedProv) === "neuroadapter" ? "NeuroAdapter" : "LM Studio";
+        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ ${provName} подключён!</span> Модели: <code>${escapeHtml((res.models || []).join(", ") || modelInp.value || "default")}</code>`;
       } else {
         statusBox.innerHTML = `<span style="color:var(--t-status-warning);font-weight:600;">⚠ ${escapeHtml(res.error)}</span>`;
       }
     });
 
-    bd.querySelector("#lm-save-btn").addEventListener("click", () => {
-      const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "mock";
+    bd.querySelector("#lm-save-btn").addEventListener("click", async () => {
+      if (isLocked) return;
+      const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "neuroadapter";
       const nextCfg = {
         ...cfg,
         provider: prov,
-        baseUrl: urlInp.value.trim() || AI.DEFAULT_CONFIG.baseUrl,
-        model: modelInp.value.trim() || "qwen3.6"
+        baseUrl: urlInp.value.trim() || (prov === "neuroadapter" ? NEURO_DEF_URL : LM_DEF_URL),
+        model: modelInp.value.trim() || (prov === "neuroadapter" ? "qwen3.6-35b-a3b-code" : "qwen3.6-35b-a3b")
       };
-      AI.saveConfig(nextCfg);
+      await AI.saveConfig(nextCfg);
       closeRichModal();
-      showToast(prov === "lmstudio" ? `ИИ: LM Studio (${nextCfg.model})` : "ИИ: Офлайн-заглушка (демо)");
+      showToast(
+        prov === "neuroadapter"
+          ? `ИИ: NeuroAdapter (${nextCfg.model})`
+          : prov === "lmstudio"
+            ? `ИИ: LM Studio (${nextCfg.model})`
+            : "ИИ: Офлайн-заглушка (демо)"
+      );
       if (onSaved) onSaved();
     });
   }
@@ -3449,6 +3499,7 @@
           const activeCatalogTask = (CAT.tasksCatalog || []).find((t) => t.title === curTaskInfo.title);
           const RUNNABLE_TASKS = [
             { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)" },
+            { id: "django_prod_500", label: "Прод упал с 500: инцидент Django + PostgreSQL (Бэкенд · инцидент)" },
             { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)" },
             { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)" }
           ];
@@ -3529,7 +3580,8 @@
         const wsTitleEl = Array.from(root.querySelectorAll(".ws-topbar .ft")).find((t) =>
           t.textContent.includes("Сервис заказов: дедупликация") ||
           t.textContent.includes("Утечка признаков") ||
-          t.textContent.includes("Очистка датасета")
+          t.textContent.includes("Очистка датасета") ||
+          t.textContent.includes("Прод упал с 500")
         );
         function syncWorkspaceTopbarTitle(customTitle) {
           if (wsTitleEl) {
@@ -4621,7 +4673,9 @@
     утечк: ["leakage", "leak", "будущ", "фолд", "cv", "валидац", "ml"],
     leakage: ["утечк", "будущ", "фолд", "ml"],
     ml: ["модел", "признак", "датасет", "pandas", "отток", "утечк", "метрик"],
-    sql: ["запрос", "индекс", "explain", "когорт", "оконн", "баз", "join"],
+    sql: ["запрос", "индекс", "explain", "когорт", "оконн", "баз", "join", "postgresql", "postgres", "sqli", "инъекц"],
+    django: ["500", "инцидент", "postgresql", "миграц", "логи", "lock_timeout", "status_reason", "views"],
+    миграц: ["django", "postgresql", "alter", "lock_timeout", "500", "схем"],
     индекс: ["sql", "explain", "медлен", "оптимиз", "concurrently"],
     csv: ["excel", "utf", "bom", "кодировк", "выгруз", "экранир", "аналитик"],
     кодировк: ["utf", "bom", "csv", "excel"],
@@ -4748,11 +4802,13 @@
     // Keep ONLY real runnable tasks (remove non-runnable Figma templates)
     const RUNNABLE_CATALOG_MAP = {
       "Сервис заказов: дедупликация": { id: "orders_dedupe" },
+      "Прод упал с 500: инцидент Django + PostgreSQL": { id: "django_prod_500" },
       "Утечка признаков в модели": { id: "ml_leakage_cv" },
       "Очистка датасета заказов": { id: "data_cleaning" }
     };
 
     const keptRows = [];
+    const presentIds = new Set();
     rows.forEach((row) => {
       const txt = row.textContent || "";
       const matchedEntry = Object.entries(RUNNABLE_CATALOG_MAP).find(([title]) => txt.includes(title));
@@ -4761,6 +4817,7 @@
         return;
       }
       const [, meta] = matchedEntry;
+      presentIds.add(meta.id);
       const taskInfo = RUNNABLE_TASKS_INFO[meta.id];
       if (taskInfo) {
         Array.from(row.querySelectorAll(".ft")).forEach((t) => {
@@ -4779,42 +4836,48 @@
       row.addEventListener("click", onPick, true);
     });
 
-    // In 5.1 Task Bank, only orders_dedupe exists in Figma template — clone rows for the other 2 runnable tasks
-    if (screenId === "1:5172" && keptRows.length === 1) {
-      const tplRow = keptRows[0];
-      ["ml_leakage_cv", "data_cleaning"].forEach((tid) => {
+    // Clone missing runnable tasks (e.g. django_prod_500 on 1:1246/1:1671, or ml/data/django on 1:5172) from the orders_dedupe row
+    const tplRow = keptRows.find((r) => (r.textContent || "").includes("Сервис заказов: дедупликация")) || keptRows[0];
+    if (tplRow) {
+      const targetDetailScreen =
+        screenId === "1:5172"
+          ? "1:5360"
+          : (screenId === "1:1246" || screenId === "65:10096" ? "1:1371" : "1:1872");
+      Object.keys(RUNNABLE_TASKS_INFO).forEach((tid) => {
+        if (presentIds.has(tid)) return;
         const info = RUNNABLE_TASKS_INFO[tid];
         if (!info) return;
         const clone = tplRow.cloneNode(true);
         clone.setAttribute("data-nm", `Строка / ${info.title}`);
-        clone.classList.add("catalog-task-row");
+        clone.classList.add("catalog-task-row", "is-clickable");
         Array.from(clone.querySelectorAll(".ft")).forEach((t) => {
           const s = t.textContent.trim();
           if (s.includes("Сервис заказов: дедупликация")) t.textContent = info.title;
-          else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · 2 файла · ${info.testLabel}`;
+          else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · 7 файлов · ${info.testLabel}`;
           else if (s === "Средняя" || s === "Лёгкая" || s === "Сложная") t.textContent = info.difficulty;
         });
-        const onPickClone = () => {
+        const onPickClone = (e) => {
+          e.stopPropagation();
           selectTaskId(info.id);
-          if (appApi && appApi.navigateTo) appApi.navigateTo("1:5360");
+          if (appApi && appApi.navigateTo) appApi.navigateTo(targetDetailScreen);
         };
-        clone.classList.add("is-clickable");
         clone.addEventListener("pointerdown", () => selectTaskId(info.id), true);
-        clone.addEventListener("click", onPickClone);
+        clone.addEventListener("click", onPickClone, true);
         listBox.appendChild(clone);
         keptRows.push(clone);
+        presentIds.add(tid);
       });
     }
 
-    // Update catalog tab counters to reflect only the 3 real runnable tasks
+    // Update catalog tab counters to reflect only the real runnable tasks
     const tabsBar = root.querySelector('[data-nm="Вкладки"]');
     if (tabsBar) {
       Array.from(tabsBar.querySelectorAll('[data-nm^="Вкладка / "]')).forEach((tab) => {
         const tEl = tab.querySelector(".ft");
         if (!tEl) return;
         const raw = tEl.textContent.trim();
-        if (/^Все/i.test(raw)) tEl.textContent = "Все 3";
-        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 1";
+        if (/^Все/i.test(raw)) tEl.textContent = "Все 4";
+        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 2";
         else if (/^Данные и ML/i.test(raw)) tEl.textContent = "Данные и ML 2";
         else if (/^(Фронтенд|Аналитика|QA)/i.test(raw)) tab.style.display = "none";
       });
@@ -4947,6 +5010,7 @@
     // Keep only runnable tasks in leftCol; clone from orders_dedupe card if needed
     const RUNNABLE_TITLES = new Set([
       "Сервис заказов: дедупликация",
+      "Прод упал с 500: инцидент Django + PostgreSQL",
       "Утечка признаков в модели",
       "Очистка датасета заказов"
     ]);
@@ -4960,11 +5024,11 @@
       return isCatalogCard;
     });
 
-    if (taskCards.length === 1) {
+    if (taskCards.length >= 1) {
       const tpl = taskCards[0];
-      ["ml_leakage_cv", "data_cleaning"].forEach((tid) => {
+      Object.keys(RUNNABLE_TASKS_INFO).forEach((tid) => {
         const info = RUNNABLE_TASKS_INFO[tid];
-        if (!info) return;
+        if (!info || taskCards.some((tc) => (tc.textContent || "").includes(info.title))) return;
         const clone = tpl.cloneNode(true);
         clone.setAttribute("data-nm", `Задача / ${info.title}`);
         Array.from(clone.querySelectorAll(".ft")).forEach((t) => {

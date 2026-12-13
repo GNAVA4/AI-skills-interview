@@ -166,8 +166,22 @@
     return { lines, added, removed };
   }
 
-  function renderHighlightedCodeHtml(code) {
-    const hlLines = highlightPythonLines(code);
+  function highlightLogLine(line) {
+    const escaped = escapeHtml(line);
+    if (/\b(ERROR|CRITICAL|FATAL|Traceback|ProgrammingError|ZeroDivisionError|TypeError|500)\b/.test(line)) {
+      return `<span class="tok-kw">${escaped}</span>`;
+    }
+    if (/\b(WARNING|HINT)\b/.test(line)) {
+      return `<span class="tok-num">${escaped}</span>`;
+    }
+    return escaped.replace(/^(\[?\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}[^\]]*\]?)/, '<span class="tok-cm">$1</span>');
+  }
+
+  function renderHighlightedCodeHtml(code, fileName) {
+    const isLog = /\.log$/i.test(String(fileName || ""));
+    const hlLines = isLog
+      ? String(code || "").split("\n").map(highlightLogLine)
+      : highlightPythonLines(code);
     const rows = hlLines
       .map(
         (hl, idx) =>
@@ -306,7 +320,7 @@
       }
 
       if (readOnly) {
-        body.innerHTML = `<div class="cv-ro-scroll">${renderHighlightedCodeHtml(currentCode)}</div>`;
+        body.innerHTML = `<div class="cv-ro-scroll">${renderHighlightedCodeHtml(currentCode, fileName)}</div>`;
         return;
       }
 

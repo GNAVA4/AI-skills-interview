@@ -46,10 +46,10 @@ PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
 
 DEFAULT_AI_CONFIG = {
-    "provider": "lmstudio",  # "lmstudio" | "neuroadapter" | "stub"
-    "baseUrl": "http://127.0.0.1:1234/v1",
-    "model": "qwen3.6-35b-a3b",
-    "apiKey": "lm-studio",
+    "provider": "neuroadapter",  # "neuroadapter" | "lmstudio" | "stub"
+    "baseUrl": "https://vegastage.ru/neuroadapter/api/generate",
+    "model": "qwen3.6-35b-a3b-code",
+    "apiKey": "",
     "neuroType": "llamacpp",
     "temperature": 0.2,
 }
@@ -94,8 +94,8 @@ def sanitize_public_config(cfg: dict) -> dict:
     """Strip secrets before sending config to browser. Never expose apiKey (or baseUrl when locked)."""
     locked = is_config_locked()
     return {
-        "provider": cfg.get("provider", "lmstudio"),
-        "model": cfg.get("model", "qwen3.6-35b-a3b"),
+        "provider": cfg.get("provider", "neuroadapter"),
+        "model": cfg.get("model", "qwen3.6-35b-a3b-code"),
         "baseUrl": "" if locked else cfg.get("baseUrl", ""),
         "temperature": cfg.get("temperature", 0.2),
         "hasApiKey": bool(cfg.get("apiKey")),
@@ -106,8 +106,8 @@ def sanitize_public_config(cfg: dict) -> dict:
 def save_ai_config(cfg: dict) -> dict:
     existing = load_ai_config()
     incoming = dict(cfg or {})
-    if not incoming.get("apiKey") or incoming.get("apiKey") == DEFAULT_AI_CONFIG.get("apiKey"):
-        if existing.get("apiKey") and existing.get("apiKey") != DEFAULT_AI_CONFIG.get("apiKey"):
+    if incoming.get("apiKey") in (None, "", "lm-studio"):
+        if existing.get("apiKey") and existing.get("apiKey") != "lm-studio":
             incoming["apiKey"] = existing["apiKey"]
     if not incoming.get("neuroType") and existing.get("neuroType"):
         incoming["neuroType"] = existing["neuroType"]
@@ -118,19 +118,56 @@ def save_ai_config(cfg: dict) -> dict:
 
 def probe_lm_studio(base_url: str) -> dict:
     """Backend health check to LM Studio /v1/models (no browser CORS needed)."""
-    url = (base_url or DEFAULT_AI_CONFIG["baseUrl"]).rstrip("/") + "/models"
+    url = (base_url or "http://127.0.0.1:1234/v1").rstrip("/") + "/models"
     req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
             models = [m.get("id") for m in payload.get("data", []) if m.get("id")]
-            return {"ok": True, "url": url, "models": models}
+            return {"ok": True, "url": url, "models": models, "provider": "lmstudio"}
     except Exception as e:
         return {
             "ok": False,
             "url": url,
             "models": [],
+            "provider": "lmstudio",
             "error": f"LM Studio не отвечает по {url} ({e.__class__.__name__}). Запустите Local Server в LM Studio.",
+        }
+
+
+def probe_neuroadapter(cfg: dict) -> dict:
+    """Backend health check to department NeuroAdapter (/api/generate)."""
+    from backend.llm_client import build_llm_request, resolve_llm_endpoint
+
+    model = str(cfg.get("model") or DEFAULT_AI_CONFIG["model"]).strip()
+    url = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
+    if not str(cfg.get("apiKey") or "").strip():
+        return {
+            "ok": False,
+            "url": url,
+            "models": [],
+            "provider": "neuroadapter",
+            "error": "Токен NeuroAdapter не задан (укажите LLM_API_TOKEN или backend_config.json).",
+        }
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 8,
+        "temperature": 0.0,
+        "stream": False,
+    }
+    req = build_llm_request({**cfg, "provider": "neuroadapter"}, payload)
+    try:
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            _ = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return {"ok": True, "url": url, "models": [model], "provider": "neuroadapter"}
+    except Exception as e:
+        return {
+            "ok": False,
+            "url": url,
+            "models": [],
+            "provider": "neuroadapter",
+            "error": f"NeuroAdapter не отвечает по {url} ({e.__class__.__name__}).",
         }
 
 
@@ -369,7 +406,12 @@ def evaluate_attempt_backend(body: dict) -> dict:
         f"Зона роста — «{names[min_i]}» ({scores[min_i]}/5): "
         + ("проверяйте код от ИИ тестами или на примере до интеграции." if min_i == 1 else "уделяйте больше внимания граничным случаям и проверке инвариантов.")
         if eval_res["allPassed"]
-        else f"Пройдено {eval_res['passed']} из {eval_res['total']} тестов — решение требует доработки (проверьте обрезку created_at до минуты)."
+        else (
+            f"По текущей сессии (запросов: {len(user_msgs)}, запусков тестов: {runs}): "
+            f"сильная сторона — «{names[max_i]}» ({scores[max_i]}/5), "
+            f"зона роста — «{names[min_i]}» ({scores[min_i]}/5). "
+            f"Задача также требует доработки: пройдено {eval_res['passed']} из {eval_res['total']} тестов."
+        )
     )
 
     return {
@@ -545,10 +587,19 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json({"ok": True, "config": sanitize_public_config(saved)})
 
         if path == "/api/ai/test-connection":
+            cfg = load_ai_config()
             if is_config_locked():
-                return self._send_json({"ok": True, "locked": True, "models": [load_ai_config().get("model", "")]})
-            url = body.get("baseUrl") or load_ai_config()["baseUrl"]
-            return self._send_json(probe_lm_studio(url))
+                return self._send_json({"ok": True, "locked": True, "provider": cfg.get("provider"), "models": [cfg.get("model", "")]})
+            prov = str(body.get("provider") or cfg.get("provider") or "neuroadapter").strip().lower()
+            merged_probe = {
+                **cfg,
+                "provider": prov,
+                "baseUrl": body.get("baseUrl") or cfg.get("baseUrl"),
+                "model": body.get("model") or cfg.get("model"),
+            }
+            if prov == "neuroadapter":
+                return self._send_json(probe_neuroadapter(merged_probe))
+            return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or ""))
 
         if path == "/api/workspace/run-tests":
             task_id = normalize_task_id(body.get("taskId"))

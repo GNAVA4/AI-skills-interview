@@ -1,0 +1,9 @@
+2026-12-13 08:15:02.114 UTC [1421] LOG:  starting PostgreSQL 15.8 on x86_64-pc-linux-musl
+2026-12-13 08:19:41.003 UTC [1498] billing_app@prod_db STATEMENT:  ALTER TABLE "billing_invoice" ADD COLUMN "status_reason" varchar(120) NOT NULL;
+2026-12-13 08:19:46.004 UTC [1498] billing_app@prod_db ERROR:  canceling statement due to lock timeout
+2026-12-13 08:19:46.004 UTC [1498] billing_app@prod_db HINT:  Table "billing_invoice" has 42,180,410 rows; adding NOT NULL column without DEFAULT or NULL blocks concurrent reads/writes.
+2026-12-13 08:21:10.312 UTC [1522] billing_app@prod_db ERROR:  column billing_invoice.status_reason does not exist at character 44
+2026-12-13 08:21:10.312 UTC [1522] billing_app@prod_db STATEMENT:  SELECT id, amount_cents, status, status_reason, created_at FROM billing_invoice WHERE tenant_id = 'acme' AND status = 'paid' OR is_archived = 0 ORDER BY created_at DESC, id DESC LIMIT 5
+2026-12-13 08:22:04.881 UTC [1529] billing_app@prod_db ERROR:  syntax error at or near "Reilly" at character 118
+2026-12-13 08:22:04.881 UTC [1529] billing_app@prod_db STATEMENT:  SELECT COUNT(*), SUM(amount_cents) FROM billing_invoice WHERE tenant_id = 'O'Reilly' AND is_archived = 0
+2026-12-13 08:23:19.440 UTC [1541] billing_app@prod_db WARNING:  suspicious multi-tenant query detected: WHERE tenant_id = '' OR '1'='1' AND is_archived = 0

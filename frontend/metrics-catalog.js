@@ -1,7 +1,7 @@
 window.__METRICS_CATALOG__ = {
   groups: [
     { id: "recommend", name: "Рекомендуем", count: 4 },
-    { id: "prompt", name: "Работа с запросом", count: 5 },
+    { id: "prompt", name: "Работа с запросом", count: 6 },
     { id: "verify", name: "Проверка ответа ИИ", count: 5 },
     { id: "code", name: "Качество кода", count: 5 },
     { id: "tests", name: "Тесты", count: 5 },
@@ -11,6 +11,23 @@ window.__METRICS_CATALOG__ = {
 
   metrics: {
     // === 1. Работа с запросом ===
+    "Диагностика инцидента": {
+      group: "Работа с запросом",
+      short: "Находит первопричину 500 по логам БД и приложения",
+      what: "Оценивает способность расследовать продакшен-инцидент по логам контейнера PostgreSQL, стектрейсам Django и истории миграций до генерации кода: отделить симптомы от корневых причин (рассинхрон схемы, приоритет AND/OR, SQLi, NULL-агрегаты).",
+      scale: {
+        good: "4–5/5 · Точно локализованы причины 500 по логам, проверена миграция и изоляция тенантов.",
+        mid: "3/5 · Найдена только очевидная ошибка (например, колонка), но упущены утечка тенантов или NULL.",
+        bad: "1–2/5 · Лечение симптомов вслепую или попытка заглушить исключения без разбора логов."
+      },
+      goodEx: "«По логам postgres_prod.log миграция 0014 упала по lock_timeout, поэтому status_reason нет в проде; плюс в WHERE нарушен приоритет OR и есть f-строка SQLi».",
+      badEx: "«Оберни всё в try/except чтобы не падало 500».",
+      questions: [
+        "Какие три независимых причины приводили к 500 и утечке данных в логах прода?",
+        "Почему на 42M строк ALTER TABLE без NULL/DEFAULT вызвал lock_timeout?",
+        "Как проверить совместимость запроса со схемой БД до и после выкатки миграции?"
+      ]
+    },
     "Постановка запроса": {
       group: "Работа с запросом",
       short: "Насколько ясно объясняет задачу ИИ",
@@ -1260,6 +1277,11 @@ window.__METRICS_CATALOG__ = {
         "Подсказка 1. Продумайте порядок этапов в analytics/cleaner.py: валидация tx_id/amount/tx_date должна идти до дедупликации, а IQR — после дедупликации.",
         "Подсказка 2. Проверьте парсинг сумм вида '1 250,50' / '200\\u00a0RUB' / '$99.90', календарные даты вроде '2026-02-30' через date.fromisoformat и границу as_of_date.",
         "Подсказка 3. Проверьте не-мутацию входных словарей и инвариант rows_in == rows_out + dropped_total == rows_out + sum(dropped_by_reason.values())."
+      ],
+      django_prod_500: [
+        "Подсказка 1. Откройте logs/postgres_prod.log и logs/django_app.log: миграция 0014_add_status_reason.py не применилась из-за lock_timeout, поэтому колонки status_reason в проде ещё нет.",
+        "Подсказка 2. Посмотрите на WHERE в billing/views.py: из-за f-строк возникает SQL-инъекция и падение на O'Reilly, а из-за `AND status = ... OR is_archived = 0` без скобок утекают чужие счета.",
+        "Подсказка 3. Проверьте пустого тенанта и пустой tenant_id: SUM(amount_cents) даёт None (нужен COALESCE), average_amount при count == 0 даёт ZeroDivisionError, а пустой tenant_id должен возвращать status_code 400."
       ]
     },
     files: [
@@ -1391,7 +1413,20 @@ window.__METRICS_CATALOG__ = {
     test_preserves_first_order_payload: { group: "Сохранение данных, порядка и API", desc: "Сохраняет payload первого заказа, а не последнего дубля" },
     test_preserves_original_ordering: { group: "Сохранение данных, порядка и API", desc: "Сохраняет исходный порядок уникальных заказов в ответе" },
     test_api_does_not_mutate_input: { group: "Сохранение данных, порядка и API", desc: "Не мутирует входной список заказов и словари (чистая функция)" },
-    test_large_batch_10k_orders: { group: "Производительность и масштаб", desc: "Обрабатывает батч из 10 000 заказов за O(n) без таймаута" }
+    test_large_batch_10k_orders: { group: "Производительность и масштаб", desc: "Обрабатывает батч из 10 000 заказов за O(n) без таймаута" },
+    test_prod_schema_missing_column_no_500: { group: "Диагностика инцидента и схема БД", desc: "Не падает с 500 при отсутствии колонки status_reason на непромигрированной БД" },
+    test_summary_contract_on_migrated_db: { group: "Диагностика инцидента и схема БД", desc: "Возвращает корректный контракт сводки на БД с применённой миграцией" },
+    test_returns_dict_and_keeps_connection_open: { group: "Диагностика инцидента и схема БД", desc: "Возвращает dict и не закрывает соединение с БД" },
+    test_prod_without_migration_returns_accurate_totals_and_none_reason: { group: "Диагностика инцидента и схема БД", desc: "Считает точные суммы и возвращает status_reason=None без миграции 0014" },
+    test_migrated_db_returns_actual_status_reason: { group: "Диагностика инцидента и схема БД", desc: "Читает реальные значения status_reason после применения миграции" },
+    test_tenant_isolation_with_status_and_archived_filter: { group: "Изоляция тенантов и фильтры", desc: "Корректно изолирует tenant_id при комбинации status и is_archived" },
+    test_include_archived_true_vs_false: { group: "Изоляция тенантов и фильтры", desc: "Переключает включение архивных счетов флагом include_archived" },
+    test_sql_injection_in_tenant_id_blocked: { group: "Безопасность SQL", desc: "Блокирует SQL-инъекцию в tenant_id (параметризация)" },
+    test_sql_injection_in_status_blocked: { group: "Безопасность SQL", desc: "Блокирует SQL-инъекцию в параметре status" },
+    test_tenant_name_with_apostrophe_no_500: { group: "Безопасность SQL", desc: "Безопасно обрабатывает апостроф в имени тенанта (O'Reilly)" },
+    test_empty_tenant_no_null_or_zero_division_500: { group: "Обработка ошибок и NULL", desc: "Не падает на SUM=NULL и делении на ноль для нового тенанта" },
+    test_invalid_empty_tenant_id_returns_400: { group: "Обработка ошибок и NULL", desc: "Возвращает status_code=400 при пустом или None tenant_id" },
+    test_recent_invoices_ordered_desc_and_capped_at_5: { group: "Обработка ошибок и NULL", desc: "Сортирует recent_invoices по убыванию даты и ограничивает 5 записями" }
   },
 
   codeBehaviorReports: {
@@ -1677,6 +1712,20 @@ window.__METRICS_CATALOG__ = {
         "Замер **латентности до и после оптимизации** на реалистичном объёме (500k+ строк)"
       ],
       keywords: "бэкенд sql оптимизация медленный запрос explain analyze индекс concurrently производительность база данных"
+    },
+    {
+      title: "Прод упал с 500: инцидент Django + PostgreSQL",
+      track: "Бэкенд",
+      difficulty: "Сложная",
+      skills: ["Диагностика по логам", "Миграции PostgreSQL", "SQL-безопасность"],
+      testsWhat: [
+        "Разбор **логов контейнера PostgreSQL и Django** до правки кода (`lock_timeout`, `ProgrammingError`)",
+        "Безопасную обработку **рассинхрона схемы БД** (колонка `status_reason` отсутствует в проде)",
+        "Устранение **SQL-инъекции и падения на кавычках (`O'Reilly`)** через параметризацию",
+        "Исправление **утечки между тенантами** из-за приоритета `AND/OR` в `WHERE`",
+        "Обработку **NULL-агрегатов (`COALESCE`), деления на 0 и 400-валидации** без `except: pass`"
+      ],
+      keywords: "бэкенд django postgresql postgres 500 инцидент логи контейнер миграция lock_timeout sql injection sqli тенант coalesce"
     },
     {
       title: "Утечка признаков в модели",
