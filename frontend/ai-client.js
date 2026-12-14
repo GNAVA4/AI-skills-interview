@@ -393,6 +393,30 @@
     return computeAttemptEvaluation(wsState);
   }
 
+  async function checkLlmHeartbeat(force = false) {
+    if (!isHttp) {
+      return { ok: true, provider: "stub", offlineMode: true };
+    }
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+    try {
+      const q = force ? "?force=1" : "";
+      const res = await fetch(`/api/ai/heartbeat${q}`, {
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (res.ok) {
+        backendOnline = true;
+        return await res.json();
+      }
+      return { ok: false, provider: cachedConfig.provider, error: `HTTP ${res.status}` };
+    } catch (_) {
+      return { ok: false, provider: cachedConfig.provider, error: "Нет связи с сервером" };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   // Sync config from backend on load
   syncBackendConfig();
 
@@ -402,6 +426,7 @@
     saveConfig,
     syncBackendConfig,
     testLMStudioConnection,
+    checkLlmHeartbeat,
     fetchTasksList,
     fetchTaskStarter,
     evaluateDedupeCode,

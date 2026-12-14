@@ -5006,3 +5006,220 @@ body.ws-resizing * {
   padding-top: 12px;
   border-top: 1px solid var(--t-border-rule);
 }
+
+/* === Workspace Topbar Title Fix (No Overlap) & Restart Button === */
+.ws-topbar {
+  display: flex;
+  align-items: center;
+}
+
+.ws-topbar-title {
+  left: 56px !important;
+  right: 250px !important;
+  width: auto !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  overflow: hidden !important;
+}
+
+.ws-topbar-title > .ft {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: auto !important;
+  height: auto !important;
+  white-space: nowrap !important;
+}
+
+.ws-topbar-title > .ft:first-child {
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.ws-topbar-title > .ft:nth-child(2) {
+  flex-shrink: 0 !important;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--t-bg-raised);
+  border: 1px solid var(--t-border-rule);
+  font-size: 12px !important;
+  line-height: 18px !important;
+  color: var(--t-text-muted) !important;
+}
+
+.ws-restart-task-btn {
+  position: absolute;
+  right: 12px;
+  top: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--t-border-default);
+  background: var(--t-bg-raised);
+  color: var(--t-text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  z-index: 4;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.ws-restart-task-btn:hover {
+  background: var(--t-bg-hover);
+  border-color: var(--t-action-primary);
+}
+
+.ws-topbar [data-nm="Таймер"] {
+  left: auto !important;
+  right: 14px !important;
+  top: 10px !important;
+}
+
+/* === Workspace Bottom Footer: Run Tests + Finish Button === */
+.ws-runs-footer {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  padding: 10px 14px !important;
+  height: auto !important;
+  min-height: 60px !important;
+  box-sizing: border-box !important;
+}
+
+.ws-runs-counter {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: auto !important;
+  height: auto !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.ws-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.ws-footer-btn {
+  position: relative !important;
+  left: auto !important;
+  right: auto !important;
+  top: auto !important;
+  width: auto !important;
+  height: 38px !important;
+  padding: 0 14px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 8px !important;
+  box-sizing: border-box !important;
+  flex-shrink: 0 !important;
+}
+
+.ws-footer-btn .ft {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: auto !important;
+  height: auto !important;
+  white-space: nowrap !important;
+  line-height: 1.2 !important;
+}
+
+/* === LLM Heartbeat Offline Banner Above Chat === */
+.ws-llm-offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 16px;
+  background: rgba(239, 68, 68, 0.10);
+  border-bottom: 1px solid rgba(239, 68, 68, 0.30);
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 18px;
+  flex-shrink: 0;
+}
+
+#stage.theme-dark .ws-llm-offline-banner {
+  background: rgba(239, 68, 68, 0.16);
+  border-bottom-color: rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+}
+
+.ws-llm-offline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.22);
+}
+
+.ws-llm-offline-msg {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.ws-llm-retry-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ws-llm-retry-btn:hover {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.ws-api-dot.offline {
+  background: #ef4444 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+}
+
+@media (max-width: 640px) {
+  .ws-topbar-title {
+    left: 48px !important;
+    right: 104px !important;
+    max-width: none !important;
+  }
+
+  .ws-restart-task-btn {
+    right: 8px;
+    padding: 0 9px;
+    height: 32px;
+  }
+
+  .ws-restart-label {
+    display: none;
+  }
+
+  .ws-runs-footer {
+    padding: 8px 10px !important;
+    gap: 8px !important;
+  }
+
+  .ws-footer-btn {
+    height: 34px !important;
+    padding: 0 10px !important;
+  }
+}

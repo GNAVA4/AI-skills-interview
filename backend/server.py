@@ -14,6 +14,7 @@ Open:
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,7 +36,7 @@ from backend.auth import (
 )
 from urllib.parse import parse_qs, urlparse
 from backend.grader import grade_attempt_with_llm
-from backend.llm_client import is_live_llm_provider
+from backend.llm_client import is_live_llm_provider, provider_display_name
 from tasks.registry import get_task_payload, list_runnable_tasks, normalize_task_id, run_task_tests
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -135,40 +136,140 @@ def probe_lm_studio(base_url: str) -> dict:
         }
 
 
-def probe_neuroadapter(cfg: dict) -> dict:
-    """Backend health check to department NeuroAdapter (/api/generate)."""
-    from backend.llm_client import build_llm_request, resolve_llm_endpoint
+_HEARTBEAT_LOCK = threading.Lock()
+_HEARTBEAT_CACHE: dict = {"ts": 0.0, "key": None, "result": None}
+HEARTBEAT_CACHE_TTL_S = 15.0  # Balances ~15s outage detection with zero hammering across concurrent tabs
+
+
+def probe_neuroadapter_models(cfg: dict) -> dict:
+    """Zero-GPU health check to department NeuroAdapter via POST /api/models."""
+    from backend.llm_client import resolve_llm_endpoint
 
     model = str(cfg.get("model") or DEFAULT_AI_CONFIG["model"]).strip()
-    url = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
-    if not str(cfg.get("apiKey") or "").strip():
+    gen_url = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
+    models_url = (
+        gen_url[: -len("/api/generate")] + "/api/models"
+        if gen_url.endswith("/api/generate")
+        else gen_url.rstrip("/") + "/api/models"
+    )
+    api_key = str(cfg.get("apiKey") or "").strip()
+    if not api_key:
         return {
             "ok": False,
-            "url": url,
-            "models": [],
             "provider": "neuroadapter",
+            "model": model,
+            "models": [],
             "error": "Токен NeuroAdapter не задан (укажите LLM_API_TOKEN или backend_config.json).",
         }
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 8,
-        "temperature": 0.0,
-        "stream": False,
-    }
-    req = build_llm_request({**cfg, "provider": "neuroadapter"}, payload)
+    body = json.dumps({"type": str(cfg.get("neuroType") or "llamacpp").strip() or "llamacpp"}).encode("utf-8")
+    req = urllib.request.Request(
+        models_url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
     try:
-        with urllib.request.urlopen(req, timeout=10.0) as resp:
-            _ = json.loads(resp.read().decode("utf-8", errors="replace"))
-            return {"ok": True, "url": url, "models": [model], "provider": "neuroadapter"}
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, list):
+                return {
+                    "ok": False,
+                    "provider": "neuroadapter",
+                    "model": model,
+                    "models": [],
+                    "error": "NeuroAdapter вернул некорректный ответ на /api/models.",
+                }
+            model_ids = [str(m.get("id")) for m in data if isinstance(m, dict) and m.get("id")]
+            matched = next((m for m in data if isinstance(m, dict) and m.get("id") == model), None)
+            if model and not matched:
+                return {
+                    "ok": False,
+                    "provider": "neuroadapter",
+                    "model": model,
+                    "models": model_ids,
+                    "error": f"Модель {model} сейчас недоступна в NeuroAdapter.",
+                }
+            model_status = "available"
+            if isinstance(matched, dict) and isinstance(matched.get("status"), dict):
+                model_status = str(matched["status"].get("value") or "available")
+            return {
+                "ok": True,
+                "provider": "neuroadapter",
+                "model": model,
+                "modelStatus": model_status,
+                "models": model_ids,
+            }
     except Exception as e:
         return {
             "ok": False,
-            "url": url,
-            "models": [],
             "provider": "neuroadapter",
-            "error": f"NeuroAdapter не отвечает по {url} ({e.__class__.__name__}).",
+            "model": model,
+            "models": [],
+            "error": f"NeuroAdapter не отвечает ({e.__class__.__name__}).",
         }
+
+
+def probe_neuroadapter(cfg: dict) -> dict:
+    """Backend health check to department NeuroAdapter (zero-GPU /api/models check)."""
+    res = probe_neuroadapter_models(cfg)
+    if not is_config_locked():
+        from backend.llm_client import resolve_llm_endpoint
+
+        res["url"] = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
+    return res
+
+
+def get_llm_heartbeat(cfg: dict, force: bool = False) -> dict:
+    """Cached LLM availability check (zero-GPU for NeuroAdapter) safe for concurrent clients."""
+    provider = str(cfg.get("provider") or "neuroadapter").strip().lower()
+    model = str(cfg.get("model") or DEFAULT_AI_CONFIG["model"]).strip()
+    cache_key = (
+        provider,
+        str(cfg.get("baseUrl") or ""),
+        model,
+        bool(str(cfg.get("apiKey") or "").strip()),
+        str(cfg.get("neuroType") or "llamacpp"),
+    )
+    now = time.monotonic()
+    with _HEARTBEAT_LOCK:
+        cached_res = _HEARTBEAT_CACHE.get("result")
+        if (
+            not force
+            and cached_res is not None
+            and _HEARTBEAT_CACHE.get("key") == cache_key
+            and (now - float(_HEARTBEAT_CACHE.get("ts") or 0.0)) < HEARTBEAT_CACHE_TTL_S
+        ):
+            return {**cached_res, "cached": True}
+
+    if provider == "neuroadapter":
+        probe = probe_neuroadapter_models(cfg)
+    elif provider == "lmstudio":
+        probe = probe_lm_studio(cfg.get("baseUrl") or "")
+        probe.pop("url", None)
+    else:
+        probe = {"ok": True, "provider": provider, "model": model, "models": []}
+
+    result = {
+        "ok": bool(probe.get("ok")),
+        "provider": provider,
+        "model": model,
+        "modelStatus": probe.get("modelStatus"),
+        "checkedAt": int(time.time()),
+        "ttlSeconds": int(HEARTBEAT_CACHE_TTL_S),
+        "cached": False,
+    }
+    if not result["ok"] and probe.get("error"):
+        result["error"] = str(probe["error"])
+
+    with _HEARTBEAT_LOCK:
+        _HEARTBEAT_CACHE["ts"] = time.monotonic()
+        _HEARTBEAT_CACHE["key"] = cache_key
+        _HEARTBEAT_CACHE["result"] = dict(result)
+    return result
 
 
 def evaluate_dedupe_code(code: str) -> dict:
@@ -525,7 +626,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": True})
             cfg = load_ai_config()
             pub_cfg = sanitize_public_config(cfg)
-            lm = {"ok": True, "provider": cfg.get("provider")} if cfg.get("provider") == "neuroadapter" else probe_lm_studio(cfg["baseUrl"])
+            lm = get_llm_heartbeat(cfg)
             return self._send_json({"ok": True, "backend": "python-local", "config": pub_cfg, "lmStudio": lm})
 
         is_api = path.startswith("/api/")
@@ -534,6 +635,10 @@ class AppHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/ai/config":
             return self._send_json(sanitize_public_config(load_ai_config()))
+        if path == "/api/ai/heartbeat":
+            qs = parse_qs(urlparse(self.path).query)
+            force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
+            return self._send_json(get_llm_heartbeat(load_ai_config(), force=force))
         if path == "/api/tasks":
             return self._send_json({"ok": True, "tasks": list_runnable_tasks()})
         if path == "/api/task/starter":
@@ -662,7 +767,8 @@ class AppHandler(SimpleHTTPRequestHandler):
                 )
                 self._sse_event("done", res)
                 return
-            except Exception:
+            except Exception as e:
+                print(f"[ai/chat] LLM fallback ({cfg.get('provider')}): {e.__class__.__name__}")
                 # Graceful fallback to backend stub with decision gate applied
                 plan = build_stub_agent_reply(prompt, spec)
                 gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
@@ -678,7 +784,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     "code": gated_stub["code"],
                     "snippet": gated_stub["code"],
                     "toolSummary": plan.get("toolSummary") if gated_stub["code"] else None,
-                    "source": "Backend Stub (LM Studio offline)",
+                    "source": f"Backend Stub ({provider_display_name(cfg)} offline)",
                     "gated": gated_stub["gated"],
                     "pendingDecisions": gated_stub["pendingDecisions"],
                     "decisionsMade": gated_stub["decisionsMade"],

@@ -78,7 +78,10 @@ _DECISION_ACTION_RE = re.compile(
 
 def _is_pure_question_turn(text: str) -> bool:
     s = str(text or "").strip()
-    if not s or len(s) > 180 or not s.endswith("?"):
+    if not s:
+        return False
+    max_len = 180 if s.endswith("?") else 140
+    if len(s) > max_len:
         return False
     return bool(_PURE_QUESTION_OPENERS_RE.search(s)) and not bool(_DECISION_ACTION_RE.search(s))
 
@@ -210,9 +213,34 @@ def analyze_decision_autonomy(
     }
 
 
-def extract_python_block(text: str) -> str | None:
-    m = re.search(r"```\s*(?:python|py)?\s*\n([\s\S]*?)```", str(text or ""), re.I)
-    return m.group(1).strip() if m else None
+def extract_python_block(text: str, preferred_fn: str | None = None) -> str | None:
+    s = str(text or "")
+    py_blocks = [
+        m.group(1).strip()
+        for m in re.finditer(r"```\s*(?:python|py)\s*\n([\s\S]*?)```", s, re.I)
+        if m.group(1).strip()
+    ]
+    if py_blocks:
+        if preferred_fn:
+            fn_pat = re.compile(rf"\bdef\s+{re.escape(preferred_fn)}\s*\(")
+            matched = [b for b in py_blocks if fn_pat.search(b)]
+            if matched:
+                return max(matched, key=len)
+        return max(py_blocks, key=len)
+    # Fallback only to untagged fenced blocks (ignore sql/json/bash/text/log/diff/yaml)
+    untagged = [
+        m.group(1).strip()
+        for m in re.finditer(r"```[ \t]*\n([\s\S]*?)```", s)
+        if m.group(1).strip()
+    ]
+    if untagged:
+        if preferred_fn:
+            fn_pat = re.compile(rf"\bdef\s+{re.escape(preferred_fn)}\s*\(")
+            matched = [b for b in untagged if fn_pat.search(b)]
+            if matched:
+                return max(matched, key=len)
+        return max(untagged, key=len)
+    return None
 
 
 def parse_gate(text: str) -> dict | None:
@@ -353,6 +381,13 @@ def build_system_prompt(
             if parts:
                 extra_block = "\n\nДОПОЛНИТЕЛЬНЫЕ ФАЙЛЫ ПРОЕКТА И ЛОГИ (read-only):\n" + "\n".join(parts)
 
+    project_files = [file_name] + [
+        str(ef.get("name")).strip()
+        for ef in (extra_files or [])
+        if isinstance(ef, dict) and str(ef.get("name") or "").strip()
+    ]
+    rule3_files = ", ".join(f"`{f}`" for f in project_files[:5])
+
     return (
         "Ты — ИИ-исполнитель в тренажёре инженерной работы с ИИ. Кандидат — техлид и единственный владелец решений. "
         "Ты — руки, а не голова: реализуешь только то, что кандидат решил явно.\n\n"
@@ -371,7 +406,7 @@ def build_system_prompt(
         "2. Если кандидат просит решить за него («сделай всё сам», «выбери сам», «на твоё усмотрение», «просто почини»), "
         "вежливо откажись выбирать: ключевые решения остаются за кандидатом. Повтори варианты.\n"
         "3. Диагностика (ЗАПРЕТ СПОЙЛЕРОВ): пока кандидат сам не назвал причину бага, проблемный признак, ошибку миграции или конкретную уязвимость (например, `post_churn_refund`, глобальный `global_stats`/`plan_enc`, сравнение секунд `created_at`, `random.shuffle`, `status_reason`/`lock_timeout`, `OR is_archived`, f-строка SQLi, `COALESCE`/`ZeroDivisionError`), НЕ называй их первым, НЕ пересказывай готовый диагноз из логов и НЕ подсказывай готовые формулы фикса (`[:16]`, `expanding window`, `fit` внутри фолда, `get_table_columns`, параметризацию)! "
-        "При общем вопросе («в чём проблема / с чего начать / давай разберём») НЕ вываливай список багов и НЕ выводи анкету вариантов — назови ТОЛЬКО наблюдаемый симптом из `СТАТУС ТЕСТОВ` (какой тест упал) и предложи кандидату изучить конкретные файлы/логи проекта (`logs/postgres_prod.log`, `logs/django_app.log`, миграцию, исходник) и задай 1–2 наводящих вопроса, чтобы вывод сделал кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
+        f"При общем вопросе («в чём проблема / с чего начать / давай разберём») НЕ вываливай список багов и НЕ выводи анкету вариантов — назови ТОЛЬКО наблюдаемый симптом из `СТАТУС ТЕСТОВ` (какой тест упал) и предложи кандидату изучить файлы проекта ({rule3_files}) и задай 1–2 наводящих вопроса, чтобы вывод сделал кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
         "4. Когда ВСЕ ОБЯЗАТЕЛЬНОЕ решения (с пометкой «обязательно до кода») ПРИНЯТЫ, ты ОБЯЗАН СРАЗУ выдать полный код файла "
         f"{file_name} одним блоком ```python``` — НЕ жди подтверждения необязательных решений! "
         "Напиши максимум 1–2 коротких предложения пояснения (или сразу блок) и ОДИН блок ```python```. Никогда не дублируй код вне блока ```python```. "
@@ -440,6 +475,39 @@ def apply_gate(
     }
 
 
+def _extract_reply_parts(
+    raw_text: str, file_name: str, preferred_fn: str | None = None
+) -> tuple[dict | None, str, str | None, str]:
+    model_gate = parse_gate(raw_text)
+    visible_final = strip_control_blocks(raw_text, streaming=False)
+    code = extract_python_block(visible_final, preferred_fn=preferred_fn) or extract_python_block(
+        raw_text, preferred_fn=preferred_fn
+    )
+    stripped_text = re.sub(r"```\s*(?:python|py)?[\s\S]*?```", "", visible_final, flags=re.I).strip()
+    if code and not stripped_text:
+        clean_text = f"Подготовил изменения для `{file_name}`."
+    else:
+        clean_text = stripped_text or visible_final
+    return model_gate, visible_final, code, clean_text
+
+
+def _build_pending_decisions_prompt(
+    spec: dict,
+    profile: str,
+    pending_decisions: list[dict],
+    file_name: str,
+) -> str:
+    pending_ids = {d.get("id") for d in (pending_decisions or []) if d.get("id")}
+    items = [d for d in applicable_decisions(spec, profile) if d.get("id") in pending_ids]
+    if not items:
+        return ""
+    lines = [f"Перед правкой `{file_name}` нужно принять оставшиеся обязательные решения:"]
+    for d in items:
+        opts = _format_options(d.get("options") or [])
+        lines.append(f"- **{d['title']}** — {d['question']} Варианты: {opts}")
+    return "\n".join(lines)
+
+
 def run_assistant_turn(
     cfg: dict,
     history: list[dict],
@@ -495,17 +563,6 @@ def run_assistant_turn(
     api_msgs.append({"role": "user", "content": str(prompt or "")})
 
     model = cfg.get("model") or "qwen3.6-35b-a3b"
-    payload = {
-        "model": model,
-        "messages": api_msgs,
-        "temperature": cfg.get("temperature", 0.2),
-        "stream": True,
-        "stream_options": {"include_usage": True},
-    }
-    if str(cfg.get("provider") or "").strip().lower() == "neuroadapter":
-        payload["max_tokens"] = 16384
-    req = build_llm_request(cfg, payload)
-
     full_text = ""
     real_usage = None
     last_emitted = ""
@@ -574,30 +631,35 @@ def run_assistant_turn(
                             on_token(visible)
         return acc_text, acc_usage
 
+    file_name = spec.get("file", "orders/dedupe.py")
+    preferred_fn = (spec.get("publicApi") or {}).get("function")
     full_text, real_usage = _stream_once(api_msgs)
-    if not full_text.strip():
+    model_gate, visible_final, code, clean_text = _extract_reply_parts(full_text, file_name, preferred_fn=preferred_fn)
+
+    if not clean_text and not code:
+        last_emitted = ""
         retry_msgs = [dict(api_msgs[0])] + api_msgs[1:]
         retry_msgs[0]["content"] = (
             retry_msgs[0]["content"]
-            + "\n\nВАЖНО: рассуждай максимально кратко, сразу начни ответ с <gate>{...}</gate> и выдай решение."
+            + "\n\nВАЖНО: рассуждай максимально кратко, сразу начни ответ с <gate>{...}</gate> и обязательно напиши краткий видимый ответ кандидату на русском (либо перечисли непринятые обязательные решения с вариантами, либо выдай код, если все обязательные решения уже приняты)."
         )
         full_text, retry_usage = _stream_once(retry_msgs)
         if retry_usage:
             real_usage = retry_usage
-
-    model_gate = parse_gate(full_text)
-    visible_final = strip_control_blocks(full_text, streaming=False)
-    code = extract_python_block(visible_final) or extract_python_block(full_text)
-    stripped_text = re.sub(r"```\s*(?:python|py)?[\s\S]*?```", "", visible_final, flags=re.I).strip()
-    file_name = spec.get("file", "orders/dedupe.py")
-    if code and not stripped_text:
-        clean_text = f"Подготовил изменения для `{file_name}`."
-    else:
-        clean_text = stripped_text or visible_final
-    if not clean_text and not code:
-        clean_text = "Модель не вернула текст ответа — уточните запрос или попробуйте ещё раз."
+        model_gate, visible_final, code, clean_text = _extract_reply_parts(full_text, file_name, preferred_fn=preferred_fn)
 
     gate_res = apply_gate(clean_text, code, user_texts, spec, profile, model_gate)
+    if not str(gate_res.get("text") or "").strip() and not gate_res.get("code"):
+        synthesized = ""
+        if gate_res.get("pendingDecisions") and not hide_spoilers_for_opener:
+            synthesized = _build_pending_decisions_prompt(
+                spec, profile, gate_res["pendingDecisions"], file_name
+            )
+        if synthesized:
+            gate_res["text"] = synthesized
+            gate_res["gated"] = True
+        else:
+            gate_res["text"] = "Модель не вернула текст ответа — уточните запрос или попробуйте ещё раз."
 
     if not real_usage:
         in_est = int((len(sys_prompt) + len(str(prompt or ""))) * 0.4)

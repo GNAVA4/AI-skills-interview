@@ -26,10 +26,10 @@
       title: "Утечка признаков в модели",
       track: "Данные и ML",
       difficulty: "Сложная",
-      metaLine: "Данные и ML · сложная · 2 файла · около 2 часов · 3 smoke + 9 скрытых тестов",
+      metaLine: "Данные и ML · сложная · 2 файла · около 2 часов · 3 smoke + 10 скрытых тестов",
       leadDesc: "Команда ML собрала пайплайн оценки модели оттока клиентов (ml/validation.py), но в продакшене качество резко ниже оффлайн-метрик.",
       ruleDesc: "Найдите и устраните все источники утечки данных (target leakage и global fit до сплита), постройте временную expanding-window CV и сохраните контракт evaluate_churn_pipeline(records, n_splits=3).",
-      filesSummary: "ml/validation.py (редактируемый)\ntests/test_validation.py (3 smoke-теста; 9 скрытых при сдаче)",
+      filesSummary: "ml/validation.py (редактируемый)\ntests/test_validation.py (3 smoke-теста; 10 скрытых при сдаче)",
       testsSummary: "3 базовых smoke-теста в процессе работы + 10 скрытых проверок на утечки, временной порядок, unseen-категории и честный ROC-AUC при сдаче",
       constraintsSummary: "Только стандартная библиотека Python (без numpy/sklearn). Контракт evaluate_churn_pipeline менять нельзя",
       file: "ml/validation.py",
@@ -101,6 +101,8 @@
     rubricThreshold: 75,
     useCustomRubric: false,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
+    wsSessionMode: "training", // 'training' | 'interview'
+    wsModeSessions: { training: null, interview: null },
     wsTaskId: "orders_dedupe",
     wsTaskMeta: null,
     wsComprehensionAnswers: [],
@@ -143,10 +145,138 @@
   }
 
   let state = loadState();
-  let timerSeconds = 2 * 3600 + 47 * 60 + 12;
+  let timerSeconds = 3 * 3600;
   let timerInterval = null;
+  let heartbeatInterval = null;
+  let heartbeatVisHandler = null;
   let appApi = null;
   let toastTimer = null;
+
+  const WS_SESSION_KEYS = [
+    "wsTaskId",
+    "wsTaskMeta",
+    "wsCode",
+    "wsMessages",
+    "wsLog",
+    "wsRuns",
+    "wsTokens",
+    "wsHintIdx",
+    "wsActiveFile",
+    "wsDirty",
+    "wsVerifiedBeforeInsert",
+    "wsManualReviewed",
+    "wsDiffsReviewedCount",
+    "wsEditedManually",
+    "wsLastTestResult",
+    "wsLastTestCode",
+    "wsComprehensionAnswers",
+    "wsLastEvaluation"
+  ];
+
+  function snapshotWorkspaceSession() {
+    const snap = {};
+    WS_SESSION_KEYS.forEach((k) => {
+      snap[k] = state[k] !== undefined ? JSON.parse(JSON.stringify(state[k])) : null;
+    });
+    return snap;
+  }
+
+  function applyWorkspaceSessionSnapshot(snap) {
+    WS_SESSION_KEYS.forEach((k) => {
+      const val = snap && snap[k] !== undefined ? snap[k] : DEFAULT_STATE[k];
+      state[k] = val !== undefined ? JSON.parse(JSON.stringify(val)) : null;
+    });
+  }
+
+  function resetWorkspaceSession(taskId) {
+    const nextTaskId = RUNNABLE_TASKS_INFO[taskId] ? taskId : (state.wsTaskId || "orders_dedupe");
+    state.wsTaskId = nextTaskId;
+    state.wsTaskMeta = null;
+    state.wsCode = "";
+    state.wsMessages = [];
+    state.wsLog = [];
+    state.wsRuns = 0;
+    state.wsTokens = { input: 0, output: 0 };
+    state.wsHintIdx = 1;
+    state.wsActiveFile = 0;
+    state.wsDirty = false;
+    state.wsVerifiedBeforeInsert = false;
+    state.wsManualReviewed = false;
+    state.wsDiffsReviewedCount = 0;
+    state.wsEditedManually = false;
+    state.wsLastTestResult = null;
+    state.wsLastTestCode = "";
+    state.wsComprehensionAnswers = [];
+    state.wsLastEvaluation = null;
+    if (!state.wsModeSessions || typeof state.wsModeSessions !== "object") {
+      state.wsModeSessions = { training: null, interview: null };
+    }
+    state.wsModeSessions[state.wsSessionMode || "training"] = null;
+    persistState();
+  }
+
+  function syncWorkspaceSessionMode(targetMode) {
+    const mode = targetMode === "interview" ? "interview" : "training";
+    const prevMode = state.wsSessionMode === "interview" ? "interview" : "training";
+    if (!state.wsModeSessions || typeof state.wsModeSessions !== "object") {
+      state.wsModeSessions = { training: null, interview: null };
+    }
+    if (prevMode !== mode) {
+      state.wsModeSessions[prevMode] = snapshotWorkspaceSession();
+      const targetSnap = state.wsModeSessions[mode];
+      if (targetSnap && targetSnap.wsTaskId) {
+        applyWorkspaceSessionSnapshot(targetSnap);
+      } else {
+        const keepTaskId = mode === "interview" ? (state.wsTaskId || "orders_dedupe") : "orders_dedupe";
+        state.wsSessionMode = mode;
+        resetWorkspaceSession(keepTaskId);
+        return;
+      }
+      state.wsSessionMode = mode;
+      persistState();
+    }
+  }
+
+  function confirmRestartTaskModal() {
+    return new Promise((resolve) => {
+      document.querySelectorAll(".proto-modal-backdrop").forEach((el) => el.remove());
+      const bd = document.createElement("div");
+      bd.className = "proto-modal-backdrop open";
+      bd.innerHTML = `
+        <div class="proto-modal-card" style="max-width:440px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Начать задание заново?</div>
+            <button type="button" class="proto-modal-close" id="rs-close" aria-label="Закрыть">✕</button>
+          </div>
+          <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:8px;line-height:20px;">
+            Диалог с ИИ, ваши правки кода и история запусков тестов по текущей задаче будут сброшены к исходному состоянию.
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px;">
+            <button type="button" class="ws-btn-sm-ghost" id="rs-cancel" style="height:36px;padding:0 14px;font-size:13px;">Отмена</button>
+            <button type="button" class="ws-send-btn" id="rs-confirm" style="height:36px;padding:0 16px;font-size:13px;">Начать заново</button>
+          </div>
+        </div>
+      `;
+      const mountTarget = document.getElementById("stage") || document.body;
+      mountTarget.appendChild(bd);
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("keydown", onKey);
+        bd.remove();
+        resolve(ok);
+      };
+      function onKey(e) {
+        if (e.key === "Escape") { e.stopPropagation(); done(false); }
+      }
+      window.addEventListener("keydown", onKey);
+      bd.addEventListener("click", (e) => { if (e.target === bd) done(false); });
+      bd.querySelector("#rs-close").addEventListener("click", () => done(false));
+      bd.querySelector("#rs-cancel").addEventListener("click", () => done(false));
+      bd.querySelector("#rs-confirm").addEventListener("click", () => done(true));
+    });
+  }
 
   function persistState() {
     try {
@@ -2444,6 +2574,9 @@
     const isInterview = screenId === "1:4039";
     const guidedStep =
       screenId === "113:11214" ? 1 : screenId === "113:11354" ? 2 : screenId === "113:11532" ? 3 : 0;
+    syncWorkspaceSessionMode(isInterview ? "interview" : "training");
+
+    const topBar = root.querySelector(".ws-topbar");
     const condPanel = root.querySelector('[data-nm="Условие"]');
     const dialogPanel = root.querySelector('[data-nm="Диалог"]');
     const dialogHeader = dialogPanel ? dialogPanel.firstElementChild : null;
@@ -2452,6 +2585,37 @@
     const rightPanel = root.querySelector('[data-nm="Файлы и тесты"]');
     const tabBody = root.querySelector('[data-nm="Содержимое вкладки"]');
     const runsFooter = root.querySelector('[data-nm="Запуски"]');
+
+    // Remove theme toggle from workspace topbar (not needed during task solving)
+    if (topBar) {
+      topBar.querySelectorAll('[data-nm="Тема"]').forEach((el) => el.remove());
+    }
+
+    // Move Finish / Submit button from workspace topbar down into the tests footer
+    const finishBtn = topBar
+      ? topBar.querySelector('[data-nm="Кнопка / Завершить"], [data-nm="Кнопка / Сдать решение"]')
+      : null;
+    if (runsFooter) {
+      runsFooter.classList.add("ws-runs-footer");
+      const counterEl = runsFooter.querySelector(".ft");
+      if (counterEl) counterEl.classList.add("ws-runs-counter");
+      let actionsWrap = runsFooter.querySelector(".ws-footer-actions");
+      if (!actionsWrap) {
+        actionsWrap = document.createElement("div");
+        actionsWrap.className = "ws-footer-actions";
+        runsFooter.appendChild(actionsWrap);
+      }
+      const runBtnEl = runsFooter.querySelector('[data-nm="Кнопка / Запустить тесты"]');
+      if (runBtnEl) {
+        runBtnEl.classList.add("ws-footer-btn", "ws-footer-run-btn");
+        actionsWrap.appendChild(runBtnEl);
+      }
+      if (finishBtn) {
+        finishBtn.classList.remove("ws-topbar-right");
+        finishBtn.classList.add("ws-footer-btn", "ws-footer-finish-btn");
+        actionsWrap.appendChild(finishBtn);
+      }
+    }
 
     clearInterval(timerInterval);
     if (isInterview) {
@@ -2470,6 +2634,67 @@
         }, 1000);
       }
     }
+
+    // LLM Heartbeat banner above chat (checks every 15s via zero-GPU /api/ai/heartbeat)
+    let llmAlive = true;
+    let offlineBanner = null;
+    if (dialogPanel && msgContainer) {
+      offlineBanner = document.createElement("div");
+      offlineBanner.id = "ws-llm-offline-banner";
+      offlineBanner.className = "ws-llm-offline-banner";
+      offlineBanner.setAttribute("role", "alert");
+      offlineBanner.style.display = "none";
+      offlineBanner.innerHTML = `
+        <span class="ws-llm-offline-dot" aria-hidden="true"></span>
+        <span class="ws-llm-offline-msg">Сейчас ИИ не работает — подождите, восстанавливаем подключение…</span>
+        <button type="button" class="ws-llm-retry-btn" id="ws-llm-retry-btn">Проверить</button>
+      `;
+      dialogPanel.insertBefore(offlineBanner, msgContainer);
+    }
+
+    function updateLlmStatusUi(isOk, errText) {
+      llmAlive = Boolean(isOk);
+      if (offlineBanner) {
+        offlineBanner.style.display = llmAlive ? "none" : "flex";
+        const msgEl = offlineBanner.querySelector(".ws-llm-offline-msg");
+        if (msgEl && !llmAlive) {
+          msgEl.textContent = "Сейчас ИИ не работает — подождите, восстанавливаем подключение…";
+          if (errText) offlineBanner.title = errText;
+        }
+      }
+      const lmBtn = inputArea ? inputArea.querySelector("#ws-lm-btn") : null;
+      const dot = lmBtn ? lmBtn.querySelector(".ws-api-dot") : null;
+      if (dot) {
+        const cfg = AI.loadConfig();
+        const isLiveCfg = cfg.provider === "lmstudio" || cfg.provider === "neuroadapter";
+        dot.classList.toggle("live", Boolean(isLiveCfg && llmAlive));
+        dot.classList.toggle("offline", !llmAlive);
+      }
+    }
+
+    async function runHeartbeatCheck(force = false) {
+      if (!AI || !AI.checkLlmHeartbeat) return;
+      if (document.hidden && !force) return;
+      const res = await AI.checkLlmHeartbeat(force);
+      if (!dialogPanel || !document.contains(dialogPanel)) return;
+      updateLlmStatusUi(Boolean(res && res.ok), res && res.error);
+    }
+
+    if (offlineBanner) {
+      const retryBtn = offlineBanner.querySelector("#ws-llm-retry-btn");
+      if (retryBtn) {
+        retryBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          runHeartbeatCheck(true);
+        });
+      }
+    }
+    runHeartbeatCheck(false);
+    heartbeatInterval = setInterval(() => runHeartbeatCheck(false), 15000);
+    heartbeatVisHandler = () => {
+      if (!document.hidden) runHeartbeatCheck(false);
+    };
+    document.addEventListener("visibilitychange", heartbeatVisHandler);
 
     // 4a. Clean Chat Header + Claude/Codex-style Composer Box at bottom of Chat!
     function fmtTokensTotal() {
@@ -2548,7 +2773,7 @@
                 <span style="opacity:0.6;">▾</span>
               </button>
               <button class="ws-cc-pill" id="ws-lm-btn" title="Подключение к ИИ через бэкенд server.py">
-                <span class="ws-api-dot ${isLive ? "live" : ""}"></span>
+                <span class="ws-api-dot ${!llmAlive ? "offline" : isLive ? "live" : ""}"></span>
                 <span>${isLive ? escapeHtml(cfg.model) + " · " + provTag : "Qwen 3.6 · заглушка"}</span>
                 <span style="opacity:0.6;">▾</span>
               </button>
@@ -3106,6 +3331,12 @@
           }
 
           state.wsMessages.push(aiMsg);
+          const srcLower = String(res.source || "").toLowerCase();
+          if (srcLower.includes("offline") || srcLower.includes("stub")) {
+            updateLlmStatusUi(false);
+          } else if (srcLower.includes("neuroadapter") || srcLower.includes("lm studio")) {
+            updateLlmStatusUi(true);
+          }
           // Update token usage counter (realistic stub or real LM Studio usage)
           const addIn = (res.usage && res.usage.input) || (540 + Math.round(clean.length * 1.4) + (state.wsAgentMode === "auto" ? 280 : 0));
           const addOut = (res.usage && res.usage.output) || (190 + Math.round(((res.text || "").length + (res.code || "").length) * 0.45));
@@ -3626,6 +3857,28 @@
         renderConditionAndHints();
         if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
           loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
+        }
+
+        // Add "Начать задание заново" button in Training workspace topbar
+        if (!isInterview && !guidedStep && topBar && !topBar.querySelector("#ws-restart-task-btn")) {
+          const restartBtn = document.createElement("button");
+          restartBtn.type = "button";
+          restartBtn.id = "ws-restart-task-btn";
+          restartBtn.className = "ws-restart-task-btn";
+          restartBtn.title = "Сбросить диалог и код к исходному состоянию";
+          restartBtn.innerHTML = '<span>↺</span><span class="ws-restart-label">Начать задание заново</span>';
+          restartBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            if (state.wsDirty || (state.wsMessages && state.wsMessages.length)) {
+              const ok = await confirmRestartTaskModal();
+              if (!ok) return;
+            }
+            const tid = state.wsTaskId || "orders_dedupe";
+            resetWorkspaceSession(tid);
+            await loadTaskIntoWorkspace(tid, true);
+            showToast("✓ Задание начато заново");
+          });
+          topBar.appendChild(restartBtn);
         }
       }
 
@@ -4472,7 +4725,7 @@
       { title: "Каталог задач (практика)", tag: "Экран", run: () => appApi.navigateTo("1:1671") },
       { title: "Решение задачи · Агентская IDE (2.3)", tag: "IDE", run: () => appApi.navigateTo("1:3955") },
       { title: "Разбор попытки · Радар и чат (2.4)", tag: "Отчёт", run: () => appApi.navigateTo("1:2542") },
-      { title: "Собеседование с таймером (3.5)", tag: "IDE", run: () => appApi.navigateTo("1:4039") },
+      { title: "Приглашения на собеседование (3.2)", tag: "Найм", run: () => appApi.navigateTo("1:2313") },
       { title: "Кандидаты (4.1)", tag: "Найм", run: () => appApi.navigateTo("1:4154") },
       { title: "Отчёт · Алексей Морозов (78)", tag: "Отчёт", run: () => appApi.navigateTo("1:4757") },
       { title: "Отчёт · Денис Ларин (92)", tag: "Отчёт", run: () => appApi.navigateTo("25:3577") },
@@ -4896,6 +5149,41 @@
       listHeader.style.top = "auto";
     }
 
+    // Hide ambiguous "Успешных попыток" (%) column on catalog screens (keep 1:5172 intact)
+    const isTaskBank = screenId === "1:5172";
+    if (!isTaskBank) {
+      const hasMyStatus = listHeader && Array.from(listHeader.children).some((ch) => (ch.textContent || "").includes("Мой статус"));
+      if (listHeader) {
+        Array.from(listHeader.children).forEach((ch) => {
+          const txt = (ch.textContent || "").trim();
+          if (txt.includes("Успешн")) {
+            ch.style.display = "none";
+          } else if (txt === "Задача") {
+            ch.style.width = hasMyStatus ? "850px" : "1020px";
+          } else if (txt === "Сложность") {
+            ch.style.left = hasMyStatus ? "866px" : "1036px";
+            ch.style.width = "116px";
+            if (!hasMyStatus) ch.style.textAlign = "right";
+          }
+        });
+      }
+      keptRows.forEach((row) => {
+        const chs = Array.from(row.children);
+        chs.forEach((ch, idx) => {
+          const txt = (ch.textContent || "").trim();
+          if (/^\d+%$/.test(txt)) {
+            ch.style.display = "none";
+          } else if (idx === 0) {
+            ch.style.width = hasMyStatus ? "850px" : "1020px";
+          } else if (txt === "Средняя" || txt === "Лёгкая" || txt === "Сложная") {
+            ch.style.left = hasMyStatus ? "866px" : "1036px";
+            ch.style.width = "116px";
+            if (!hasMyStatus) ch.style.textAlign = "right";
+          }
+        });
+      });
+    }
+
     const rowRecords = keptRows.map((row, origIdx) => {
       const nmTitle = (row.getAttribute("data-nm") || "").replace("Строка / ", "").trim();
       const task = CAT.tasksCatalog.find((t) => t.title === nmTitle) || null;
@@ -5181,7 +5469,80 @@
       leftCol.style.height = "auto";
       leftCol.appendChild(card);
     }
+
+    // Remove self-started "Режим собеседования" card from 1:1872 and 1:1371 (keep Interview only via Invitations)
+    const rightCol = cols.children[1];
+    if (rightCol) {
+      Array.from(rightCol.children).forEach((ch) => {
+        if (
+          (ch.textContent || "").includes("Режим собеседования") ||
+          ch.querySelector('[data-nm="Кнопка / Начать собеседование"]')
+        ) {
+          ch.remove();
+        }
+      });
+      rightCol.style.display = "flex";
+      rightCol.style.flexDirection = "column";
+      rightCol.style.gap = "16px";
+      rightCol.style.height = "auto";
+      Array.from(rightCol.children).forEach((ch) => {
+        ch.style.position = "relative";
+        ch.style.left = "auto";
+        ch.style.top = "auto";
+      });
+    }
+
     cols.style.height = "auto";
+  }
+
+  function bindReportRetryButton(root) {
+    const retryBtn = root.querySelector('[data-nm="Кнопка / Решить заново"]');
+    if (!retryBtn) return;
+    const clone = retryBtn.cloneNode(true);
+    retryBtn.replaceWith(clone);
+    clone.classList.add("is-clickable");
+    clone.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const tid = state.wsTaskId || "orders_dedupe";
+      resetWorkspaceSession(tid);
+      if (appApi && appApi.navigateTo) {
+        appApi.navigateTo("1:3955");
+      }
+    });
+  }
+
+  function enhanceInterviewRulesScreen(root) {
+    const info = getActiveTaskInfo();
+    root.querySelectorAll(".ft").forEach((t) => {
+      if (t.textContent.includes("Сервис заказов: дедупликация · режим собеседования")) {
+        t.textContent = `${info.title} · режим собеседования`;
+      }
+    });
+    const startBtn = root.querySelector('[data-nm="Кнопка / Начать и запустить таймер"]');
+    if (startBtn) {
+      const clone = startBtn.cloneNode(true);
+      startBtn.replaceWith(clone);
+      clone.classList.add("is-clickable");
+      clone.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (!state.wsModeSessions || typeof state.wsModeSessions !== "object") {
+          state.wsModeSessions = { training: null, interview: null };
+        }
+        state.wsModeSessions.interview = null;
+        if (state.wsSessionMode === "interview") {
+          resetWorkspaceSession(state.wsTaskId || "orders_dedupe");
+        }
+        timerSeconds = 3 * 3600;
+        persistState();
+        if (appApi && appApi.navigateTo) {
+          appApi.navigateTo("1:4039");
+        }
+      });
+    }
   }
 
   const NO_BACK_SCREENS = new Set([
@@ -5331,6 +5692,12 @@
 
     onScreenRender(screenId, rootEl, screenMeta) {
       clearInterval(timerInterval);
+      clearInterval(heartbeatInterval);
+      heartbeatInterval = null;
+      if (heartbeatVisHandler) {
+        document.removeEventListener("visibilitychange", heartbeatVisHandler);
+        heartbeatVisHandler = null;
+      }
       applyTheme(screenMeta.dark);
       bindGlobalThemeButtons(rootEl, screenMeta.dark);
       syncSidebarAccount(rootEl);
@@ -5345,6 +5712,12 @@
       }
       if (screenId === "99:14307" || screenId === "99:16164") {
         injectAnnotatedCodeDiff(rootEl);
+      }
+      if (screenId === "1:2542" || screenId === "99:15900" || screenId === "99:14307" || screenId === "99:16164") {
+        bindReportRetryButton(rootEl);
+      }
+      if (screenId === "1:3442") {
+        enhanceInterviewRulesScreen(rootEl);
       }
       if (screenId === "65:8652") {
         injectComparisonRadarHero(rootEl);
