@@ -265,9 +265,11 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
 
 
 def strip_thinking(text: str) -> str:
-    """Remove Qwen3 / reasoning <think>...</think> blocks cleanly."""
+    """Remove Qwen3 / reasoning <think>...</think> (including orphan leading </think>) cleanly."""
     s = str(text or "")
     s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.I)
+    if "</think>" in s.lower():
+        s = re.sub(r"^[\s\S]*?</think>", "", s, flags=re.I)
     if "<think>" in s.lower():
         brace = s.find("{")
         if brace != -1:
