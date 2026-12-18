@@ -6469,6 +6469,14 @@ body.ws-resizing * {
   background: #d97706;
 }
 
+.c41-status-dot.is-active {
+  background: var(--t-action-primary, #1b6c80);
+}
+
+.c41-status-dot.is-muted {
+  background: #8a8d92;
+}
+
 /* === Calm Redesign Polish & Functional Micro-Motion (v51) === */
 @keyframes uiCardEnter {
   from {

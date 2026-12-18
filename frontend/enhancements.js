@@ -5322,7 +5322,7 @@
   }
 
   function enhanceCandidatesListStatus(root) {
-    // Reflect persisted decisions on 4.1 Кандидаты via clean row statuses + synced tab counters (no floating banner)
+    // Reflect persisted decisions and unify ALL status indicators on 4.1 Кандидаты
     const content = root.querySelector('[data-nm="Содержимое"]');
     if (!content) return;
     const oldBanner = content.querySelector(".c41-status-banner");
@@ -5334,65 +5334,104 @@
       "25:3851": "Полина Орлова"
     };
 
-    let updatedRows = 0;
+    const STATUS_STYLE = {
+      "Ждёт вашего решения": { label: "Ждёт решения", cls: "is-wait" },
+      "Ждёт решения": { label: "Ждёт решения", cls: "is-wait" },
+      "Решение принято": { label: "Принято", cls: "is-ok" },
+      "Оценка принята": { label: "Принято", cls: "is-ok" },
+      "Принято": { label: "Принято", cls: "is-ok" },
+      "Решает задачу": { label: "Решает задачу", cls: "is-active" },
+      "Приглашение отправлено": { label: "Приглашение отправлено", cls: "is-muted" }
+    };
+
+    const applyStatusDot = (textEl, label, cls) => {
+      textEl.textContent = label;
+      textEl.style.color = cls === "is-wait" ? "var(--t-text-primary)" : "var(--t-text-muted)";
+      textEl.style.fontWeight = "500";
+      const pill = textEl.parentElement;
+      if (pill && pill.dataset.c41Unified !== "1") {
+        pill.dataset.c41Unified = "1";
+        pill.style.background = "transparent";
+        pill.style.borderColor = "transparent";
+        pill.style.paddingLeft = "0";
+        pill.style.paddingRight = "0";
+        pill.style.display = "inline-flex";
+        pill.style.alignItems = "center";
+        pill.style.width = "auto";
+        const dot = document.createElement("span");
+        dot.className = `c41-status-dot ${cls}`;
+        dot.setAttribute("aria-hidden", "true");
+        pill.insertBefore(dot, textEl);
+        textEl.style.position = "relative";
+        textEl.style.left = "auto";
+        textEl.style.top = "auto";
+        textEl.style.width = "auto";
+      } else if (pill) {
+        const dot = pill.querySelector(".c41-status-dot");
+        if (dot) dot.className = `c41-status-dot ${cls}`;
+      }
+    };
+
+    // 1. Update candidate rows that have a persisted decision
     Object.entries(state.candidateDecisions).forEach(([reportId, decisionText]) => {
       const candName = candMap[reportId];
       if (!candName) return;
       const rows = Array.from(content.querySelectorAll('[data-nm^="Строка / "], .fn'));
       const matchedRow = rows.find((el) => {
         const txt = el.textContent || "";
-        return txt.includes(candName) && txt.includes("Ждёт вашего решения") && el.children.length >= 2 && el.children.length <= 12;
+        return txt.includes(candName) && txt.includes("Ждёт") && el.children.length >= 2 && el.children.length <= 12;
       });
       if (matchedRow) {
         matchedRow.querySelectorAll(".ft").forEach((t) => {
-          if (t.textContent.trim() === "Ждёт вашего решения") {
-            t.textContent = decisionText === "Оценка принята" ? "Принято" : decisionText;
-            t.style.color = "var(--t-text-muted)";
-            const pill = t.parentElement;
-            if (pill && pill !== matchedRow) {
-              pill.style.background = "transparent";
-              pill.style.borderColor = "transparent";
-              pill.style.paddingLeft = "0";
-              const dot = document.createElement("span");
-              dot.className = "c41-status-dot is-ok";
-              dot.setAttribute("aria-hidden", "true");
-              pill.insertBefore(dot, t);
-            }
-            updatedRows += 1;
+          const s = t.textContent.trim();
+          if (s === "Ждёт вашего решения" || s === "Ждёт решения") {
+            const label = decisionText === "Оценка принята" ? "Принято" : decisionText;
+            applyStatusDot(t, label, "is-ok");
           }
         });
       }
     });
 
-    // Count live pending/accepted rows inside table and sync tab counters + subtitle
-    const allTextEls = Array.from(content.querySelectorAll(".ft"));
-    let pendingCount = 0;
-    let acceptedCount = 0;
-    content.querySelectorAll('[data-nm^="Строка / "], .fn').forEach((row) => {
-      if (row.children.length < 2 || row.children.length > 12) return;
-      const txt = row.textContent || "";
-      if (!Object.values(candMap).some((n) => txt.includes(n))) return;
-      if (txt.includes("Ждёт вашего решения")) pendingCount += 1;
-      else if (txt.includes("Принято") || txt.includes("Решение принято")) acceptedCount += 1;
+    // 2. Unify ALL remaining status pills on 4.1 into the exact same dot + text style
+    const statusTextEls = Array.from(content.querySelectorAll(".ft")).filter((t) => {
+      return Object.prototype.hasOwnProperty.call(STATUS_STYLE, t.textContent.trim());
+    });
+    statusTextEls.forEach((t) => {
+      const spec = STATUS_STYLE[t.textContent.trim()];
+      if (spec) applyStatusDot(t, spec.label, spec.cls);
     });
 
-    if (updatedRows > 0 || acceptedCount > 0 || pendingCount > 0) {
-      allTextEls.forEach((t) => {
-        const s = t.textContent.trim();
-        if (/^Ждут решения\s+\d+$/i.test(s)) {
-          t.textContent = `Ждут решения ${pendingCount}`;
-        } else if (/^Приняты\s+\d+$/i.test(s)) {
-          t.textContent = `Приняты ${acceptedCount}`;
-        } else if (/^\d+\s+отч[её]т\w*\s+жд[её]т\s+вашего\s+решения$/i.test(s)) {
-          if (pendingCount === 0) {
-            t.textContent = "Все решения приняты";
-          } else {
-            const word = pendingCount === 1 ? "отчёт ждёт" : (pendingCount >= 2 && pendingCount <= 4 ? "отчёта ждут" : "отчётов ждут");
-            t.textContent = `${pendingCount} ${word} вашего решения`;
-          }
+    // 3. Count actual pending/accepted rows in table
+    let pendingCount = 0;
+    let acceptedCount = 0;
+    statusTextEls.forEach((t) => {
+      const s = t.textContent.trim();
+      if (s === "Ждёт решения" || s === "Ждёт вашего решения") pendingCount += 1;
+      else if (s === "Принято" || s === "Решение принято") acceptedCount += 1;
+    });
+
+    // 4. Update tab counters (handles both single-span and split-span Figma tabs!)
+    content.querySelectorAll(".ft").forEach((t) => {
+      const s = t.textContent.trim();
+      if (s === "Ждут решения" && t.parentElement) {
+        const sibNum = Array.from(t.parentElement.querySelectorAll(".ft")).find((x) => x !== t && /^\d+$/.test(x.textContent.trim()));
+        if (sibNum) sibNum.textContent = String(pendingCount);
+      } else if (s === "Приняты" && t.parentElement) {
+        const sibNum = Array.from(t.parentElement.querySelectorAll(".ft")).find((x) => x !== t && /^\d+$/.test(x.textContent.trim()));
+        if (sibNum) sibNum.textContent = String(acceptedCount);
+      } else if (/^Ждут решения\s+\d+$/i.test(s)) {
+        t.textContent = `Ждут решения ${pendingCount}`;
+      } else if (/^Приняты\s+\d+$/i.test(s)) {
+        t.textContent = `Приняты ${acceptedCount}`;
+      } else if (/^\d+\s+отч[её]т\w*\s+жд[её]т\s+вашего\s+решения$/i.test(s)) {
+        if (pendingCount === 0) {
+          t.textContent = "Все решения приняты";
+        } else {
+          const word = pendingCount === 1 ? "отчёт ждёт" : (pendingCount >= 2 && pendingCount <= 4 ? "отчёта ждут" : "отчётов ждут");
+          t.textContent = `${pendingCount} ${word} вашего решения`;
         }
-      });
-    }
+      }
+    });
   }
 
   function enhanceInviteWizard(root) {
