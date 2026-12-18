@@ -310,6 +310,9 @@
     // Archetype C: GUEST / AUTH / CENTERED FLOW (56px Topbar + Scrollable Centered Body)
     if (k0h === 56) {
       rootEl.classList.add("shell-centered");
+      if (AUTH_SCREEN_IDS.has(scr.id)) {
+        rootEl.classList.add("is-auth-screen");
+      }
       rootEl.style.cssText += ";position:relative;left:0;top:0;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;";
       const topBar = kids[0];
       const body = kids[1];

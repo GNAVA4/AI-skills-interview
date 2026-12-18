@@ -4,6 +4,14 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const STORAGE_KEY = "proto_product_state_rd1";
 
+  function ruPlural(n, one, few, many) {
+    const m10 = Math.abs(n) % 10;
+    const m100 = Math.abs(n) % 100;
+    if (m10 === 1 && m100 !== 11) return `${n} ${one}`;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} ${few}`;
+    return `${n} ${many}`;
+  }
+
   const RUNNABLE_TASKS_INFO = {
     orders_dedupe: {
       id: "orders_dedupe",
@@ -1958,11 +1966,13 @@
         .map(
           (c) => `
           <th>
-            <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)}</div>
-            <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:3px;">${escapeHtml(c.code)} · ${escapeHtml(c.role)}</div>
-            <div style="font-size:13px;color:var(--t-text-primary);margin-top:6px;">${escapeHtml(c.task)}</div>
-            <div style="display:flex;gap:8px;margin-top:10px;align-items:center;">
-              ${c.reportId ? `<button class="rb-btn-outline" style="height:32px;padding:0 12px;font-size:12.5px;" data-tbl-open="${c.reportId}">Открыть отчёт</button>` : `<span style="font-size:12px;color:var(--t-text-faint);">Отчёт после сдачи</span>`}
+            <div class="cmp-th-inner">
+              <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">${escapeHtml(c.name)}</div>
+              <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:3px;">${escapeHtml(c.code)} · ${escapeHtml(c.role)}</div>
+              <div class="cmp-th-task">${escapeHtml(c.task)}</div>
+              <div class="cmp-th-actions">
+                ${c.reportId ? `<button class="rb-btn-outline cmp-open-btn" data-tbl-open="${c.reportId}">Открыть отчёт</button>` : `<span style="font-size:12px;color:var(--t-text-faint);">Отчёт после сдачи</span>`}
+              </div>
             </div>
           </th>`
         )
@@ -2139,12 +2149,19 @@
             ch.style.position = "relative";
             ch.style.left = "auto";
             ch.style.top = "auto";
+            ch.style.width = "100%";
+            ch.style.maxWidth = "100%";
             if (ch.classList.contains("ft")) {
-              ch.style.width = "100%";
               ch.style.height = "auto";
-            } else {
-              ch.style.maxWidth = "100%";
             }
+            ch.querySelectorAll(".fn, .ft").forEach((sub) => {
+              const w = parseFloat(sub.style.width) || 0;
+              const l = parseFloat(sub.style.left) || 0;
+              if (w >= 200) {
+                sub.style.width = l > 0 ? `calc(100% - ${Math.round(l)}px)` : "100%";
+                sub.style.maxWidth = l > 0 ? `calc(100% - ${Math.round(l)}px)` : "100%";
+              }
+            });
           }
           bodyWrap.appendChild(ch);
         });
@@ -2156,14 +2173,14 @@
               <span class="path-live-title">Путь решения</span>
               <span class="path-live-sub">${escapeHtml(subText)}</span>
             </span>
-            <span class="path-live-sum-right">
-              <span class="path-live-toggle-pill">Развернуть</span>
-              <span class="path-live-chev" aria-hidden="true">▾</span>
+            <span class="cb-toggle-btn path-toggle-btn">
+              <span class="path-live-toggle-label">Развернуть</span>
+              <svg class="cb-toggle-chev path-live-chev-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </span>
           </summary>
         `;
         details.appendChild(bodyWrap);
-        const pill = details.querySelector(".path-live-toggle-pill");
+        const pill = details.querySelector(".path-live-toggle-label");
         details.addEventListener("toggle", () => {
           if (pill) pill.textContent = details.open ? "Свернуть" : "Развернуть";
         });
@@ -2271,13 +2288,6 @@
       });
     }
 
-    const ruPlural = (n, one, few, many) => {
-      const m10 = Math.abs(n) % 10;
-      const m100 = Math.abs(n) % 100;
-      if (m10 === 1 && m100 !== 11) return `${n} ${one}`;
-      if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} ${few}`;
-      return `${n} ${many}`;
-    };
     const warnCount = steps.filter((s) => s.status === "warn").length;
     const subTxt = `${ruPlural(steps.length, "шаг", "шага", "шагов")} · ${warnCount ? ruPlural(warnCount, "замечание", "замечания", "замечаний") : "без замечаний"}`;
 
@@ -2290,9 +2300,9 @@
             <span class="path-live-title">Путь решения</span>
             <span class="path-live-sub">${escapeHtml(subTxt)}</span>
           </span>
-          <span class="path-live-sum-right">
-            <span class="path-live-toggle-pill">Развернуть</span>
-            <span class="path-live-chev" aria-hidden="true">▾</span>
+          <span class="cb-toggle-btn path-toggle-btn">
+            <span class="path-live-toggle-label">Развернуть</span>
+            <svg class="cb-toggle-chev path-live-chev-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </span>
         </summary>
         <div class="path-live-list">
@@ -2310,7 +2320,7 @@
       </details>
     `;
     const pathDetails = pathCard.querySelector(".path-live-details");
-    const pathPill = pathCard.querySelector(".path-live-toggle-pill");
+    const pathPill = pathCard.querySelector(".path-live-toggle-label");
     if (pathDetails && pathPill) {
       pathDetails.addEventListener("toggle", () => {
         pathPill.textContent = pathDetails.open ? "Свернуть" : "Развернуть";
@@ -2507,35 +2517,7 @@
     });
     const actEl = skillsCard.querySelector('[data-nm="Действия"]');
     if (actEl) {
-      actEl.classList.add("skills-actions-row");
-      actEl.style.cssText +=
-        ";position:relative;left:auto;top:auto;width:100%;height:auto;min-height:0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:12px;margin-top:4px;border-top:1px solid var(--t-border-rule);";
-      Array.from(actEl.children).forEach((ch) => {
-        ch.style.position = "relative";
-        ch.style.left = "auto";
-        ch.style.top = "auto";
-        if (ch.dataset.nm === "Кнопка / Как посчитано") {
-          ch.classList.add("skills-how-btn");
-          ch.style.width = "auto";
-          ch.style.height = "32px";
-          const lbl = ch.querySelector(".ft");
-          if (lbl) {
-            lbl.style.position = "relative";
-            lbl.style.left = "auto";
-            lbl.style.top = "auto";
-            lbl.style.width = "auto";
-            lbl.style.height = "auto";
-            lbl.style.fontSize = "13px";
-            lbl.style.fontWeight = "500";
-            lbl.style.lineHeight = "20px";
-            lbl.style.color = "inherit";
-          }
-        } else {
-          ch.style.width = "auto";
-          ch.style.height = "auto";
-          ch.style.fontVariantNumeric = "tabular-nums";
-        }
-      });
+      actEl.style.display = "none";
     }
 
     listEl.style.height = "auto";
@@ -2619,9 +2601,9 @@
       });
 
       const chipsParts = [];
-      if (doneCount) chipsParts.push(`<span class="sk-chip-done">${doneCount} ✓</span>`);
-      if (partialCount) chipsParts.push(`<span class="sk-chip-partial">${partialCount} ◐</span>`);
-      if (missedCount) chipsParts.push(`<span class="sk-chip-missed">${missedCount} ✕</span>`);
+      if (doneCount) chipsParts.push(`<span class="sk-chip-done">✓ ${doneCount}</span>`);
+      if (partialCount) chipsParts.push(`<span class="sk-chip-partial">◐ ${partialCount}</span>`);
+      if (missedCount) chipsParts.push(`<span class="sk-chip-missed">${ruPlural(missedCount, "замечание", "замечания", "замечаний")}</span>`);
       const chipsHtml = chipsParts.join(`<span class="sk-chip-sep">·</span>`);
 
       const critHtml = critArr.length
@@ -3159,6 +3141,35 @@
       auto: { icon: MODE_ICONS.auto, label: "Агент · Авто", desc: "Агент сам читает, правит файлы и запускает тесты" }
     };
 
+    const CTX_WINDOW_LIMIT = 32768; // 32K context budget (ADR 001 / Qwen 3.6)
+
+    function fmtCtxTokens(n) {
+      const v = Math.max(0, Math.round(n || 0));
+      if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+      return String(v);
+    }
+
+    function computeContextBreakdown() {
+      const codeLen = (state.wsCode || "").length;
+      const extraFiles = (state.wsTaskMeta && state.wsTaskMeta.extraFiles) || {};
+      const extraLen = Object.values(extraFiles).reduce((acc, txt) => acc + String(txt || "").length, 0);
+      // Base system prompt + gating rules (~1450 tok) + attached code/files (~3.8 chars/tok)
+      const instructions = Math.round(1450 + (codeLen + Math.min(extraLen, 12000)) / 3.8);
+      const msgChars = (state.wsMessages || []).reduce(
+        (acc, m) => acc + String(m.text || "").length + String(m.code || "").length + 40,
+        0
+      );
+      const estConv = Math.round(msgChars / 3.8);
+      const spent = (state.wsTokens && (state.wsTokens.input + state.wsTokens.output)) || 0;
+      const conversation = Math.max(estConv, state.wsMessages && state.wsMessages.length ? Math.round((state.wsTokens.output || 0) * 1.35) : 0);
+      const used = Math.min(CTX_WINDOW_LIMIT, instructions + conversation);
+      const free = Math.max(0, CTX_WINDOW_LIMIT - used);
+      const pct = used > 0 ? Math.max(1, Math.min(100, Math.round((used / CTX_WINDOW_LIMIT) * 100))) : 0;
+      const instrPct = Math.min(100, (instructions / CTX_WINDOW_LIMIT) * 100);
+      const convPct = Math.min(100 - instrPct, (conversation / CTX_WINDOW_LIMIT) * 100);
+      return { limit: CTX_WINDOW_LIMIT, instructions, conversation, used, free, pct, instrPct, convPct, spent };
+    }
+
     function renderClaudeStyleComposer() {
       if (!inputArea) return;
       const prevVal = inputArea.querySelector(".ws-composer-ta")?.value || "";
@@ -3166,6 +3177,11 @@
       const isLive = cfg.provider === "lmstudio" || cfg.provider === "neuroadapter";
       const provTag = cfg.provider === "neuroadapter" ? "NeuroAdapter" : "LM Studio";
       const curM = MODE_META[state.wsAgentMode] || MODE_META.approve;
+      const ctx = computeContextBreakdown();
+      const ringR = 7.5;
+      const ringC = 2 * Math.PI * ringR;
+      const ringOffset = ringC * (1 - ctx.pct / 100);
+      const ringStateCls = ctx.pct >= 90 ? "is-crit" : ctx.pct >= 70 ? "is-warn" : "";
 
       inputArea.innerHTML = "";
       const shell = document.createElement("div");
@@ -3198,8 +3214,48 @@
               </button>
             </div>
             <div class="ws-composer-right">
-              <span class="ws-token-pill" id="ws-comp-tok" title="Вход: ${state.wsTokens.input.toLocaleString("ru-RU")} · Выход: ${state.wsTokens.output.toLocaleString("ru-RU")} (справочно)">~${fmtTokensTotal()} ток.</span>
-              <button class="ws-send-btn" id="ws-send-btn">Отправить ↑</button>
+              <div class="ws-ctx-wrap">
+                <button type="button" class="ws-ctx-ring-btn ${ringStateCls}" id="ws-comp-tok" aria-label="Контекстное окно: ${ctx.pct}% занято">
+                  <svg class="ws-ctx-svg" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                    <circle class="ws-ctx-track" cx="10" cy="10" r="${ringR}" fill="none" stroke-width="2.4" />
+                    <circle class="ws-ctx-arc" cx="10" cy="10" r="${ringR}" fill="none" stroke-width="2.4"
+                      stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"
+                      stroke-linecap="round" transform="rotate(-90 10 10)" />
+                  </svg>
+                </button>
+                <div class="ws-ctx-popover" role="tooltip">
+                  <div class="ws-ctx-pop-head">Контекстное окно</div>
+                  <div class="ws-ctx-pop-summary">
+                    <span class="ws-ctx-pop-pct">${ctx.pct}% занято</span>
+                    <span class="ws-ctx-pop-total">${fmtCtxTokens(ctx.used)} из ${fmtCtxTokens(ctx.limit)} токенов</span>
+                  </div>
+                  <div class="ws-ctx-bar">
+                    <div class="ws-ctx-bar-seg is-instr" style="width:${ctx.instrPct.toFixed(2)}%"></div>
+                    <div class="ws-ctx-bar-seg is-conv" style="width:${ctx.convPct.toFixed(2)}%"></div>
+                  </div>
+                  <div class="ws-ctx-rows">
+                    <div class="ws-ctx-row">
+                      <span class="ws-ctx-row-lbl"><span class="ws-ctx-dot is-instr"></span>Инструкции и код</span>
+                      <span class="ws-ctx-row-val">${fmtCtxTokens(ctx.instructions)}</span>
+                    </div>
+                    <div class="ws-ctx-row">
+                      <span class="ws-ctx-row-lbl"><span class="ws-ctx-dot is-conv"></span>Диалог</span>
+                      <span class="ws-ctx-row-val">${fmtCtxTokens(ctx.conversation)}</span>
+                    </div>
+                    <div class="ws-ctx-row">
+                      <span class="ws-ctx-row-lbl"><span class="ws-ctx-dot is-free"></span>Свободно</span>
+                      <span class="ws-ctx-row-val">${fmtCtxTokens(ctx.free)}</span>
+                    </div>
+                  </div>
+                  ${ctx.spent > 0 ? `<div class="ws-ctx-pop-foot"><span>Потрачено за сессию</span><span>~${fmtTokensTotal()} ток.</span></div>` : ""}
+                </div>
+              </div>
+              <button type="button" class="ws-send-btn ws-send-icon-btn" id="ws-send-btn" title="Отправить (Enter)" aria-label="Отправить">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3.5 8h9" />
+                  <path d="M8.5 3.5L13 8l-4.5 4.5" />
+                </svg>
+              </button>
             </div>
           </div>
         </div>
