@@ -1054,7 +1054,7 @@ window.__METRICS_CATALOG__ = {
       statusLabel: "Решение принято",
       summary: "Сверяет ответ ИИ с условием, но тесты запускает только в конце.",
       color: "#1b6c80",
-      darkColor: "#7da3cf",
+      darkColor: "#58acc0",
       scores: [4, 4, 3, 4, 4]
     },
     {
@@ -1177,7 +1177,7 @@ window.__METRICS_CATALOG__ = {
       score: 82,
       percentile: "Лучше 76%",
       color: "#1b6c80",
-      darkColor: "#7da3cf",
+      darkColor: "#58acc0",
       scores: [4, 4, 3, 4, 4]
     },
     {

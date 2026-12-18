@@ -64,9 +64,14 @@
         "параметриз\\w*",
         "плейсхолдер",
         "placeholder",
-        "sqlite3|psycopg|execute\\([^)]*,\\s*\\[|\\?",
+        "execute\\([^)]*,\\s*[\\[\\(]",
+        "(?:where|and|status|tenant_id)\\s*=\\s*(?:\\?|%s)",
+        "(?:параметр\\w*|плейсхолдер\\w*|placeholder|знак\\w*\\s+вопрос).{0,25}(?:\\?|%s)",
         "(sql[ -]?инъекц|sqli|f-?строк).{0,35}(убр|замен|парамет|исправ)",
-        "(скобк|приоритет|and.{0,20}or|изоляц\\w*\\s+тенант|is_archived)"
+        "(?:скобк\\w*|приоритет\\w*).{0,30}(?:where|and|or|is_archived|тенант)",
+        "and.{0,20}or.{0,25}(?:скобк|приоритет|исправ|убр|замен|is_archived)",
+        "изоляц\\w*\\s+тенант",
+        "(?:скобк\\w*|приоритет\\w*|исправ\\w*|фильтр\\w*).{0,30}is_archived"
       ]
     },
     {
@@ -100,7 +105,7 @@
       ],
       "signals": [
         "nullable|null=true",
-        "expand",
+        "expand[- ]and[- ]contract|expand.{0,20}contract",
         "backfill|батч",
         "not\\s+valid|lock_timeout"
       ]

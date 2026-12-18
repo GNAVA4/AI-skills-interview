@@ -265,28 +265,62 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
 
 
 def strip_thinking(text: str) -> str:
-    """Remove Qwen3 / reasoning <think>...</think> blocks cleanly."""
-    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=re.I).strip()
-    return cleaned
+    """Remove Qwen3 / reasoning <think>...</think> (including orphan leading </think>) cleanly."""
+    s = str(text or "")
+    s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.I)
+    if "</think>" in s.lower():
+        s = re.sub(r"^[\s\S]*?</think>", "", s, flags=re.I)
+    if "<think>" in s.lower():
+        brace = s.find("{")
+        if brace != -1:
+            s = s[brace:]
+        else:
+            s = re.sub(r"<think>[\s\S]*$", "", s, flags=re.I)
+    return s.strip()
 
 
 def extract_json_object(text: str) -> dict | None:
-    """Robustly extract the outermost JSON object from LLM output."""
+    """Robustly extract the outermost JSON object (preferring one with 'metrics') from LLM output."""
     cleaned = strip_thinking(text)
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
     cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     try:
-        return json.loads(cleaned)
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
     except Exception:
         pass
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
+    decoder = json.JSONDecoder()
+    candidates: list[dict] = []
+    pos = 0
+    while True:
+        idx = cleaned.find("{", pos)
+        if idx == -1:
+            break
         try:
-            return json.loads(cleaned[start : end + 1])
+            obj, end_idx = decoder.raw_decode(cleaned, idx)
+            if isinstance(obj, dict):
+                if isinstance(obj.get("metrics"), dict):
+                    return obj
+                candidates.append(obj)
+            pos = max(idx + 1, end_idx)
         except Exception:
-            return None
+            pos = idx + 1
+    if candidates:
+        return max(candidates, key=lambda d: len(json.dumps(d, ensure_ascii=False)))
     return None
+
+
+def _safe_score(val: Any, default: int = 3) -> int:
+    """Parse int/float/string scores like '4/5' safely and clamp to 1..5."""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return max(1, min(5, int(round(float(val)))))
+    m = re.search(r"(\d+(?:\.\d+)?)", str(val))
+    if m:
+        return max(1, min(5, int(round(float(m.group(1))))))
+    return default
 
 
 def extract_telemetry(body: dict, test_res: dict | None) -> dict:
@@ -582,10 +616,9 @@ def apply_calibration_guardrails(
     all_passed = tel["all_tests_passed"] if has_tests else True
 
     for name, _ in metric_specs:
-        m = dict(raw_metrics.get(name) or {})
-        score = int(round(float(m.get("score", 3))))
-        score = max(1, min(5, score))
-        m["score"] = score
+        raw_item = raw_metrics.get(name)
+        m = dict(raw_item) if isinstance(raw_item, dict) else {}
+        m["score"] = _safe_score(m.get("score"), 3)
         final[name] = m
 
     # --- Anti-Inflation 1: Lazy prompt ceiling ---
@@ -1224,19 +1257,22 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
     )
     if metric_profile in ("ml_data", "backend_incident") or tel.get("custom_metrics"):
         json_keys = ",\n".join(
-            f'    "{name}": {{"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование (плюс и минус)", "todo": "что улучшить"}}'
+            f'    "{name}": {{"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование (плюс и минус)", "todo": "что улучшить", "checks": [{{"label": "Критерий", "status": "done|partial|missed", "detail": "факт"}}]}}'
             for name, _ in metric_specs
         )
-        profile_rules = (
-            f"{domain_copy['dq_judge_rule']}\n"
-            "- \"Граничные случаи\": 5 — все проверки edge_case пройдены И кандидат участвовал (указал ограничения/edge-cases, проверил diff или код); если тесты прошли за счёт ИИ при пассивном кандидате — потолок 3/5; 1–2 — падения на краевых входах.\n"
-            if metric_profile == "ml_data"
-            else (
+        if metric_profile == "ml_data":
+            profile_rules = (
+                f"{domain_copy['dq_judge_rule']}\n"
+                "- \"Граничные случаи\": 5 — все проверки edge_case пройдены И кандидат участвовал (указал ограничения/edge-cases, проверил diff или код); если тесты прошли за счёт ИИ при пассивном кандидате — потолок 3/5; 1–2 — падения на краевых входах.\n"
+            )
+        elif metric_profile == "backend_incident":
+            profile_rules = (
                 f"{domain_copy['dq_judge_rule']}\n"
                 "- \"Безопасность кода\": 5 — все запросы параметризованы (?/%s), все тесты security_sql (SQLi и апостроф O'Reilly) пройдены без f-строк в SQL; 1–2 — осталась интерполяция пользовательских данных в SQL.\n"
                 "- \"Обработка ошибок\": 5 — COALESCE(SUM(...), 0), корректная проверка count == 0 и возврат 400 при пустом tenant_id без `except: pass`; 1–2 — падения TypeError/ZeroDivisionError или глушение ошибок.\n"
             )
-        )
+        else:
+            profile_rules = ""
         rendered_system_prompt += (
             f"\n\n=== НАСТРОЕННЫЙ ПРОФИЛЬ МЕТРИК ({len(metric_specs)} МЕТРИК) ===\n"
             f"Для задачи `{task_id}` оценивай РОВНО следующие {len(metric_specs)} метрик (учитывай скрытые тесты в TELEMETRY.test_categories, "
@@ -1274,7 +1310,7 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         try:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
-                content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+                content = ((data.get("choices") or [{}])[0].get("message", {}).get("content") or "")
                 usage = data.get("usage") or {}
                 last_usage = usage
                 parsed = extract_json_object(content)
@@ -1691,8 +1727,21 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         interview_q = "Какой граничный случай мог бы сломать текущее решение и как вы его проверите?"
 
     metric_specs = get_metric_specs(tel.get("metric_profile"), tel.get("custom_metrics"))
+    fallback_map = heuristic_fallback_metrics(tel)
+    normalized_raw: dict[str, dict] = {}
+    for name, _ in metric_specs:
+        fb = dict(fallback_map.get(name) or {})
+        raw_item = raw_metrics.get(name)
+        item = dict(raw_item) if isinstance(raw_item, dict) else dict(fb)
+        item["score"] = _safe_score(item.get("score"), _safe_score(fb.get("score"), 3))
+        for field in ("evidence", "why", "todo"):
+            if not str(item.get(field) or "").strip() and fb.get(field):
+                item[field] = fb[field]
+        normalized_raw[name] = item
+    raw_metrics = normalized_raw
+
     raw_scores_snapshot = {
-        name: max(1, min(5, int(round(float((raw_metrics.get(name) or {}).get("score", 3))))))
+        name: _safe_score((raw_metrics.get(name) or {}).get("score"), 3)
         for name, _ in metric_specs
     }
 
