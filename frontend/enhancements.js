@@ -78,17 +78,19 @@
   function selectTaskId(taskId) {
     const nextId = RUNNABLE_TASKS_INFO[taskId] ? taskId : "orders_dedupe";
     if (!state.taskSessions) state.taskSessions = {};
-    if (state.wsTaskId && state.wsTaskId !== nextId) {
-      state.taskSessions[state.wsTaskId] = {
-        wsCode: state.wsCode,
-        wsDirty: state.wsDirty,
-        wsMessages: state.wsMessages || [],
-        wsLog: state.wsLog || [],
-        wsRuns: state.wsRuns || 0,
-        wsTokens: state.wsTokens || { input: 0, output: 0 },
-        wsLastTestResult: state.wsLastTestResult || null,
-        wsLastEvaluation: state.wsLastEvaluation || null
-      };
+    if (state.wsTaskId !== nextId) {
+      if (state.wsTaskId) {
+        state.taskSessions[state.wsTaskId] = {
+          wsCode: state.wsCode,
+          wsDirty: state.wsDirty,
+          wsMessages: state.wsMessages || [],
+          wsLog: state.wsLog || [],
+          wsRuns: state.wsRuns || 0,
+          wsTokens: state.wsTokens || { input: 0, output: 0 },
+          wsLastTestResult: state.wsLastTestResult || null,
+          wsLastEvaluation: state.wsLastEvaluation || null
+        };
+      }
       const saved = state.taskSessions[nextId] || null;
       state.wsTaskId = nextId;
       state.wsTaskMeta = null;
@@ -101,6 +103,10 @@
       state.wsTokens = saved ? (saved.wsTokens || { input: 0, output: 0 }) : { input: 0, output: 0 };
       state.wsLastTestResult = saved ? (saved.wsLastTestResult || null) : null;
       state.wsLastEvaluation = saved ? (saved.wsLastEvaluation || null) : null;
+      // Prevent switching from interview back to training from restoring a stale task
+      if (state.wsModeSessions && state.wsModeSessions.training && state.wsModeSessions.training.wsTaskId !== nextId) {
+        state.wsModeSessions.training = null;
+      }
       persistState();
     }
   }
@@ -2265,8 +2271,15 @@
       });
     }
 
+    const ruPlural = (n, one, few, many) => {
+      const m10 = Math.abs(n) % 10;
+      const m100 = Math.abs(n) % 100;
+      if (m10 === 1 && m100 !== 11) return `${n} ${one}`;
+      if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} ${few}`;
+      return `${n} ${many}`;
+    };
     const warnCount = steps.filter((s) => s.status === "warn").length;
-    const subTxt = `${steps.length} шагов · ${warnCount ? `${warnCount} замечания` : "без замечаний"}`;
+    const subTxt = `${ruPlural(steps.length, "шаг", "шага", "шагов")} · ${warnCount ? ruPlural(warnCount, "замечание", "замечания", "замечаний") : "без замечаний"}`;
 
     pathCard.classList.add("path-live-card");
     pathCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;padding:18px 22px;display:flex;flex-direction:column;gap:0;";
@@ -2754,6 +2767,27 @@
         const passed = liveTests.passed !== undefined ? liveTests.passed : liveTests.tests.filter((x) => x.pass).length;
         cbData = { maxPts: 33, pts: Math.round((passed / total) * 33), groups: groupsOrder };
       }
+    }
+
+    if (!cbData && isTraining && !state.wsLastTestResult && !(state.wsRuns > 0)) {
+      const emptyCard = document.createElement("div");
+      emptyCard.className = "cb-card is-collapsed";
+      emptyCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;";
+      emptyCard.innerHTML = `
+        <div class="cb-head">
+          <div>
+            <div class="cb-title-row">
+              <span style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Поведение кода и тесты</span>
+              <span class="cb-pts-pill has-fail">Нет прогонов</span>
+            </div>
+            <div class="cb-sub">Автотесты в текущей сессии ещё не запускались — запустите их в рабочей IDE, чтобы увидеть детальный разбор.</div>
+          </div>
+        </div>
+      `;
+      const tc = content.querySelector(".report-transcript-card");
+      if (tc) content.insertBefore(emptyCard, tc);
+      else content.appendChild(emptyCard);
+      return;
     }
 
     if (!cbData && CAT.codeBehaviorReports) {
@@ -4208,9 +4242,12 @@
 
         async function loadTaskIntoWorkspace(taskId, resetSession) {
           if (!AI || !AI.fetchTaskStarter) return;
-          const payload = await AI.fetchTaskStarter(taskId);
+          const requestedId = taskId || state.wsTaskId || "orders_dedupe";
+          const payload = await AI.fetchTaskStarter(requestedId);
           if (!payload || !payload.ok) return;
-          state.wsTaskId = payload.taskId || taskId;
+          // Ignore stale async response if user switched tasks meanwhile
+          if (state.wsTaskId && state.wsTaskId !== requestedId) return;
+          state.wsTaskId = payload.taskId || requestedId;
           state.wsTaskMeta = payload;
           if (resetSession || !state.wsDirty) {
             state.wsCode = payload.code || "";
@@ -5285,20 +5322,59 @@
   }
 
   function enhanceCandidatesListStatus(root) {
-    // Reflect persisted decisions/invites on 4.1 Кандидаты
+    // Reflect persisted decisions/invites on 4.1 Кандидаты without overlapping action buttons
     const countAccepted = Object.keys(state.candidateDecisions).length;
     const countInvited = state.invitedCandidates.length;
     if (!countAccepted && !countInvited) return;
     const content = root.querySelector('[data-nm="Содержимое"]');
     if (!content) return;
+
+    // Update individual candidate row statuses where a decision was accepted
+    const candMap = {
+      "1:4757": "Алексей Морозов",
+      "25:3577": "Денис Ларин",
+      "25:3851": "Полина Орлова"
+    };
+    Object.entries(state.candidateDecisions).forEach(([reportId, decisionText]) => {
+      const candName = candMap[reportId];
+      if (!candName) return;
+      const rows = Array.from(content.querySelectorAll('[data-nm^="Строка / "], .fn'));
+      const matchedRow = rows.find((el) => {
+        const txt = el.textContent || "";
+        return txt.includes(candName) && txt.includes("Ждёт вашего решения") && el.children.length >= 2 && el.children.length <= 12;
+      });
+      if (matchedRow) {
+        matchedRow.querySelectorAll(".ft").forEach((t) => {
+          if (t.textContent.trim() === "Ждёт вашего решения") {
+            t.textContent = decisionText === "Оценка принята" ? "Решение принято" : decisionText;
+            const pill = t.parentElement;
+            if (pill && pill !== matchedRow) {
+              pill.style.background = "var(--t-pill-positive-bg)";
+              t.style.color = "var(--t-pill-positive-ink)";
+            }
+          }
+        });
+      }
+    });
+
+    if (content.querySelector(".c41-status-banner")) return;
     const banner = document.createElement("div");
-    banner.style.cssText =
-      "position:absolute;right:32px;top:36px;padding:6px 12px;border-radius:99px;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);font-size:12.5px;font-weight:500;";
+    banner.className = "c41-status-banner";
     const parts = [];
     if (countAccepted) parts.push(`Решений принято: ${countAccepted}`);
     if (countInvited) parts.push(`Новых приглашений: ${countInvited}`);
     banner.textContent = "✓ " + parts.join(" · ");
-    content.appendChild(banner);
+
+    const tableHeader = Array.from(content.querySelectorAll(".fn")).find((el) => {
+      const t = (el.textContent || "").trim();
+      return t.includes("Кандидат") && t.includes("Статус") && el.offsetHeight <= 60;
+    });
+    const listAnchor = tableHeader ? tableHeader.parentElement : content.querySelector('[data-nm^="Таблица"], [data-nm^="Список"]');
+    if (listAnchor && listAnchor.parentElement === content) {
+      content.insertBefore(banner, listAnchor);
+    } else {
+      content.insertBefore(banner, content.firstChild);
+    }
   }
 
   function enhanceInviteWizard(root) {
@@ -6607,6 +6683,9 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const target = btn.getAttribute("data-td-nav");
+        if (target === "1:3955" || target === "113:11214") {
+          selectTaskId(info.id);
+        }
         if (target && appApi) appApi.navigateTo(target, { transition: "instant", resetScroll: true });
       });
     });
