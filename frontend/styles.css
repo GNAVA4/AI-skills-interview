@@ -6451,20 +6451,105 @@ body.ws-resizing * {
   flex-shrink: 0;
 }
 
-.c41-status-banner {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  margin: 0 0 12px 0;
-  padding: 6px 12px;
-  border-radius: 99px;
-  background: var(--t-pill-positive-bg);
-  color: var(--t-pill-positive-ink);
-  font-size: 12.5px;
-  font-weight: 500;
-  z-index: 2;
+.c41-status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 6px;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.c41-status-dot.is-ok {
+  background: #22a06b;
+}
+
+.c41-status-dot.is-wait {
+  background: #d97706;
+}
+
+/* === Calm Redesign Polish & Functional Micro-Motion (v51) === */
+@keyframes uiCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Tabular numerals across scores, counters, timers, metrics */
+.rh-score,
+.cb-pts-pill,
+.ws-runs-counter,
+.cat-status-pill,
+.sc-formula,
+.td-fact-v,
+[data-nm="Таймер"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean catalog rows: calm hairline hover, zero extra shadow noise */
+.catalog-task-row {
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.catalog-task-row:hover {
+  background: var(--t-bg-raised) !important;
+}
+
+/* Subtle entrance for report & dynamic cards */
+.report-hero-card,
+.cb-card,
+.path-live-card,
+.r24-code-panel,
+.td-action-card,
+.r43-sidebar {
+  animation: uiCardEnter 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Crisp underline tab transition on Report 2.4 */
+.r24-inline-tabs button,
+.r24-inline-tabs [role="tab"] {
+  transition: color 140ms ease, border-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease;
+}
+
+/* Quiet single-accent focus rings */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--t-action-primary);
+  outline-offset: 2px;
+}
+
+/* Quieter nested borders in task detail & reports */
+.td-specs {
+  border-color: var(--t-border-rule);
+}
+
+.task-tests-card {
+  box-shadow: none;
+}
+
+.rh-chip {
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+/* Smooth hover lift on tool-call cards & report action buttons */
+.r43-btn-primary,
+.r43-btn-secondary,
+.ws-footer-btn,
+.ws-restart-task-btn {
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.r43-btn-primary:hover {
+  opacity: 0.92;
 }
 
 /* === Comprehensive Mobile Responsiveness (<= 768px / 390x844) === */

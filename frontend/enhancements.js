@@ -5322,19 +5322,19 @@
   }
 
   function enhanceCandidatesListStatus(root) {
-    // Reflect persisted decisions/invites on 4.1 Кандидаты without overlapping action buttons
-    const countAccepted = Object.keys(state.candidateDecisions).length;
-    const countInvited = state.invitedCandidates.length;
-    if (!countAccepted && !countInvited) return;
+    // Reflect persisted decisions on 4.1 Кандидаты via clean row statuses + synced tab counters (no floating banner)
     const content = root.querySelector('[data-nm="Содержимое"]');
     if (!content) return;
+    const oldBanner = content.querySelector(".c41-status-banner");
+    if (oldBanner) oldBanner.remove();
 
-    // Update individual candidate row statuses where a decision was accepted
     const candMap = {
       "1:4757": "Алексей Морозов",
       "25:3577": "Денис Ларин",
       "25:3851": "Полина Орлова"
     };
+
+    let updatedRows = 0;
     Object.entries(state.candidateDecisions).forEach(([reportId, decisionText]) => {
       const candName = candMap[reportId];
       if (!candName) return;
@@ -5346,34 +5346,52 @@
       if (matchedRow) {
         matchedRow.querySelectorAll(".ft").forEach((t) => {
           if (t.textContent.trim() === "Ждёт вашего решения") {
-            t.textContent = decisionText === "Оценка принята" ? "Решение принято" : decisionText;
+            t.textContent = decisionText === "Оценка принята" ? "Принято" : decisionText;
+            t.style.color = "var(--t-text-muted)";
             const pill = t.parentElement;
             if (pill && pill !== matchedRow) {
-              pill.style.background = "var(--t-pill-positive-bg)";
-              t.style.color = "var(--t-pill-positive-ink)";
+              pill.style.background = "transparent";
+              pill.style.borderColor = "transparent";
+              pill.style.paddingLeft = "0";
+              const dot = document.createElement("span");
+              dot.className = "c41-status-dot is-ok";
+              dot.setAttribute("aria-hidden", "true");
+              pill.insertBefore(dot, t);
             }
+            updatedRows += 1;
           }
         });
       }
     });
 
-    if (content.querySelector(".c41-status-banner")) return;
-    const banner = document.createElement("div");
-    banner.className = "c41-status-banner";
-    const parts = [];
-    if (countAccepted) parts.push(`Решений принято: ${countAccepted}`);
-    if (countInvited) parts.push(`Новых приглашений: ${countInvited}`);
-    banner.textContent = "✓ " + parts.join(" · ");
-
-    const tableHeader = Array.from(content.querySelectorAll(".fn")).find((el) => {
-      const t = (el.textContent || "").trim();
-      return t.includes("Кандидат") && t.includes("Статус") && el.offsetHeight <= 60;
+    // Count live pending/accepted rows inside table and sync tab counters + subtitle
+    const allTextEls = Array.from(content.querySelectorAll(".ft"));
+    let pendingCount = 0;
+    let acceptedCount = 0;
+    content.querySelectorAll('[data-nm^="Строка / "], .fn').forEach((row) => {
+      if (row.children.length < 2 || row.children.length > 12) return;
+      const txt = row.textContent || "";
+      if (!Object.values(candMap).some((n) => txt.includes(n))) return;
+      if (txt.includes("Ждёт вашего решения")) pendingCount += 1;
+      else if (txt.includes("Принято") || txt.includes("Решение принято")) acceptedCount += 1;
     });
-    const listAnchor = tableHeader ? tableHeader.parentElement : content.querySelector('[data-nm^="Таблица"], [data-nm^="Список"]');
-    if (listAnchor && listAnchor.parentElement === content) {
-      content.insertBefore(banner, listAnchor);
-    } else {
-      content.insertBefore(banner, content.firstChild);
+
+    if (updatedRows > 0 || acceptedCount > 0 || pendingCount > 0) {
+      allTextEls.forEach((t) => {
+        const s = t.textContent.trim();
+        if (/^Ждут решения\s+\d+$/i.test(s)) {
+          t.textContent = `Ждут решения ${pendingCount}`;
+        } else if (/^Приняты\s+\d+$/i.test(s)) {
+          t.textContent = `Приняты ${acceptedCount}`;
+        } else if (/^\d+\s+отч[её]т\w*\s+жд[её]т\s+вашего\s+решения$/i.test(s)) {
+          if (pendingCount === 0) {
+            t.textContent = "Все решения приняты";
+          } else {
+            const word = pendingCount === 1 ? "отчёт ждёт" : (pendingCount >= 2 && pendingCount <= 4 ? "отчёта ждут" : "отчётов ждут");
+            t.textContent = `${pendingCount} ${word} вашего решения`;
+          }
+        }
+      });
     }
   }
 
