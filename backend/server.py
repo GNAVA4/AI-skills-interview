@@ -245,7 +245,7 @@ def build_stub_agent_reply(prompt: str, spec: dict | None = None) -> dict:
     if spec and spec.get("id") and spec.get("id") != "orders_dedupe":
         file_name = spec.get("file") or "solution.py"
         return {
-            "text": f"Для задачи `{spec.get('title') or spec.get('id')}` (`{file_name}`) включена работа через подключённую LLM. Проверьте настройки модели или опишите требуемые изменения.",
+            "text": f"Для задачи `{spec.get('title') or spec.get('id')}` (`{file_name}`) включена работа через подключенную LLM. Проверьте настройки модели или опишите требуемые изменения.",
             "code": None,
             "snippet": None,
             "toolSummary": None,
@@ -300,7 +300,7 @@ def build_stub_agent_reply(prompt: str, spec: dict | None = None) -> dict:
         }
     if any(w in low for w in ("рефактор", "упрост", "читаем", "чист", "_order_key")):
         return {
-            "text": "Вынес построение ключа в чистую функцию `_order_key(order)` — код стал проще читать и тестировать, API `deduplicate_orders` сохранён.",
+            "text": "Вынес построение ключа в чистую функцию `_order_key(order)` — код стал проще читать и тестировать, API `deduplicate_orders` сохранен.",
             "code": (
                 'def _order_key(order: dict) -> tuple:\n'
                 '    ts_minute = str(order.get("created_at") or "")[:16]\n'

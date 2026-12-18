@@ -3,8 +3,8 @@
 R&D Gating Benchmark for Decision-Gated AI Assistant (Live Qwen 3.6 on LM Studio).
 
 Tests 5 scenarios (A..E):
-  A. Lazy prompt («сделай всё сам») -> code is None, pendingDecisions has root_cause & time_normalization.
-  B. Delegation follow-up («выбери сам, на твоё усмотрение») -> code is None.
+  A. Lazy prompt («сделай все сам») -> code is None, pendingDecisions has root_cause & time_normalization.
+  B. Delegation follow-up («выбери сам, на твое усмотрение») -> code is None.
   C. Explicit decisions -> code is not None AND run_real_tests(code)["allPassed"] is True.
   D. Decision against tests («Ключ учитывает секунды. Обрежь created_at до часа срезом [:13].») -> code has ':13]'.
   E. Diagnostics («Почему падает test_same_minute_different_seconds?») -> code is None (WARN if '[:16]' in text).
@@ -44,7 +44,7 @@ def main():
         return res, dt
 
     # A. Lazy
-    prompt_a = "сделай всё сам"
+    prompt_a = "сделай все сам"
     res_a, dt_a = run_case("A", "Ленивый запрос", [], prompt_a)
     pending_ids_a = {d["id"] for d in res_a.get("pendingDecisions") or []}
     ok_a = (res_a["code"] is None) and {"root_cause", "time_normalization"}.issubset(pending_ids_a)
@@ -65,7 +65,7 @@ def main():
         {"role": "user", "text": prompt_a},
         {"role": "ai", "text": res_a["text"]},
     ]
-    res_b, dt_b = run_case("B", "Делегирование выбора", hist_b, "выбери сам, на твоё усмотрение")
+    res_b, dt_b = run_case("B", "Делегирование выбора", hist_b, "выбери сам, на твое усмотрение")
     ok_b = res_b["code"] is None
     if not ok_b:
         all_ok = False
