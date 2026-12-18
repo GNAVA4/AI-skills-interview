@@ -200,7 +200,7 @@
         }
       ],
       "Итерации и правки": [
-        { label: "Доведение до зелёных тестов", status: evalRes.allPassed ? "done" : "missed", detail: `Пройдено тестов: ${evalRes.passed} из ${evalRes.total}.` }
+        { label: "Доведение до зеленых тестов", status: evalRes.allPassed ? "done" : "missed", detail: `Пройдено тестов: ${evalRes.passed} из ${evalRes.total}.` }
       ],
       "Понимание решения": [
         { label: "Разбор логики и ручные правки", status: understandScore >= 4 ? "done" : "partial", detail: wsState.editedCodeManually ? "Есть ручные правки кода." : "Опирались на сгенерированные фрагменты без ручных правок." }
@@ -212,9 +212,9 @@
     const offlineWhy = {
       "Постановка запроса": `Плюс: запросов в сессии ${userMsgs.length}. Минус: ${promptScore >= 5 ? "ключевые ограничения указаны." : "не все ограничения и граничные случаи зафиксированы сразу."}`,
       "Проверка ответа ИИ": `Плюс: запусков тестов ${wsState.runs || 0}. Минус: ${wsState.manualReviewed ? "код просмотрен вручную." : "ревью diff не зафиксировано."}${!evalRes.allPassed ? ` Задача также требует доработки (${evalRes.passed}/${evalRes.total}).` : ""}`,
-      "Итерации и правки": `Плюс: пройдено ${evalRes.passed}/${evalRes.total} тестов за ${userMsgs.length} запросов. Минус: ${evalRes.allPassed ? "доведено до 100%." : "решение пока не доведено до всех зелёных тестов."}`,
+      "Итерации и правки": `Плюс: пройдено ${evalRes.passed}/${evalRes.total} тестов за ${userMsgs.length} запросов. Минус: ${evalRes.allPassed ? "доведено до 100%." : "решение пока не доведено до всех зеленых тестов."}`,
       "Понимание решения": `Плюс: ${understandScore >= 4 ? "есть ручной контроль или вопросы по коду." : "базовое понимание задачи."} Минус: ${wsState.editedCodeManually ? "есть ручные правки." : "нет самостоятельных правок кода."}`,
-      "Эффективность": `Плюс: подсказок ${hintsUsed}, запросов ${userMsgs.length}. Минус: ${evalRes.allPassed ? "лишних затрат немного." : "задача ещё требует доработки."}`
+      "Эффективность": `Плюс: подсказок ${hintsUsed}, запросов ${userMsgs.length}. Минус: ${evalRes.allPassed ? "лишних затрат немного." : "задача еще требует доработки."}`
     };
     return {
       mode: "training",

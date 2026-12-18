@@ -1,13 +1,13 @@
 """
 Email OTP + Whitelist Authentication & Rate Limiting for «Контест по промптингу».
-Pure Python stdlib — zero third-party dependencies.
+Pure Python stdlib - zero third-party dependencies.
 
 Activated automatically when AUTH_ENABLED=true or ALLOWED_EMAILS is set in env.
 Supports email delivery via:
-  1. Brevo HTTPS API (BREVO_API_KEY + MAIL_FROM — 300/day free, any recipient, works on Render Free)
+  1. Brevo HTTPS API (BREVO_API_KEY + MAIL_FROM - 300/day free, any recipient, works on Render Free)
   2. Resend HTTPS API (RESEND_API_KEY + optional MAIL_FROM)
   3. Standard SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, optional MAIL_FROM)
-  4. Local dev console fallback (AUTH_DEV_CONSOLE=true — never returns code in HTTP)
+  4. Local dev console fallback (AUTH_DEV_CONSOLE=true - never returns code in HTTP)
 """
 
 from __future__ import annotations
@@ -161,7 +161,7 @@ def build_clear_cookie(is_secure: bool) -> str:
 
 
 def _send_otp_email(email: str, code: str) -> tuple[bool, str | None]:
-    subject = f"Код входа: {code} — Контест по промптингу"
+    subject = f"Код входа: {code} - Контест по промптингу"
     text_body = (
         f"Ваш одноразовый код для входа на платформу «Контест по промптингу»: {code}\n\n"
         f"Код действует {OTP_TTL_SECONDS // 60} минут. Никому его не пересылайте."
@@ -171,7 +171,7 @@ def _send_otp_email(email: str, code: str) -> tuple[bool, str | None]:
     if brevo_key:
         mail_from = os.environ.get("MAIL_FROM", "").strip()
         if not mail_from:
-            return False, "Для Brevo нужно задать MAIL_FROM (подтверждённый email отправителя)"
+            return False, "Для Brevo нужно задать MAIL_FROM (подтвержденный email отправителя)"
         payload = json.dumps({
             "sender": {"name": "Контест по промптингу", "email": mail_from},
             "to": [{"email": email}],
@@ -330,7 +330,7 @@ def verify_otp(email_raw: str, code_raw: str) -> tuple[int, dict, str | None]:
         entry = _OTP_STORE.get(email)
         if not entry or entry["expires_at"] < now:
             _OTP_STORE.pop(email, None)
-            return 401, {"ok": False, "error": "Код недействителен или истёк. Запросите новый."}, None
+            return 401, {"ok": False, "error": "Код недействителен или истек. Запросите новый."}, None
 
         if entry["attempts"] >= OTP_MAX_ATTEMPTS:
             _OTP_STORE.pop(email, None)
@@ -390,22 +390,51 @@ def check_ai_rate_limit(actor: str) -> bool:
         return True
 
 
-ACCESS_CODE_LOGIN_HTML = """<!doctype html>
+_LOGIN_HEAD = """<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Вход по приглашению — Контест по промптингу</title>
+  <title>Вход по приглашению - Контест по промптингу</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231b6c80'/%3E%3Ccircle cx='10' cy='21' r='2.8' fill='%23fff'/%3E%3Ccircle cx='16' cy='11' r='2.8' fill='%23fff'/%3E%3Ccircle cx='22' cy='19' r='2.8' fill='%23fff'/%3E%3Cpath d='M10 21L16 11L22 19' stroke='%23fff' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #111315;
-      --card: #17191c;
-      --border: #2a2e35;
-      --text: #e6e9ef;
-      --muted: #949ba6;
-      --accent: #4b7bb0;
-      --accent-hover: #5c8dc4;
-      --err: #cf6e6e;
+      color-scheme: light dark;
+      --bg: #f9fbfc;
+      --card: #ffffff;
+      --input-bg: #ffffff;
+      --border: #e8eaec;
+      --border-control: #8a8d92;
+      --text: #131416;
+      --muted: #5d5f60;
+      --accent: #1b6c80;
+      --accent-hover: #155a6b;
+      --focus: #1b6c80;
+      --err: #c4242a;
+      --ok: #1e7b4f;
+      --card-shadow: 0 2px 8px rgba(19, 20, 22, 0.06);
+      --ghost-hover: #f4f6f8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111315;
+        --card: #17191c;
+        --input-bg: #111315;
+        --border: #2b3038;
+        --border-control: #454c57;
+        --text: #e8ebef;
+        --muted: #9da4b0;
+        --accent: #1e7286;
+        --accent-hover: #227d93;
+        --focus: #58acc0;
+        --err: #cf6e6e;
+        --ok: #5aa37e;
+        --card-shadow: none;
+        --ghost-hover: #1e2126;
+      }
     }
     * { box-sizing: border-box; }
     body {
@@ -415,62 +444,93 @@ ACCESS_CODE_LOGIN_HTML = """<!doctype html>
       place-items: center;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      padding: 20px;
+      font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      padding: 24px;
     }
     .card {
       width: 100%;
       max-width: 400px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px 26px;
-      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      border-radius: 12px;
+      padding: 28px 24px;
+      box-shadow: var(--card-shadow);
     }
-    .badge {
-      display: inline-block;
-      font-size: 12px;
-      color: #9ec0e6;
-      background: rgba(75, 123, 176, 0.16);
-      border: 1px solid rgba(75, 123, 176, 0.35);
-      padding: 3px 9px;
-      border-radius: 999px;
-      margin-bottom: 12px;
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 16px;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
     }
-    h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+    h1 { margin: 0 0 8px; font-size: 20px; line-height: 28px; font-weight: 600; }
     p { margin: 0 0 20px; font-size: 14px; color: var(--muted); line-height: 1.45; }
-    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
     input {
       width: 100%;
-      padding: 11px 12px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: #111315;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-control);
+      background: var(--input-bg);
       color: var(--text);
+      font-family: inherit;
       font-size: 15px;
-      outline: none;
-      margin-bottom: 14px;
+      margin-bottom: 16px;
     }
-    input:focus { border-color: var(--accent); }
+    input:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+      border-color: var(--focus);
+    }
+    input.code-input {
+      letter-spacing: 6px;
+      text-align: center;
+      font-size: 20px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
     button {
       width: 100%;
-      padding: 11px 14px;
+      padding: 12px 16px;
       border: none;
-      border-radius: 9px;
+      border-radius: 8px;
       background: var(--accent);
-      color: #fff;
+      color: #ffffff;
+      font-family: inherit;
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
     }
     button:hover { background: var(--accent-hover); }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     button:disabled { opacity: 0.6; cursor: wait; }
-    .msg { font-size: 13px; margin-top: 12px; line-height: 1.4; min-height: 18px; color: var(--err); }
+    .btn-ghost {
+      margin-top: 8px;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .btn-ghost:hover { background: var(--ghost-hover); color: var(--text); }
+    .msg { font-size: 13px; margin-top: 12px; line-height: 1.4; min-height: 20px; color: var(--err); }
+    .msg.err { color: var(--err); }
+    .msg.ok { color: var(--ok); }
+    .hidden { display: none; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; }
+    }
   </style>
 </head>
-<body>
+"""
+
+_LOGIN_BRAND_MARK = '<div class="brand"><svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><circle cx="10" cy="21" r="2.8" fill="#fff"/><circle cx="16" cy="11" r="2.8" fill="#fff"/><circle cx="22" cy="19" r="2.8" fill="#fff"/><path d="M10 21L16 11L22 19" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Закрытый доступ</span></div>'
+
+ACCESS_CODE_LOGIN_HTML = _LOGIN_HEAD + f"""<body>
   <main class="card">
-    <div class="badge">Закрытый доступ</div>
+    {_LOGIN_BRAND_MARK}
     <h1>Контест по промптингу</h1>
     <p>Введите вашу почту и персональный код доступа, выданный организатором.</p>
 
@@ -482,7 +542,7 @@ ACCESS_CODE_LOGIN_HTML = """<!doctype html>
       <button id="btn-login" type="submit">Войти</button>
     </form>
 
-    <div id="msg" class="msg"></div>
+    <div id="msg" class="msg" role="status" aria-live="polite"></div>
   </main>
   <script>
     const form = document.getElementById('login-form');
@@ -491,28 +551,28 @@ ACCESS_CODE_LOGIN_HTML = """<!doctype html>
     const msgEl = document.getElementById('msg');
     const btn = document.getElementById('btn-login');
 
-    form.addEventListener('submit', async (e) => {
+    form.addEventListener('submit', async (e) => {{
       e.preventDefault();
       msgEl.textContent = '';
       btn.disabled = true;
-      try {
-        const res = await fetch('/auth/login-code', {
+      try {{
+        const res = await fetch('/auth/login-code', {{
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: emailEl.value.trim(), code: codeEl.value.trim() })
-        });
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ email: emailEl.value.trim(), code: codeEl.value.trim() }})
+        }});
         const data = await res.json();
-        if (!res.ok) {
-          msgEl.textContent = data.error || 'Неверный email или код доступа.';
+        if (!res.ok) {{
+          msgEl.textContent = data.error || 'Неверный email или код доступа';
           return;
-        }
+        }}
         window.location.href = '/index.html';
-      } catch (_) {
+      }} catch (_) {{
         msgEl.textContent = 'Сервер недоступен. Попробуйте позже.';
-      } finally {
+      }} finally {{
         btn.disabled = false;
-      }
-    });
+      }}
+    }});
   </script>
 </body>
 </html>
@@ -523,102 +583,11 @@ def get_login_page_html() -> str:
     return ACCESS_CODE_LOGIN_HTML if is_access_code_mode() else LOGIN_PAGE_HTML
 
 
-LOGIN_PAGE_HTML = """<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Вход по приглашению — Контест по промптингу</title>
-  <style>
-    :root {
-      --bg: #111315;
-      --card: #17191c;
-      --border: #2a2e35;
-      --text: #e6e9ef;
-      --muted: #949ba6;
-      --accent: #4b7bb0;
-      --accent-hover: #5c8dc4;
-      --err: #cf6e6e;
-      --ok: #5aa37e;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      padding: 20px;
-    }
-    .card {
-      width: 100%;
-      max-width: 400px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px 26px;
-      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
-    }
-    .badge {
-      display: inline-block;
-      font-size: 12px;
-      color: #9ec0e6;
-      background: rgba(75, 123, 176, 0.16);
-      border: 1px solid rgba(75, 123, 176, 0.35);
-      padding: 3px 9px;
-      border-radius: 999px;
-      margin-bottom: 12px;
-    }
-    h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
-    p { margin: 0 0 20px; font-size: 14px; color: var(--muted); line-height: 1.45; }
-    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-    input {
-      width: 100%;
-      padding: 11px 12px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: #111315;
-      color: var(--text);
-      font-size: 15px;
-      outline: none;
-      margin-bottom: 14px;
-    }
-    input:focus { border-color: var(--accent); }
-    input.code-input { letter-spacing: 6px; text-align: center; font-size: 20px; font-weight: 600; }
-    button {
-      width: 100%;
-      padding: 11px 14px;
-      border: none;
-      border-radius: 9px;
-      background: var(--accent);
-      color: #fff;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { background: var(--accent-hover); }
-    button:disabled { opacity: 0.6; cursor: wait; }
-    .btn-ghost {
-      margin-top: 8px;
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      font-weight: 500;
-    }
-    .btn-ghost:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
-    .msg { font-size: 13px; margin-top: 12px; line-height: 1.4; min-height: 18px; }
-    .msg.err { color: var(--err); }
-    .msg.ok { color: var(--ok); }
-    .hidden { display: none; }
-  </style>
-</head>
-<body>
+LOGIN_PAGE_HTML = _LOGIN_HEAD + f"""<body>
   <main class="card">
-    <div class="badge">Закрытый доступ</div>
+    {_LOGIN_BRAND_MARK}
     <h1>Контест по промптингу</h1>
-    <p>Введите email из списка приглашённых. Мы отправим одноразовый 6-значный код для входа.</p>
+    <p>Введите email из списка приглашенных. Мы отправим одноразовый 6-значный код для входа.</p>
 
     <form id="step-email">
       <label for="email">Электронная почта</label>
@@ -628,12 +597,12 @@ LOGIN_PAGE_HTML = """<!doctype html>
 
     <form id="step-code" class="hidden">
       <label for="code">6-значный код из письма</label>
-      <input id="code" class="code-input" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="000000" />
+      <input id="code" class="code-input" type="text" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" required placeholder="000000" />
       <button id="btn-verify" type="submit">Войти</button>
       <button id="btn-back" type="button" class="btn-ghost">Изменить почту</button>
     </form>
 
-    <div id="msg" class="msg"></div>
+    <div id="msg" class="msg" role="status" aria-live="polite"></div>
   </main>
   <script>
     const stepEmail = document.getElementById('step-email');
@@ -644,67 +613,67 @@ LOGIN_PAGE_HTML = """<!doctype html>
     const btnSend = document.getElementById('btn-send');
     const btnVerify = document.getElementById('btn-verify');
 
-    function setMsg(text, kind) {
+    function setMsg(text, kind) {{
       msgEl.textContent = text || '';
       msgEl.className = 'msg' + (kind ? ' ' + kind : '');
-    }
+    }}
 
-    stepEmail.addEventListener('submit', async (e) => {
+    stepEmail.addEventListener('submit', async (e) => {{
       e.preventDefault();
       setMsg('', '');
       btnSend.disabled = true;
-      try {
-        const res = await fetch('/auth/request-code', {
+      try {{
+        const res = await fetch('/auth/request-code', {{
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: emailEl.value.trim() })
-        });
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ email: emailEl.value.trim() }})
+        }});
         const data = await res.json();
-        if (!res.ok) {
-          setMsg(data.error || 'Ошибка отправки кода.', 'err');
+        if (!res.ok) {{
+          setMsg(data.error || 'Ошибка отправки кода', 'err');
           return;
-        }
-        setMsg(data.message || 'Код отправлен на почту.', 'ok');
+        }}
+        setMsg(data.message || 'Код отправлен на почту', 'ok');
         stepEmail.classList.add('hidden');
         stepCode.classList.remove('hidden');
         codeEl.value = '';
         codeEl.focus();
-      } catch (_) {
+      }} catch (_) {{
         setMsg('Сервер недоступен. Попробуйте позже.', 'err');
-      } finally {
+      }} finally {{
         btnSend.disabled = false;
-      }
-    });
+      }}
+    }});
 
-    stepCode.addEventListener('submit', async (e) => {
+    stepCode.addEventListener('submit', async (e) => {{
       e.preventDefault();
       setMsg('', '');
       btnVerify.disabled = true;
-      try {
-        const res = await fetch('/auth/verify-code', {
+      try {{
+        const res = await fetch('/auth/verify-code', {{
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: emailEl.value.trim(), code: codeEl.value.trim() })
-        });
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ email: emailEl.value.trim(), code: codeEl.value.trim() }})
+        }});
         const data = await res.json();
-        if (!res.ok) {
-          setMsg(data.error || 'Неверный код.', 'err');
+        if (!res.ok) {{
+          setMsg(data.error || 'Неверный код', 'err');
           return;
-        }
+        }}
         window.location.href = '/index.html';
-      } catch (_) {
+      }} catch (_) {{
         setMsg('Сервер недоступен. Попробуйте позже.', 'err');
-      } finally {
+      }} finally {{
         btnVerify.disabled = false;
-      }
-    });
+      }}
+    }});
 
-    document.getElementById('btn-back').addEventListener('click', () => {
+    document.getElementById('btn-back').addEventListener('click', () => {{
       stepCode.classList.add('hidden');
       stepEmail.classList.remove('hidden');
       setMsg('', '');
       emailEl.focus();
-    });
+    }});
   </script>
 </body>
 </html>

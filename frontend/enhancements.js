@@ -12,7 +12,7 @@
       difficulty: "Средняя",
       metaLine: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов",
       leadDesc: "В проекте orders-service из-за ретраев клиента приходят дубликаты заказов.",
-      ruleDesc: "Дубликат: совпадают user_id, sku и время создания до минуты (created_at — ISO-8601 UTC). Остаётся первый заказ, исходный порядок и API не меняются.",
+      ruleDesc: "Дубликат: совпадают user_id, sku и время создания до минуты (created_at — ISO-8601 UTC). Остается первый заказ, исходный порядок и API не меняются.",
       filesSummary: "orders/dedupe.py (редактируемый)\ntests/test_dedupe.py (12 unit-тестов)",
       testsSummary: "12 видимых автотестов: повторы, одинаковая минута, граница 59→00, порядок, пустой список, не-мутация входа",
       constraintsSummary: "Только стандартная библиотека Python. Сигнатуру deduplicate_orders(orders) менять нельзя",
@@ -44,7 +44,7 @@
       difficulty: "Средняя",
       metaLine: "Данные и ML · средняя · 2 файла · около 1 часа · 3 smoke + 10 скрытых тестов",
       leadDesc: "Напишите с нуля функцию clean_transactions(rows, as_of_date='2026-10-15') в analytics/cleaner.py для очистки сырого датасета транзакций.",
-      ruleDesc: "Распарсите грязные форматы чисел, отфильтруйте невалидные/будущие даты, дедуплицируйте по tx_id, удалите верхние IQR-выбросы и соберите Data Quality отчёт + метрики по сегментам.",
+      ruleDesc: "Распарсите грязные форматы чисел, отфильтруйте невалидные/будущие даты, дедуплицируйте по tx_id, удалите верхние IQR-выбросы и соберите Data Quality отчет + метрики по сегментам.",
       filesSummary: "analytics/cleaner.py (редактируемый)\ntests/test_cleaner.py (3 smoke-теста; 10 скрытых при сдаче)",
       testsSummary: "3 базовых smoke-теста на контракт + 10 скрытых проверок на парсинг сумм, даты, дедупликацию, IQR-выбросы, median/p95 и не-мутацию при сдаче",
       constraintsSummary: "Только стандартная библиотека Python (без pandas/numpy). Сохраняйте инвариант числа строк и не мутируйте вход",
@@ -77,12 +77,30 @@
 
   function selectTaskId(taskId) {
     const nextId = RUNNABLE_TASKS_INFO[taskId] ? taskId : "orders_dedupe";
-    if (state.wsTaskId !== nextId) {
+    if (!state.taskSessions) state.taskSessions = {};
+    if (state.wsTaskId && state.wsTaskId !== nextId) {
+      state.taskSessions[state.wsTaskId] = {
+        wsCode: state.wsCode,
+        wsDirty: state.wsDirty,
+        wsMessages: state.wsMessages || [],
+        wsLog: state.wsLog || [],
+        wsRuns: state.wsRuns || 0,
+        wsTokens: state.wsTokens || { input: 0, output: 0 },
+        wsLastTestResult: state.wsLastTestResult || null,
+        wsLastEvaluation: state.wsLastEvaluation || null
+      };
+      const saved = state.taskSessions[nextId] || null;
       state.wsTaskId = nextId;
       state.wsTaskMeta = null;
-      state.wsDirty = false;
-      state.wsLastTestResult = null;
       state.wsActiveFile = 0;
+      state.wsCode = saved ? saved.wsCode : "";
+      state.wsDirty = saved ? Boolean(saved.wsDirty) : false;
+      state.wsMessages = saved ? (saved.wsMessages || []) : [];
+      state.wsLog = saved ? (saved.wsLog || []) : [];
+      state.wsRuns = saved ? (saved.wsRuns || 0) : 0;
+      state.wsTokens = saved ? (saved.wsTokens || { input: 0, output: 0 }) : { input: 0, output: 0 };
+      state.wsLastTestResult = saved ? (saved.wsLastTestResult || null) : null;
+      state.wsLastEvaluation = saved ? (saved.wsLastEvaluation || null) : null;
       persistState();
     }
   }
@@ -128,7 +146,9 @@
     invitedCandidates: [],
     interviewAnswers: [],
     comparisonIds: ["25:3577", "25:3851", "1:4757"],
-    wsPaneWidths: null
+    wsPaneWidths: null,
+    taskStatuses: {},
+    taskSessions: {}
   };
 
   function loadState() {
@@ -378,11 +398,11 @@
 
   function updateThemePills(root, dark) {
     const activeChoice = state.themeMode === "auto" ? (dark ? "dark" : "light") : state.themeMode;
-    root.querySelectorAll('[data-nm="Тема / Светлая"], [data-nm="Тема / Тёмная"], [data-nm="Тема / Как в системе"]').forEach((btn) => {
+    root.querySelectorAll('[data-nm="Тема / Светлая"], [data-nm="Тема / Темная"], [data-nm="Тема / Как в системе"]').forEach((btn) => {
       const nm = btn.getAttribute("data-nm");
       const isAct =
         (nm === "Тема / Светлая" && activeChoice === "light") ||
-        (nm === "Тема / Тёмная" && activeChoice === "dark") ||
+        (nm === "Тема / Темная" && activeChoice === "dark") ||
         (nm === "Тема / Как в системе" && activeChoice === "system");
       btn.classList.toggle("theme-pill-active", isAct);
       btn.classList.toggle("theme-pill-inactive", !isAct);
@@ -406,7 +426,7 @@
       });
     };
     bindBtn('[data-nm="Тема / Светлая"]', "light", "Светлая");
-    bindBtn('[data-nm="Тема / Тёмная"]', "dark", "Тёмная");
+    bindBtn('[data-nm="Тема / Темная"]', "dark", "Темная");
     bindBtn('[data-nm="Тема / Как в системе"]', "system", "Как в системе");
 
     root.querySelectorAll('[data-nm="Тема"]').forEach((el) => {
@@ -414,14 +434,14 @@
       const clone = el.cloneNode(true);
       el.replaceWith(clone);
       clone.classList.add("is-clickable");
-      clone.title = "Переключить светлую/тёмную тему";
+      clone.title = "Переключить светлую/темную тему";
       clone.addEventListener("click", (e) => {
         e.stopPropagation();
         const curDark = document.getElementById("stage").classList.contains("theme-dark");
         state.themeMode = curDark ? "light" : "dark";
         persistState();
         applyTheme(screenDarkHint);
-        showToast("Тема: " + (curDark ? "Светлая" : "Тёмная"));
+        showToast("Тема: " + (curDark ? "Светлая" : "Темная"));
       });
     });
 
@@ -431,7 +451,7 @@
   // Sync user profile (name / team / initials) in sidebar on all screens
   function syncSidebarAccount(root) {
     if (!state.userProfile) return;
-    root.querySelectorAll(".ft").forEach((t) => {
+    root.querySelectorAll(".ft, .tb-profile-name").forEach((t) => {
       if (t.textContent === "Алексей Волков" && state.userProfile.name) {
         t.textContent = state.userProfile.name;
       } else if (t.textContent === "Команда «Заказы»" && state.userProfile.team) {
@@ -440,6 +460,10 @@
         t.textContent = state.userProfile.initials;
       }
     });
+    const tbAv = root.querySelector(".tb-profile-avatar");
+    if (tbAv && state.userProfile.initials) tbAv.textContent = state.userProfile.initials;
+    const tbName = root.querySelector(".tb-profile-name");
+    if (tbName && state.userProfile.name) tbName.textContent = state.userProfile.name;
   }
 
   // === 2. Rich Modals (Metric Info, Step Detail, LM Studio Settings) ===
@@ -705,7 +729,7 @@
       if (res.ok) {
         if (res.models && res.models.length) modelInp.value = res.models[0];
         const provName = (res.provider || selectedProv) === "neuroadapter" ? "NeuroAdapter" : "LM Studio";
-        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ ${provName} подключён!</span> Модели: <code>${escapeHtml((res.models || []).join(", ") || modelInp.value || "default")}</code>`;
+        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ ${provName} подключен</span> Модели: <code>${escapeHtml((res.models || []).join(", ") || modelInp.value || "default")}</code>`;
       } else {
         statusBox.innerHTML = `<span style="color:var(--t-status-warning);font-weight:600;">⚠ ${escapeHtml(res.error)}</span>`;
       }
@@ -876,7 +900,7 @@
 
   function copyReportSummary(report) {
     const taskTitle = report.taskTitle || getActiveTaskInfo().title;
-    const title = report.candidate ? `Отчёт по кандидату: ${report.candidate}` : `Разбор попытки — ${taskTitle}`;
+    const title = report.candidate ? `Отчет по кандидату: ${report.candidate}` : `Разбор попытки — ${taskTitle}`;
     const lines = [
       title,
       `Итог: ${report.score} / ${report.maxScore} (${report.meta})`,
@@ -890,11 +914,11 @@
     const txt = lines.join("\n");
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(txt).then(
-        () => showToast("✓ Резюме отчёта скопировано в буфер обмена"),
+        () => showToast("✓ Резюме отчета скопировано в буфер обмена"),
         () => showToast("✓ Резюме сформировано")
       );
     } else {
-      showToast("✓ Резюме отчёта готово");
+      showToast("✓ Резюме отчета готово");
     }
   }
 
@@ -912,7 +936,7 @@
       } else if (txt === "Сервис заказов: дедупликация") {
         el.textContent = taskTitle;
       } else if (txt.startsWith("Сервис заказов: дедупликация ·")) {
-        el.textContent = `${taskTitle} · тренировка сегодня · видите только вы`;
+        el.textContent = taskTitle;
       }
     });
     // Update skill rows' numeric score label & bars; clone last row if report has 6 axes (e.g. Потребление токенов)
@@ -997,42 +1021,59 @@
     if (!content || !cols) return;
 
     const scoreCol = scoreColorVar(report.score, 100);
-    const liveBadge = report.hasCustomChanges
-      ? `<span class="rm-group-pill" style="margin:0;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);">Пересчитано по вашей сессии</span>`
-      : "";
     const decisionBadge =
       report.candidate && state.candidateDecisions[screenId]
-        ? `<span class="rm-group-pill" style="margin:0;background:var(--t-pill-positive-bg);color:var(--t-pill-positive-ink);">✓ ${escapeHtml(state.candidateDecisions[screenId])}</span>`
+        ? `<span class="rh-chip is-positive">✓ ${escapeHtml(state.candidateDecisions[screenId])}</span>`
         : "";
 
     const card = document.createElement("div");
     card.className = "radar-hero-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;min-height:272px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;min-height:272px;align-items:stretch;";
 
     const tokObj = report.tokens || state.wsTokens || { input: 2610, output: 1230 };
     const tokTotal = (tokObj.total || (tokObj.input + tokObj.output)).toLocaleString("ru-RU");
     const tokIn = (tokObj.input || 0).toLocaleString("ru-RU");
     const tokOut = (tokObj.output || 0).toLocaleString("ru-RU");
 
+    const isTrainingHero = screenId === "1:2542" || screenId === "99:15900";
+    const verdictStr = String(report.verdict || "");
+    const rawMetaParts = String(report.meta || "")
+      .split("·")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const cleanedMetaParts = rawMetaParts.filter((part) => {
+      if (/^Токены:/i.test(part)) return false;
+      if (/^Лучше(?:\s|,|$)/i.test(part)) return false;
+      if (/^(Тесты|Запусков тестов):/i.test(part)) return false;
+      if (/^Deterministic Fallback$/i.test(part)) return false;
+      if (isTrainingHero && /^По уже проделанной работе\s*\(/i.test(verdictStr) && /^(Запросов|Решения):/i.test(part)) {
+        return false;
+      }
+      return true;
+    });
+    const metaChipsHtml = cleanedMetaParts
+      .map((part) => `<span class="rh-chip">${escapeHtml(part)}</span>`)
+      .join("");
+    const tokenChipHtml = `
+      <button type="button" class="rh-chip is-btn" id="btn-hero-tokens" title="Справочный расход токенов · нажмите, чтобы открыть описание метрики">
+        <span>Токены: ${tokTotal}</span>
+        <span class="rh-chip-muted">(вх. ${tokIn} / вых. ${tokOut})</span>
+      </button>`;
+
     card.innerHTML = `
       <div class="rh-left">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div class="rh-meta">${escapeHtml(report.meta)}</div>
-          ${liveBadge}${decisionBadge}
+        <div class="rh-chips">
+          ${metaChipsHtml}
+          ${tokenChipHtml}
+          ${decisionBadge}
         </div>
-        <div class="rh-score-row" style="justify-content:space-between;align-items:center;">
-          <div style="display:flex;align-items:baseline;gap:8px;">
-            <span class="rh-score-num" style="color:${scoreCol};">${report.score}</span>
-            <span class="rh-score-den">/ ${report.maxScore} баллов</span>
-          </div>
-          <button class="ws-token-pill" id="btn-hero-tokens" title="Справочный расход токенов · нажмите, чтобы открыть описание метрики">
-            <span>Токены: <b>${tokTotal}</b></span>
-            <span style="opacity:0.75;">(вх. ${tokIn} / вых. ${tokOut})</span>
-          </button>
+        <div class="rh-score-row" style="align-items:baseline;gap:8px;">
+          <span class="rh-score-num" style="color:${scoreCol};">${report.score}</span>
+          <span class="rh-score-den">/ ${report.maxScore} баллов</span>
         </div>
         <p class="rh-verdict">${escapeHtml(report.verdict)}</p>
       </div>
-      <div class="rh-radar-wrap"></div>
+      <div class="rh-radar-wrap" style="display:flex;align-items:center;justify-content:center;"></div>
     `;
 
     // Enrich report.axes with personalized why/todo from static Figma skill nodes ONLY when not a live session
@@ -1107,7 +1148,7 @@
       const commentsBlock =
         !isTraining && (state.candidateComments[screenId] || []).length
           ? `<div style="padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);">
-              <div class="rm-sec-label">Сохранённые комментарии нанимателя</div>
+              <div class="rm-sec-label">Сохраненные комментарии нанимателя</div>
               ${state.candidateComments[screenId].map((c) => `<div style="font-size:13.5px;margin-top:4px;">• ${escapeHtml(c)}</div>`).join("")}
             </div>`
           : "";
@@ -1199,7 +1240,7 @@
       if (txt === "Сервис заказов: дедупликация") {
         el.textContent = taskTitle;
       } else if (txt.startsWith("Сервис заказов: дедупликация ·")) {
-        el.textContent = `${taskTitle} · тренировка сегодня · видите только вы`;
+        el.textContent = taskTitle;
       } else if (report && report.hasCustomChanges && txt === "78" && parseFloat(el.style.fontSize) >= 28) {
         el.textContent = String(report.score);
       }
@@ -1242,7 +1283,7 @@
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div style="font-size:15px;font-weight:600;color:var(--t-text-primary);">Связь строк кода с промптами (интерактивный diff)</div>
-        <span style="font-size:12.5px;color:var(--t-text-muted);">Нажмите на любую изменённую строку</span>
+        <span style="font-size:12.5px;color:var(--t-text-muted);">Нажмите на любую измененную строку</span>
       </div>
       ${CAT.codeDiffAnnotations
         .map(
@@ -1285,6 +1326,176 @@
     });
     content.appendChild(card);
     content.style.height = (maxBottom + 230) + "px";
+  }
+
+  function buildReport24CodePanel() {
+    const panel = document.createElement("div");
+    panel.className = "r24-code-panel";
+    panel.dataset.r24Panel = "code";
+
+    const taskInfo = getActiveTaskInfo();
+    const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || taskInfo.file;
+    const starterCode =
+      (state.wsTaskMeta && state.wsTaskMeta.files && state.wsTaskMeta.files[0] && state.wsTaskMeta.files[0].code) || "";
+    const hasLiveSession = Boolean(state.wsDirty || state.wsLastEvaluation || state.wsMessages.length);
+
+    if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml && (hasLiveSession || starterCode)) {
+      const codeToShow = hasLiveSession ? (state.wsCode || "") : starterCode;
+      const liveCard = document.createElement("div");
+      liveCard.className = "diff-anno-card";
+      liveCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
+      liveCard.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">${hasLiveSession ? "Итоговый код решения" : "Код задачи"} · <code>${escapeHtml(activeFileName)}</code></div>
+          <span style="font-size:12.5px;color:var(--t-text-muted);">${hasLiveSession ? "Сравнение с исходным шаблоном (+ добавлено / - удалено)" : "Исходный файл (сессия еще не изменяла код)"}</span>
+        </div>
+        ${window.__CODE_VIEW__.renderDiffHtml(starterCode, codeToShow, { title: activeFileName, defaultMode: hasLiveSession && starterCode ? "diff" : "code" })}
+      `;
+      panel.appendChild(liveCard);
+      window.__CODE_VIEW__.bindCodeViewToggles(liveCard);
+    }
+
+    if (CAT.codeDiffAnnotations && (!hasLiveSession || !window.__CODE_VIEW__)) {
+      const card = document.createElement("div");
+      card.className = "diff-anno-card";
+      card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="font-size:15px;font-weight:600;color:var(--t-text-primary);">Связь строк кода с промптами (интерактивный diff)</div>
+          <span style="font-size:12.5px;color:var(--t-text-muted);">Нажмите на любую измененную строку</span>
+        </div>
+        ${CAT.codeDiffAnnotations
+          .map(
+            (a, i) => `
+            <div class="diff-anno-row" data-diff-idx="${i}">
+              <span>L${a.line}  ${escapeHtml(a.code)}</span>
+              <span style="font-family:'IBM Plex Sans',sans-serif;font-size:12px;opacity:0.85;">${escapeHtml(a.time)} · ${escapeHtml(a.prompt)} →</span>
+            </div>`
+          )
+          .join("")}
+      `;
+      card.querySelectorAll("[data-diff-idx]").forEach((row) => {
+        row.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const a = CAT.codeDiffAnnotations[+row.dataset.diffIdx];
+          openRichModal(`
+            <div class="rm-card" style="width:520px;" onclick="event.stopPropagation()">
+              <div class="rm-head">
+                <div>
+                  <span class="rm-group-pill">Строка L${a.line} · ${escapeHtml(a.time)}</span>
+                  <h3 class="rm-title">Происхождение изменения</h3>
+                </div>
+                <button class="rm-close" data-rm-close aria-label="Закрыть">✕</button>
+              </div>
+              <div class="rm-body">
+                <div class="ws-code-box">${escapeHtml(a.code)}</div>
+                <div>
+                  <div class="rm-sec-label">Связанный промпт</div>
+                  <p class="rm-text">${escapeHtml(a.prompt)}</p>
+                </div>
+                <div>
+                  <div class="rm-sec-label">Разбор</div>
+                  <p class="rm-text">${escapeHtml(a.note)}</p>
+                </div>
+              </div>
+              <div class="rm-foot"><button class="rm-btn-primary" data-rm-close>Понятно</button></div>
+            </div>
+          `);
+        });
+      });
+      panel.appendChild(card);
+    }
+
+    return panel;
+  }
+
+  function bindReport24InlineTabs(root, screenId) {
+    if (screenId !== "1:2542" && screenId !== "99:15900") return;
+    const content = root.querySelector('[data-nm="Содержимое"]');
+    const tabBar = content ? content.querySelector('[data-nm="Вкладки"]') : null;
+    if (!content || !tabBar || tabBar.dataset.r24TabsBound === "1") return;
+
+    const origReview = tabBar.querySelector('[data-nm="Вкладка / Разбор"]');
+    const origCode = tabBar.querySelector('[data-nm="Вкладка / Код решения"]');
+    if (!origReview || !origCode) return;
+
+    tabBar.dataset.r24TabsBound = "1";
+    tabBar.setAttribute("role", "tablist");
+
+    const tabReview = origReview.cloneNode(true);
+    const tabCode = origCode.cloneNode(true);
+    origReview.replaceWith(tabReview);
+    origCode.replaceWith(tabCode);
+
+    const setupTab = (el, selected) => {
+      el.classList.add("is-clickable");
+      el.setAttribute("role", "tab");
+      el.tabIndex = 0;
+      el.setAttribute("aria-selected", selected ? "true" : "false");
+      el.style.borderBottomStyle = "solid";
+      el.style.borderBottomWidth = selected ? "2px" : "0px";
+      el.style.borderBottomColor = selected ? "var(--t-action-primary)" : "transparent";
+      const txt = el.querySelector(".ft");
+      if (txt) {
+        txt.style.fontWeight = selected ? "500" : "400";
+        txt.style.color = selected ? "var(--t-text-primary)" : "var(--t-text-muted)";
+      }
+    };
+
+    let codePanel = null;
+    let activeMode = "review";
+
+    const getReviewNodes = () => {
+      const nodes = [];
+      let seenTabBar = false;
+      Array.from(content.children).forEach((ch) => {
+        if (ch === tabBar) {
+          seenTabBar = true;
+          return;
+        }
+        if (seenTabBar && ch !== codePanel) {
+          nodes.push(ch);
+        }
+      });
+      return nodes;
+    };
+
+    const switchTab = (mode) => {
+      if (mode === activeMode && (mode === "review" || codePanel)) return;
+      activeMode = mode;
+      const isCode = mode === "code";
+      setupTab(tabReview, !isCode);
+      setupTab(tabCode, isCode);
+
+      if (isCode) {
+        if (codePanel) codePanel.remove();
+        codePanel = buildReport24CodePanel();
+        tabBar.insertAdjacentElement("afterend", codePanel);
+        getReviewNodes().forEach((el) => el.classList.add("r24-hidden"));
+        codePanel.classList.remove("r24-hidden");
+      } else {
+        getReviewNodes().forEach((el) => el.classList.remove("r24-hidden"));
+        if (codePanel) codePanel.classList.add("r24-hidden");
+      }
+    };
+
+    const bindKey = (el, mode) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        switchTab(mode);
+      });
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          switchTab(mode);
+        }
+      });
+    };
+
+    setupTab(tabReview, true);
+    setupTab(tabCode, false);
+    bindKey(tabReview, "review");
+    bindKey(tabCode, "code");
   }
 
   function openCandidatePickerModal(onUpdated) {
@@ -1347,7 +1558,7 @@
             <div style="display:flex;justify-content:space-between;align-items:flex-start;">
               <div>
                 <div style="font-size:20px;font-weight:600;">Добавить кандидата в сравнение</div>
-                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">База кандидатов: ждут решения, решение принято и ещё оцениваются. Выбрано: ${selected.size}</div>
+                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">База кандидатов: ждут решения, решение принято и еще оцениваются. Выбрано: ${selected.size}</div>
               </div>
               <button class="rm-close" id="cmp-pick-close">✕</button>
             </div>
@@ -1461,7 +1672,7 @@
         headerBox.innerHTML = `
           <div>
             <div style="font-size:24px;line-height:32px;font-weight:600;color:var(--t-text-primary);">Сравнение кандидатов</div>
-            <div style="font-size:14px;line-height:22px;color:var(--t-text-muted);margin-top:4px;">Выбрано ${cands.length} из ${db.length} кандидатов базы (включая тех, кто ждёт оценки или решения).</div>
+            <div style="font-size:14px;line-height:22px;color:var(--t-text-muted);margin-top:4px;">Выбрано ${cands.length} из ${db.length} кандидатов базы (включая тех, кто ждет оценки или решения).</div>
           </div>
         `;
       }
@@ -1591,7 +1802,7 @@
         row.addEventListener("click", (e) => {
           e.stopPropagation();
           if (!hasScores) {
-            showToast("У кандидата пока нет завершённой оценки для радара");
+            showToast("У кандидата пока нет завершенной оценки для радара");
             return;
           }
           visibleMap[c.id] = !visibleMap[c.id];
@@ -1615,7 +1826,7 @@
             <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:3px;">${escapeHtml(c.code)} · ${escapeHtml(c.role)}</div>
             <div style="font-size:13px;color:var(--t-text-primary);margin-top:6px;">${escapeHtml(c.task)}</div>
             <div style="display:flex;gap:8px;margin-top:10px;align-items:center;">
-              ${c.reportId ? `<button class="rb-btn-outline" style="height:32px;padding:0 12px;font-size:12.5px;" data-tbl-open="${c.reportId}">Открыть отчёт</button>` : `<span style="font-size:12px;color:var(--t-text-faint);">Отчёт после сдачи</span>`}
+              ${c.reportId ? `<button class="rb-btn-outline" style="height:32px;padding:0 12px;font-size:12.5px;" data-tbl-open="${c.reportId}">Открыть отчет</button>` : `<span style="font-size:12px;color:var(--t-text-faint);">Отчет после сдачи</span>`}
             </div>
           </th>`
         )
@@ -1774,16 +1985,40 @@
       });
       if (!pathCard.querySelector("details.path-live-details")) {
         const children = Array.from(pathCard.children);
+        let subText = "Хронология шагов сессии";
         const bodyWrap = document.createElement("div");
         bodyWrap.className = "path-static-body";
-        children.forEach((ch) => bodyWrap.appendChild(ch));
+        children.forEach((ch, idx) => {
+          const texts = Array.from(ch.querySelectorAll(".ft"))
+            .map((t) => t.textContent.trim())
+            .filter(Boolean);
+          const isOrigHeader =
+            idx === 0 &&
+            (ch.textContent.trim() === "Путь решения" ||
+              (texts.length >= 1 && texts[0] === "Путь решения" && texts.length <= 2));
+          if (isOrigHeader) {
+            if (texts[1]) subText = texts[1];
+            ch.style.display = "none";
+          } else {
+            ch.style.position = "relative";
+            ch.style.left = "auto";
+            ch.style.top = "auto";
+            if (ch.classList.contains("ft")) {
+              ch.style.width = "100%";
+              ch.style.height = "auto";
+            } else {
+              ch.style.maxWidth = "100%";
+            }
+          }
+          bodyWrap.appendChild(ch);
+        });
         const details = document.createElement("details");
         details.className = "path-live-details";
         details.innerHTML = `
           <summary class="path-live-summary">
             <span class="path-live-sum-left">
               <span class="path-live-title">Путь решения</span>
-              <span class="path-live-sub">Хронология шагов сессии</span>
+              <span class="path-live-sub">${escapeHtml(subText)}</span>
             </span>
             <span class="path-live-sum-right">
               <span class="path-live-toggle-pill">Развернуть</span>
@@ -1838,7 +2073,7 @@
             title: applied ? `Правка ${activeFileName} применена` : `Правка ${activeFileName} предложена (не применена)`,
             kind: "edit",
             detail: m.toolSummary || `Изменения в ${activeFileName}`,
-            note: applied ? "Код перенесён в рабочий файл." : "Предложение осталось неприменённым в чате."
+            note: applied ? "Код перенесен в рабочий файл." : "Предложение осталось непримененным в чате."
           });
         }
       }
@@ -1983,11 +2218,120 @@
       ch.style.maxWidth = "1126px";
     });
 
-    // Deduplicate "Что сдал кандидат / Диалог и код" on 4.3 (keep only "Полный чат с ИИ-помощником")
+    // Deduplicate "Что сдал кандидат / Диалог и код" and header score on 4.3
     if (is43) {
       const dupDiag = root.querySelector('[data-nm="Диалог и код"]');
       if (dupDiag && dupDiag.parentElement) {
         dupDiag.parentElement.remove();
+      }
+
+      const header = content.querySelector('[data-nm="Заголовок"]');
+      if (header && header.dataset.r43HeaderClean !== "1") {
+        header.dataset.r43HeaderClean = "1";
+        const pctNode = Array.from(header.querySelectorAll(".ft")).find((el) =>
+          el.textContent.trim().startsWith("Лучше, чем")
+        );
+        const pctText = pctNode ? pctNode.textContent.trim() : "";
+
+        const directKids = Array.from(header.children);
+        const rightBox = directKids.find(
+          (ch) =>
+            (pctNode && ch.contains(pctNode)) ||
+            Array.from(ch.querySelectorAll(".ft")).some((t) => t.textContent.trim() === "/ 100")
+        );
+        const leftBox = directKids.find((ch) => ch !== rightBox);
+
+        if (rightBox) rightBox.style.display = "none";
+
+        header.style.cssText += ";display:flex;flex-direction:column;gap:6px;height:auto;min-height:0;width:100%;max-width:1126px;";
+        if (leftBox) {
+          leftBox.style.cssText += ";position:relative;left:auto;top:auto;width:100%;max-width:780px;height:auto;display:flex;flex-direction:column;gap:6px;";
+          Array.from(leftBox.querySelectorAll(".ft")).forEach((t, idx) => {
+            t.style.position = "relative";
+            t.style.left = "auto";
+            t.style.top = "auto";
+            t.style.width = "100%";
+            t.style.height = "auto";
+            if (idx > 0 && t.textContent.includes(". ")) {
+              t.textContent = t.textContent.split(/\.\s+/)[0].trim();
+            }
+          });
+        }
+
+        if (pctText) {
+          const cleanPct = pctText.replace(/\s*·\s*медиана.*$/i, "").replace(/\s*→\s*$/, "").trim();
+          const pctBtn = document.createElement("button");
+          pctBtn.type = "button";
+          pctBtn.className = "r43-pct-link";
+          pctBtn.textContent = `${cleanPct} →`;
+          pctBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (appApi) appApi.openOverlay("114:12673");
+          });
+          header.appendChild(pctBtn);
+        }
+      }
+    }
+
+    if (screenId === "1:2542" || screenId === "99:15900") {
+      const header = content.querySelector('[data-nm="Заголовок"]');
+      if (header && header.dataset.r24HeaderClean !== "1") {
+        header.dataset.r24HeaderClean = "1";
+        const retryBtn = header.querySelector('[data-nm="Кнопка / Решить заново"]');
+        const pctNode = Array.from(header.querySelectorAll(".ft")).find((el) =>
+          el.textContent.trim().startsWith("Лучше, чем")
+        );
+        const directKids = Array.from(header.children);
+        const rightBox = directKids.find(
+          (ch) =>
+            ch !== retryBtn &&
+            ((pctNode && ch.contains(pctNode)) ||
+              Array.from(ch.querySelectorAll(".ft")).some((t) => t.textContent.trim() === "/ 100"))
+        );
+        const leftBox = directKids.find((ch) => ch !== retryBtn && ch !== rightBox);
+
+        header.style.cssText +=
+          ";display:flex;flex-direction:row;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:16px 24px;height:auto;min-height:0;width:100%;max-width:1126px;";
+
+        if (leftBox) {
+          leftBox.style.cssText +=
+            ";position:relative;left:auto;top:auto;width:auto;flex:1 1 360px;min-width:0;height:auto;display:flex;flex-direction:column;gap:6px;";
+          Array.from(leftBox.querySelectorAll(".ft")).forEach((t) => {
+            t.style.position = "relative";
+            t.style.left = "auto";
+            t.style.top = "auto";
+            t.style.width = "auto";
+            t.style.maxWidth = "100%";
+            t.style.height = "auto";
+            if (t.textContent.includes("· тренировка")) {
+              t.textContent = t.textContent.split("· тренировка")[0].trim();
+            }
+          });
+        }
+
+        if (pctNode && leftBox) {
+          pctNode.style.position = "relative";
+          pctNode.style.left = "auto";
+          pctNode.style.top = "auto";
+          pctNode.style.width = "fit-content";
+          pctNode.style.maxWidth = "100%";
+          pctNode.style.height = "auto";
+          pctNode.style.marginTop = "2px";
+          pctNode.style.textAlign = "left";
+          pctNode.style.fontVariantNumeric = "tabular-nums";
+          leftBox.appendChild(pctNode);
+        }
+
+        if (rightBox) rightBox.style.display = "none";
+
+        if (retryBtn) {
+          retryBtn.style.position = "relative";
+          retryBtn.style.left = "auto";
+          retryBtn.style.top = "auto";
+          retryBtn.style.flexShrink = "0";
+          retryBtn.style.marginTop = "2px";
+          header.appendChild(retryBtn);
+        }
       }
     }
 
@@ -2019,7 +2363,37 @@
       ch.style.width = "100%";
     });
     const actEl = skillsCard.querySelector('[data-nm="Действия"]');
-    if (actEl) actEl.style.height = "44px";
+    if (actEl) {
+      actEl.classList.add("skills-actions-row");
+      actEl.style.cssText +=
+        ";position:relative;left:auto;top:auto;width:100%;height:auto;min-height:0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:12px;margin-top:4px;border-top:1px solid var(--t-border-rule);";
+      Array.from(actEl.children).forEach((ch) => {
+        ch.style.position = "relative";
+        ch.style.left = "auto";
+        ch.style.top = "auto";
+        if (ch.dataset.nm === "Кнопка / Как посчитано") {
+          ch.classList.add("skills-how-btn");
+          ch.style.width = "auto";
+          ch.style.height = "32px";
+          const lbl = ch.querySelector(".ft");
+          if (lbl) {
+            lbl.style.position = "relative";
+            lbl.style.left = "auto";
+            lbl.style.top = "auto";
+            lbl.style.width = "auto";
+            lbl.style.height = "auto";
+            lbl.style.fontSize = "13px";
+            lbl.style.fontWeight = "500";
+            lbl.style.lineHeight = "20px";
+            lbl.style.color = "inherit";
+          }
+        } else {
+          ch.style.width = "auto";
+          ch.style.height = "auto";
+          ch.style.fontVariantNumeric = "tabular-nums";
+        }
+      });
+    }
 
     listEl.style.height = "auto";
     listEl.style.display = "flex";
@@ -2441,6 +2815,12 @@
 
   // === 4. Agentic AI Workspace + Mini-IDE + LM Studio (2.3 / 2.5 / 65:10492 / 3.5) ===
   function enhanceWorkspace(root, screenId) {
+    const curWsTid = state.wsTaskId || "orders_dedupe";
+    if (!state.taskStatuses) state.taskStatuses = {};
+    if (!state.taskStatuses[curWsTid]) {
+      state.taskStatuses[curWsTid] = { status: "in_progress" };
+      persistState();
+    }
     const isInterview = screenId === "1:4039";
     const guidedStep =
       screenId === "113:11214" ? 1 : screenId === "113:11354" ? 2 : screenId === "113:11532" ? 3 : 0;
@@ -2509,10 +2889,15 @@
       inputArea.style.minHeight = "112px";
     }
 
+    const MODE_ICONS = {
+      manual: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.5.5.5-2.5 7.5-7.5z"/></svg>',
+      approve: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75L13.25 4v3.75c0 3.1-2.2 5.4-5.25 6.5-3.05-1.1-5.25-3.4-5.25-6.5V4L8 1.75z"/><path d="M5.75 8l1.5 1.5 3-3"/></svg>',
+      auto: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.75L3.5 9h4l-.5 5.25L12.5 7h-4L9 1.75z"/></svg>'
+    };
     const MODE_META = {
-      manual: { icon: "✋", label: "Ручной", desc: "ИИ предлагает код, вы сами вставляете его в файл" },
-      approve: { icon: "🛡", label: "Агент · подтверждение", desc: "Агент готовит diff и ждёт вашего подтверждения" },
-      auto: { icon: "⚡", label: "Агент · Авто", desc: "Агент сам читает, правит файлы и запускает тесты" }
+      manual: { icon: MODE_ICONS.manual, label: "Ручной", desc: "ИИ предлагает код, вы сами вставляете его в файл" },
+      approve: { icon: MODE_ICONS.approve, label: "Агент · подтверждение", desc: "Агент готовит diff и ждет вашего подтверждения" },
+      auto: { icon: MODE_ICONS.auto, label: "Агент · Авто", desc: "Агент сам читает, правит файлы и запускает тесты" }
     };
 
     function renderClaudeStyleComposer() {
@@ -2536,7 +2921,7 @@
                   .map(
                     ([k, v]) => `
                     <button class="ws-mode-opt ${state.wsAgentMode === k ? "active" : ""}" data-am="${k}">
-                      <span class="ws-mode-opt-title"><span>${v.icon} ${v.label}</span>${state.wsAgentMode === k ? '<span style="color:var(--t-action-primary);">✓</span>' : ""}</span>
+                      <span class="ws-mode-opt-title"><span class="ws-mode-opt-name">${v.icon} ${v.label}</span>${state.wsAgentMode === k ? '<span style="color:var(--t-action-primary);">✓</span>' : ""}</span>
                       <span class="ws-mode-opt-desc">${v.desc}</span>
                     </button>`
                   )
@@ -2669,7 +3054,7 @@
       state.wsLog.push({
         time: nowHHMM(),
         tag: sourceLabel || "Правка",
-        text: `Обновлён файл ${activeFileName}`
+        text: `Обновлен файл ${activeFileName}`
       });
       persistState();
       renderChat();
@@ -2723,12 +3108,12 @@
           "В orders/dedupe.py убери дубликаты: совпадают user_id, sku и время до минуты. Порядок сохрани, API не меняй.";
         mc.innerHTML = `
           ${stepperHtml}
-          <div style="font-size:14px;font-weight:600;color:var(--t-text-primary);">Наставник · Хороший запрос даёт ИИ файл, ограничения и критерий готовности</div>
+          <div style="font-size:14px;font-weight:600;color:var(--t-text-primary);">Наставник · Хороший запрос дает ИИ файл, ограничения и критерий готовности</div>
           <div class="ws-mentor-opts">
             <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="file" checked /><span>Файл: <code>orders/dedupe.py</code></span></label>
             <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="api" checked /><span>Ограничение: API не менять, порядок сохранить</span></label>
             <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="crit" checked /><span>Критерий: дубль — <code>user_id + sku + время до минуты</code></span></label>
-            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="noise" /><span>Весь проект целиком, пусть ИИ сам разберётся</span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s1" value="noise" /><span>Весь проект целиком, пусть ИИ сам разберется</span></label>
           </div>
           <div class="ws-mentor-feedback ok" id="gm-s1-fb">✓ Верно, лишнего нет: конкретный файл, инварианты и правило дубликата.</div>
           <div class="ws-code-box" id="gm-s1-preview">${escapeHtml(assembledPrompt)}</div>
@@ -2742,13 +3127,13 @@
           const fb = mc.querySelector("#gm-s1-fb");
           if (vals.includes("noise")) {
             fb.className = "ws-mentor-feedback warn";
-            fb.textContent = "⚠ Передавать весь проект лишнее — это размоет контекст и перерасходует токены.";
+            fb.textContent = "⚠ Передавать весь проект лишнее - это размоет контекст и перерасходует токены";
           } else if (vals.includes("file") && vals.includes("api") && vals.includes("crit")) {
             fb.className = "ws-mentor-feedback ok";
             fb.textContent = "✓ Верно, лишнего нет: конкретный файл, инварианты и правило дубликата.";
           } else {
             fb.className = "ws-mentor-feedback warn";
-            fb.textContent = "Отметьте файл, ограничение API и критерий дубля — иначе ИИ начнёт угадывать.";
+            fb.textContent = "Отметьте файл, ограничение API и критерий дубля — иначе ИИ начнет угадывать.";
           }
         };
         mc.querySelectorAll(".gm-s1").forEach((ch) => ch.addEventListener("change", updateS1));
@@ -2769,7 +3154,7 @@
           <div class="ws-mentor-opts">
             <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="sec" checked /><span>Время «до минуты»: <code>created_at</code> хранится с секундами? <span class="rt-badge warn" style="margin-left:4px;">Важно</span></span></label>
             <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="ord" /><span>Что станет с порядком заказов</span></label>
-            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="emp" /><span>Как ведёт себя пустой список</span></label>
+            <label class="ws-mentor-opt"><input type="checkbox" class="gm-s2" value="emp" /><span>Как ведет себя пустой список</span></label>
           </div>
           <div class="ws-mentor-feedback ok" id="gm-s2-fb">✓ Верно: в ключе <code>created_at</code> целиком — заказы <code>12:00:05</code> и <code>12:00:41</code> не совпадут.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -2812,7 +3197,7 @@
               fb.textContent = "✓ Хороший выбор: [:16] выделяет YYYY-MM-DDTHH:MM без склейки соседних минут.";
             } else {
               fb.className = "ws-mentor-feedback warn";
-              fb.textContent = "⚠ Осторожно: округление склеит заказы на границе минуты, а отказ от времени удалит повторные покупки.";
+              fb.textContent = "⚠ Осторожно: округление склеит заказы на границе минуты, а отказ от времени удалит повторные покупки";;
             }
           });
         });
@@ -2874,7 +3259,7 @@
             card.className = "ws-tool-card";
             const st = tc.status || "applied";
             const stLbl =
-              st === "pending" ? "Ждёт подтверждения"
+              st === "pending" ? "Ждет подтверждения"
               : st === "failed" ? "✕ Упало"
               : st === "rejected" ? "Отклонено"
               : "✓ Выполнено";
@@ -3084,7 +3469,7 @@
             const titles = pendingDecs.map((d) => d.title).filter(Boolean);
             aiMsg.badge = {
               kind: "warn",
-              text: "⏸ Ждёт вашего решения: " + titles.join(", ")
+              text: "⏸ Ждет вашего решения: " + titles.join(", ")
             };
           }
 
@@ -3335,7 +3720,7 @@
               fileBtn.title = item.file.name;
               fileBtn.innerHTML = `
                 <span class="ws-tree-file-main">${fileSvg}<span class="ws-tree-name">${escapeHtml(item.basename)}</span></span>
-                <span class="ws-tree-badge ${isEditable ? "edit" : "ro"}">${isEditable ? "✎" : "RO"}</span>
+                <span class="ws-tree-badge ${isEditable ? "edit" : "ro"}">${isEditable ? '<svg class="ui-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.5.5.5-2.5 7.5-7.5z"/></svg>' : "RO"}</span>
               `;
               fileBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
@@ -3409,7 +3794,7 @@
         view.innerHTML = `
           <div>
             <div style="font-size:28px;line-height:32px;font-weight:600;color:${col};">${ev.pending ? `0 из ${ev.total}` : `${ev.passed} из ${ev.total}`}</div>
-            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.pending ? `Smoke-тесты ещё не запускались · файл ${escapeHtml(curFileName)}` : ev.allPassed ? (isSmokeMode ? "Базовые smoke-тесты прошли · скрытые проверки запустятся при сдаче" : "Все тесты проекта прошли") : `Есть падения — исправьте ${escapeHtml(curFileName)} и перезапустите`} · ${ev.duration}</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;">${ev.pending ? `Smoke-тесты еще не запускались · файл ${escapeHtml(curFileName)}` : ev.allPassed ? (isSmokeMode ? "Базовые smoke-тесты прошли · скрытые проверки запустятся при сдаче" : "Все тесты проекта прошли") : `Есть падения — исправьте ${escapeHtml(curFileName)} и перезапустите`} · ${ev.duration}</div>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:${col};margin-top:4px;">${escapeHtml(ev.failedSummary)}</div>
           </div>
         `;
@@ -3432,7 +3817,7 @@
       } else {
         const head = document.createElement("div");
         head.style.cssText = "font-size:13px;color:var(--t-text-muted);";
-        head.textContent = `Хронология действий (${state.wsLog.length}) — идёт в итоговый отчёт`;
+        head.textContent = `Хронология действий (${state.wsLog.length}) — идет в итоговый отчет`;
         view.appendChild(head);
         state.wsLog.slice().reverse().forEach((item) => {
           const r = document.createElement("div");
@@ -3538,7 +3923,7 @@
 
           const switcherHtml = !guidedStep
             ? `<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
-                <label for="ws-task-select" style="font-size:11.5px;font-weight:600;color:var(--t-text-muted);text-transform:uppercase;letter-spacing:0.03em;">Активная задача</label>
+                <label for="ws-task-select" style="font-size:12px;font-weight:500;color:var(--t-text-muted);">Активная задача</label>
                 <select id="ws-task-select" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--t-border-rule);background:var(--t-bg-raised);color:var(--t-text-primary);font-size:12.5px;font-family:inherit;cursor:pointer;">
                   ${RUNNABLE_TASKS.map((t) => `<option value="${t.id}" ${t.id === curTaskId ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
                 </select>
@@ -3825,7 +4210,7 @@
             <div style="display:flex;justify-content:space-between;align-items:flex-start;">
               <div>
                 <div style="font-size:20px;font-weight:600;">Библиотека метрик</div>
-                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">31 метрика в 6 группах · В профиле ${state.rubricMetrics.length} из 7 (можно добавить ещё ${canAdd}). Нажмите <b>?</b> для описания и вопросов.</div>
+                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">31 метрика в 6 группах · В профиле ${state.rubricMetrics.length} из 7 (можно добавить еще ${canAdd}). Нажмите <b>?</b> для описания и вопросов.</div>
               </div>
               <button class="rm-close" id="ml-close-btn">✕</button>
             </div>
@@ -3907,6 +4292,7 @@
   function enhanceRubricBuilder(root) {
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!cols) return;
+
     const stack = cols.firstElementChild;
     if (!stack || stack.children.length < 1) return;
     const metricsCardSlot = stack.children[0];
@@ -4212,62 +4598,437 @@
     const tabRef = root.querySelector('[data-nm="Вкладка / Эталонный путь"]');
     const pathCard = root.querySelector('[data-nm="Путь решения"]');
     if (tabCand && tabRef && pathCard) {
+      const tabBar = tabCand.parentElement;
+      const bodyWrap = tabBar ? tabBar.parentElement : null;
       let refPanel = null;
+      const candSiblings = () => {
+        if (!bodyWrap || !tabBar) return [];
+        const list = [];
+        let cur = tabBar.nextElementSibling;
+        while (cur) {
+          if (cur !== refPanel) list.push(cur);
+          cur = cur.nextElementSibling;
+        }
+        return list;
+      };
       const setTab = (mode) => {
         const isRef = mode === "ref";
+        tabCand.setAttribute("aria-selected", isRef ? "false" : "true");
+        tabRef.setAttribute("aria-selected", isRef ? "true" : "false");
+        tabCand.style.borderBottomStyle = "solid";
+        tabRef.style.borderBottomStyle = "solid";
         tabCand.style.borderBottomWidth = isRef ? "0px" : "2px";
         tabCand.style.borderBottomColor = isRef ? "transparent" : "var(--t-action-primary)";
         tabRef.style.borderBottomWidth = isRef ? "2px" : "0px";
         tabRef.style.borderBottomColor = isRef ? "var(--t-action-primary)" : "transparent";
 
         if (isRef) {
-          if (!refPanel) {
+          if (!refPanel && bodyWrap) {
             refPanel = document.createElement("div");
-            refPanel.className = "dyn-panel-overlay";
-            refPanel.style.top = (parseFloat(tabCand.parentElement.style.top || "180") + 52) + "px";
-            refPanel.style.left = "20px"; refPanel.style.right = "20px"; refPanel.style.bottom = "20px";
+            refPanel.className = "ref-path-panel";
             refPanel.innerHTML =
               `<div style="font-size:13px;color:var(--t-text-muted);margin-bottom:4px;">Эталонный путь решения (5 шагов · ~13 мин):</div>` +
               CAT.referencePath
-                .map((s) => `<div class="ws-log-row"><span class="ws-log-time">${escapeHtml(s.time)}</span><span style="color:var(--t-status-positive);font-weight:700;">✓</span><span style="color:var(--t-text-primary);">${escapeHtml(s.title)}</span></div>`)
+                .map((s) => `<div class="ws-log-row"><span class="ws-log-time">${escapeHtml(s.time)}</span><span style="color:var(--t-status-positive);font-weight:600;">✓</span><span style="color:var(--t-text-primary);">${escapeHtml(s.title)}</span></div>`)
                 .join("");
-            pathCard.appendChild(refPanel);
+            if (tabBar && tabBar.nextSibling) bodyWrap.insertBefore(refPanel, tabBar.nextSibling);
+            else bodyWrap.appendChild(refPanel);
           }
-          refPanel.style.display = "flex";
-        } else if (refPanel) {
-          refPanel.style.display = "none";
+          candSiblings().forEach((el) => { el.style.display = "none"; });
+          if (refPanel) refPanel.style.display = "flex";
+          if (bodyWrap) bodyWrap.style.height = "auto";
+        } else {
+          candSiblings().forEach((el) => { el.style.display = ""; });
+          if (refPanel) refPanel.style.display = "none";
         }
       };
-      tabCand.classList.add("is-clickable");
-      tabRef.classList.add("is-clickable");
+      if (tabBar) tabBar.setAttribute("role", "tablist");
+      [tabCand, tabRef].forEach((t) => {
+        t.classList.add("is-clickable");
+        t.setAttribute("role", "tab");
+        t.tabIndex = 0;
+      });
+      setTab("cand");
       tabCand.addEventListener("click", (e) => { e.stopPropagation(); setTab("cand"); });
       tabRef.addEventListener("click", (e) => { e.stopPropagation(); setTab("ref"); });
+      tabCand.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTab("cand"); } });
+      tabRef.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTab("ref"); } });
     }
 
-    const addCommBtn = root.querySelector('[data-nm="Кнопка / Добавить комментарий"]');
-    if (addCommBtn) {
-      addCommBtn.classList.add("is-clickable");
-      addCommBtn.addEventListener("click", (e) => {
+    renderCandidateSidebar(root, screenId);
+  }
+
+  function renderCandidateSidebar(root, screenId) {
+    const cols = root.querySelector('[data-nm="Колонки"]');
+    const leftCol = cols && cols.children.length > 0 ? cols.children[0] : null;
+    const sideCol = cols && cols.children.length > 1 ? cols.children[1] : null;
+    if (!sideCol || sideCol.dataset.r43SideBuilt === "1") return;
+    sideCol.dataset.r43SideBuilt = "1";
+    sideCol.classList.add("r43-side-col");
+
+    if (leftCol && cols.parentElement) {
+      let next = cols.nextElementSibling;
+      while (next) {
+        const toMove = next;
+        next = next.nextElementSibling;
+        toMove.style.position = "relative";
+        toMove.style.left = "auto";
+        toMove.style.top = "auto";
+        toMove.style.width = "100%";
+        toMove.style.maxWidth = "100%";
+        leftCol.appendChild(toMove);
+      }
+    }
+
+    const isPendingScreen = screenId === "1:4757" || screenId === "65:10840";
+    const isAccepted = !isPendingScreen || state.candidateDecisions[screenId] === "Оценка принята";
+    const hasComments = isPendingScreen;
+
+    const baseComments = hasComments
+      ? [
+          {
+            author: "Мария Власова",
+            meta: "тимлид · вчера",
+            body: "Сильный запрос. На интервью спросить, как проверять ответ ИИ без тестов."
+          },
+          {
+            author: "Алексей Волков",
+            meta: "сегодня",
+            body: "Зову на интервью, начнем с проверки ответа ИИ."
+          }
+        ]
+      : [];
+
+    const compareSvg =
+      '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="3" width="4.5" height="10" rx="1"/><rect x="9.25" y="3" width="4.5" height="10" rx="1"/></svg>';
+
+    const wrap = document.createElement("aside");
+    wrap.className = "r43-side";
+    wrap.setAttribute("aria-label", "Решение и комментарии");
+
+    const decisionCard = document.createElement("section");
+    decisionCard.className = "r43-card";
+    if (isAccepted) {
+      decisionCard.innerHTML = `
+        <div class="r43-card-head">
+          <h2 class="r43-card-title">Ваше решение</h2>
+          <span class="r43-status accepted"><span class="r43-status-dot"></span>Принято</span>
+        </div>
+        <p class="r43-decision-note">Вы приняли оценку. Комментарий для команды: «Берем на финальное интервью».</p>
+        <hr class="r43-divider" />
+        <button type="button" class="r43-btn-link" data-r43-compare>${compareSvg}<span>Сравнить с другими</span></button>
+      `;
+    } else {
+      decisionCard.innerHTML = `
+        <div class="r43-card-head">
+          <h2 class="r43-card-title">Ваше решение</h2>
+          <span class="r43-status pending"><span class="r43-status-dot"></span>Ожидает</span>
+        </div>
+        <label class="r43-check">
+          <input type="checkbox" checked data-r43-reviewed />
+          <span>Путь и разбор по навыкам просмотрены</span>
+        </label>
+        <div class="r43-actions">
+          <button type="button" class="r43-btn-primary" data-r43-accept>Принять оценку</button>
+          <button type="button" class="r43-btn-secondary" data-r43-edit>Изменить оценку</button>
+        </div>
+        <hr class="r43-divider" />
+        <button type="button" class="r43-btn-link" data-r43-compare>${compareSvg}<span>Сравнить с другими</span></button>
+      `;
+    }
+
+    const acceptBtn = decisionCard.querySelector("[data-r43-accept]");
+    if (acceptBtn) {
+      acceptBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const card = addCommBtn.closest(".fn").parentElement;
-        const inp = card ? card.querySelector(".fn-live-input") : null;
-        const val = (inp && inp.value.trim()) || "Хорошая структура запросов; на интервью обсудить проверку ответа ИИ до вставки.";
-        if (inp) inp.value = "";
+        state.candidateDecisions[screenId] = "Оценка принята";
+        persistState();
+        if (appApi) appApi.openOverlay("1:5000");
+      });
+    }
+    const editBtn = decisionCard.querySelector("[data-r43-edit]");
+    if (editBtn) {
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.openOverlay("114:12554");
+      });
+    }
+    const compareBtn = decisionCard.querySelector("[data-r43-compare]");
+    if (compareBtn) {
+      compareBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.navigateTo("65:8652", { transition: "instant", resetScroll: true });
+      });
+    }
+    wrap.appendChild(decisionCard);
+
+    if (hasComments) {
+      const commCard = document.createElement("section");
+      commCard.className = "r43-card";
+      commCard.innerHTML = `
+        <div class="r43-card-head">
+          <h2 class="r43-card-title">Комментарии</h2>
+          <span class="r43-count" data-r43-comm-count></span>
+        </div>
+        <div class="r43-comments" data-r43-comm-list></div>
+        <form class="r43-comment-form" data-r43-comm-form>
+          <textarea class="r43-textarea" rows="2" placeholder="Комментарий для команды" aria-label="Новый комментарий" data-r43-comm-input></textarea>
+          <div class="r43-comment-foot">
+            <span class="r43-comment-hint">Видят только коллеги</span>
+            <button type="submit" class="r43-btn-sm">Добавить</button>
+          </div>
+        </form>
+      `;
+
+      const listEl = commCard.querySelector("[data-r43-comm-list]");
+      const countEl = commCard.querySelector("[data-r43-comm-count]");
+      const formEl = commCard.querySelector("[data-r43-comm-form]");
+      const inputEl = commCard.querySelector("[data-r43-comm-input]");
+
+      const renderComments = () => {
+        const extra = (state.candidateComments[screenId] || []).map((body) => ({
+          author: "Вы",
+          meta: "только что",
+          body
+        }));
+        const all = baseComments.concat(extra);
+        if (countEl) countEl.textContent = String(all.length);
+        if (listEl) {
+          listEl.innerHTML = all
+            .map(
+              (c) => `
+              <article class="r43-comment">
+                <div class="r43-comment-meta">
+                  <span class="r43-comment-author">${escapeHtml(c.author)}</span>
+                  <span>${escapeHtml(c.meta)}</span>
+                </div>
+                <p class="r43-comment-body">${escapeHtml(c.body)}</p>
+              </article>`
+            )
+            .join("");
+        }
+      };
+
+      formEl.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const val = (inputEl && inputEl.value.trim()) || "";
+        if (!val) {
+          if (inputEl) inputEl.focus();
+          return;
+        }
         if (!state.candidateComments[screenId]) state.candidateComments[screenId] = [];
         state.candidateComments[screenId].push(val);
         persistState();
-        showToast("✓ Комментарий сохранён в отчёт кандидата");
-        if (appApi) appApi.reloadCurrent();
+        inputEl.value = "";
+        renderComments();
+        showToast("✓ Комментарий сохранен");
       });
+
+      renderComments();
+      wrap.appendChild(commCard);
+
+      const reportLink = document.createElement("button");
+      reportLink.type = "button";
+      reportLink.className = "r43-report-link";
+      reportLink.textContent = "Оценка неточная? Сообщить платформе";
+      reportLink.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.openOverlay("1:5006");
+      });
+      wrap.appendChild(reportLink);
     }
 
-    // Track Accept Assessment click
-    root.querySelectorAll('[data-nm*="Принять оценку"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.candidateDecisions[screenId] = "Оценка принята";
-        persistState();
+    sideCol.innerHTML = "";
+    sideCol.appendChild(wrap);
+  }
+
+  function renderDynamicScoreBreakdownModal(modalEl) {
+    if (!modalEl) return;
+    const report = getEffectiveReport("1:2542");
+    if (!report || !Array.isArray(report.axes) || !report.axes.length) return;
+
+    const axes = report.axes;
+    const totalWeightRaw = axes.reduce((acc, a) => acc + (Number(a.weight) || 0), 0);
+    const totalWeight = totalWeightRaw > 0 ? totalWeightRaw : 100;
+    const fmtNum = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(".", ","));
+
+    let sumPoints = 0;
+    const rowsHtml = axes
+      .map((ax) => {
+        const maxVal = Number(ax.max) || 5;
+        const sc = Number(ax.score) || 0;
+        const w = totalWeightRaw > 0 ? Number(ax.weight) || 0 : Math.round(100 / axes.length);
+        const pts = (sc / maxVal) * w;
+        sumPoints += pts;
+        return `
+          <tr>
+            <td>${escapeHtml(ax.name)}</td>
+            <td class="num">${sc} из ${maxVal}</td>
+            <td class="num">${w}%</td>
+            <td class="num">${fmtNum(pts)}</td>
+          </tr>`;
+      })
+      .join("");
+
+    const skillPct = typeof report.skillPct === "number" ? report.skillPct : Math.round((sumPoints / totalWeight) * 100);
+    const testRes = report.testResult || state.wsLastTestResult || null;
+    const hasTests = testRes && typeof testRes.total === "number";
+    const passed = hasTests ? testRes.passed : null;
+    const total = hasTests ? testRes.total : null;
+    const testPct =
+      typeof report.testPct === "number"
+        ? report.testPct
+        : total && total > 0
+          ? Math.round((passed / total) * 100)
+          : 0;
+    const score = typeof report.score === "number" ? report.score : Math.round((skillPct * 2) / 3 + testPct / 3);
+    const skillPart = fmtNum((skillPct * 2) / 3);
+    const testPart = fmtNum(testPct / 3);
+
+    modalEl.style.cssText = "position:relative;left:auto;top:auto;width:auto;height:auto;background:transparent;border:none;box-shadow:none;";
+    modalEl.innerHTML = `
+      <div class="sc-modal-card" role="dialog" aria-modal="true" aria-label="Как получился итог ${score}">
+        <div class="r43-card-head">
+          <h2 class="r43-card-title" style="font-size:18px;line-height:24px;">Как получился итог ${score}</h2>
+          <button type="button" class="rm-close" data-sc-close aria-label="Закрыть"><svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        </div>
+        <table class="sc-table">
+          <thead>
+            <tr>
+              <th>Навык</th>
+              <th class="num">Оценка</th>
+              <th class="num">Вес</th>
+              <th class="num">Баллы</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+            <tr class="sc-sum">
+              <td>Навыки</td>
+              <td class="num"></td>
+              <td class="num">${totalWeight}%</td>
+              <td class="num">${skillPct} из 100</td>
+            </tr>
+            <tr class="sc-sum" style="border-top:none;">
+              <td>Тесты проекта</td>
+              <td class="num">${hasTests ? `${passed} из ${total}` : "-"}</td>
+              <td class="num"></td>
+              <td class="num">${testPct} из 100</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="sc-formula">
+          <span>${skillPct} × ⅔ + ${testPct} × ⅓ = ${skillPart} + ${testPart}</span>
+          <span class="sc-formula-total">= ${score}</span>
+        </div>
+        <p class="sc-note">Баллы навыка = оценка ÷ 5 × вес. Навыки дают две трети итога, тесты - одну треть.</p>
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="button" class="r43-btn-primary" style="width:auto;padding:0 16px;" data-sc-close>Понятно</button>
+        </div>
+      </div>
+    `;
+    modalEl.querySelectorAll("[data-sc-close]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.closeOverlay();
       });
     });
+  }
+
+  function openInterfaceSettingsModal() {
+    openRichModal(`
+      <div class="sc-modal-card" role="dialog" aria-modal="true" aria-label="Настройки интерфейса" onclick="event.stopPropagation()">
+        <div class="r43-card-head">
+          <h2 class="r43-card-title" style="font-size:18px;line-height:24px;">Настройки интерфейса</h2>
+          <button type="button" class="rm-close" data-rm-close aria-label="Закрыть"><svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        </div>
+        <p class="sc-note" style="font-size:13.5px;color:var(--t-text-muted);">Раздел в разработке. Переключение темы доступно прямо в нижней части бокового меню.</p>
+        <div class="td-facts" style="border-top:1px solid var(--t-border-rule);padding-top:12px;">
+          <div class="td-fact"><span class="td-fact-k">Язык интерфейса</span><span class="td-fact-v">Русский</span></div>
+          <div class="td-fact"><span class="td-fact-k">Плотность списков</span><span class="td-fact-v">Стандартная</span></div>
+          <div class="td-fact"><span class="td-fact-k">Размер шрифта кода</span><span class="td-fact-v">13 px</span></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="button" class="r43-btn-primary" style="width:auto;padding:0 16px;" data-rm-close>Закрыть</button>
+        </div>
+      </div>
+    `);
+  }
+
+  function injectSidebarLogoutButton(root) {
+    const sidebar = root.querySelector(".app-sidebar");
+    const topBar = root.querySelector(".app-topbar");
+    if (!sidebar) return;
+
+    // Hide original bottom-left profile box and add Settings placeholder in sidebar
+    Array.from(sidebar.children).forEach((ch) => {
+      const txt = ch.textContent || "";
+      if (txt.includes("Алексей Волков") || txt.includes("Команда «") || (state.userProfile && state.userProfile.name && txt.includes(state.userProfile.name))) {
+        ch.style.display = "none";
+      }
+    });
+
+    if (!sidebar.querySelector(".sb-settings-btn")) {
+      const setBtn = document.createElement("button");
+      setBtn.type = "button";
+      setBtn.className = "sb-settings-btn";
+      setBtn.innerHTML =
+        '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5"/><circle cx="6" cy="4.5" r="1.5" fill="var(--t-bg-frame)"/><circle cx="10.5" cy="8" r="1.5" fill="var(--t-bg-frame)"/><circle cx="5.5" cy="11.5" r="1.5" fill="var(--t-bg-frame)"/></svg><span>Настройки</span>';
+      setBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openInterfaceSettingsModal();
+      });
+      sidebar.appendChild(setBtn);
+    }
+
+    // Move profile & logout button to top-right of dashboard topbar
+    if (topBar && !topBar.querySelector(".tb-profile-wrap")) {
+      const profile = state.userProfile || { name: "Алексей Волков", initials: "АВ" };
+      const wrap = document.createElement("div");
+      wrap.className = "tb-profile-wrap";
+
+      const profBtn = document.createElement("button");
+      profBtn.type = "button";
+      profBtn.className = "tb-profile-btn";
+      profBtn.title = "Профиль и настройки аккаунта";
+      profBtn.innerHTML = `<span class="tb-profile-avatar">${escapeHtml(profile.initials || "АВ")}</span><span class="tb-profile-name">${escapeHtml(profile.name || "Алексей Волков")}</span>`;
+      profBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (appApi) appApi.navigateTo("1:3668", { resetScroll: true });
+      });
+
+      const outBtn = document.createElement("button");
+      outBtn.type = "button";
+      outBtn.className = "sb-logout-btn";
+      outBtn.title = "Выйти из аккаунта";
+      outBtn.setAttribute("aria-label", "Выйти из аккаунта");
+      outBtn.innerHTML =
+        '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5H3.5A1.5 1.5 0 0 0 2 4v8a1.5 1.5 0 0 0 1.5 1.5H6"/><path d="M10.5 11.25L13.75 8L10.5 4.75"/><path d="M13.5 8H6"/></svg>';
+      outBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+            await fetch("/auth/logout", { method: "POST" });
+          }
+        } catch (_) {}
+        showToast("Вы вышли из аккаунта");
+        try {
+          if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+            const chk = await fetch("/api/health", { cache: "no-store" });
+            if (chk.status === 401) {
+              window.location.href = "/";
+              return;
+            }
+          }
+        } catch (_) {}
+        if (appApi) appApi.navigateTo("1:1246", { resetScroll: true });
+      });
+
+      wrap.appendChild(profBtn);
+      wrap.appendChild(outBtn);
+      topBar.appendChild(wrap);
+    }
   }
 
   function enhanceCandidatesListStatus(root) {
@@ -4308,13 +5069,138 @@
         if (vals.length) {
           state.interviewAnswers = vals;
           persistState();
-          showToast("✓ Ответы на контрольные вопросы сохранены в отчёт");
+          showToast("✓ Ответы на контрольные вопросы сохранены в отчет");
         }
       });
     });
   }
 
   function enhanceAuthAndProfile(root, screenId) {
+    if (screenId === "1:1424" || screenId === "1:1480") {
+      // Remove GitHub / Yandex OAuth row and divider, then shift form fields upward
+      const allBoxes = Array.from(root.querySelectorAll(".fn"));
+      const oauthRow = allBoxes.find((el) => {
+        const t = el.textContent || "";
+        return t.includes("GitHub") && t.includes("Яндекс") && (parseFloat(el.style.height) || 0) <= 56;
+      });
+      if (oauthRow && oauthRow.parentElement && oauthRow.dataset.oauthRemoved !== "1") {
+        oauthRow.dataset.oauthRemoved = "1";
+        const formBox = oauthRow.parentElement;
+        const oauthTop = parseFloat(oauthRow.style.top) || 0;
+        const dividerRow = Array.from(formBox.children).find((ch) =>
+          (ch.textContent || "").trim() === "или по почте"
+        );
+        const shiftY = 96;
+        oauthRow.style.display = "none";
+        if (dividerRow) dividerRow.style.display = "none";
+        Array.from(formBox.children).forEach((ch) => {
+          if (ch === oauthRow || ch === dividerRow) return;
+          const t = parseFloat(ch.style.top);
+          if (!isNaN(t) && t > oauthTop) {
+            ch.style.top = Math.max(0, t - shiftY) + "px";
+          }
+        });
+        const fh = parseFloat(formBox.style.height);
+        if (!isNaN(fh) && fh > shiftY) formBox.style.height = (fh - shiftY) + "px";
+        if (formBox.parentElement) {
+          const ph = parseFloat(formBox.parentElement.style.height);
+          if (!isNaN(ph) && ph > shiftY) formBox.parentElement.style.height = (ph - shiftY) + "px";
+        }
+
+        // Add compact GitHub & Yandex icon buttons below the primary submit button
+        const primaryBtn = formBox.querySelector('[data-nm="Кнопка / Войти"], [data-nm="Кнопка / Продолжить"]');
+        if (primaryBtn && !formBox.querySelector(".auth-oauth-wrap")) {
+          const pTop = parseFloat(primaryBtn.style.top) || 0;
+          const pH = parseFloat(primaryBtn.style.height) || 44;
+          const insertTop = pTop + pH + 16;
+          const extraH = 92;
+          Array.from(formBox.children).forEach((ch) => {
+            if (ch === primaryBtn || ch === oauthRow || ch === dividerRow) return;
+            const t = parseFloat(ch.style.top);
+            if (!isNaN(t) && t >= pTop + pH) {
+              ch.style.top = (t + extraH) + "px";
+            }
+          });
+          const curFh = parseFloat(formBox.style.height);
+          if (!isNaN(curFh)) formBox.style.height = (curFh + extraH) + "px";
+          if (formBox.parentElement) {
+            const curPh = parseFloat(formBox.parentElement.style.height);
+            if (!isNaN(curPh)) formBox.parentElement.style.height = (curPh + extraH) + "px";
+          }
+
+          const ghSvg =
+            '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.02c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>';
+          const yaSvg =
+            '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="#FC3F1D"/><path d="M13.3 7.1h-.9c-1.5 0-2.3.8-2.3 2 0 1.4.6 2 1.9 2.9l1 .7-3 4.4H8l2.6-3.9c-1.5-1.1-2.4-2.1-2.4-4 0-2.3 1.6-3.8 4.2-3.8H15V17h-1.7V7.1z" fill="#fff"/></svg>';
+
+          const oauthWrap = document.createElement("div");
+          oauthWrap.className = "auth-oauth-wrap";
+          oauthWrap.style.top = insertTop + "px";
+          oauthWrap.innerHTML = `
+            <div class="auth-oauth-sep">или войти через</div>
+            <div class="auth-oauth-icons">
+              <button type="button" class="auth-oauth-btn" title="Войти через GitHub" aria-label="Войти через GitHub">${ghSvg}</button>
+              <button type="button" class="auth-oauth-btn" title="Войти через Яндекс" aria-label="Войти через Яндекс">${yaSvg}</button>
+            </div>
+          `;
+          oauthWrap.querySelectorAll(".auth-oauth-btn").forEach((b) => {
+            b.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (appApi) appApi.navigateTo("1:1671", { resetScroll: true });
+            });
+          });
+          formBox.appendChild(oauthWrap);
+        }
+      }
+
+      // Replace "Показать" button with an inline eye toggle inside the full-width password input
+      const showBtn = root.querySelector('[data-nm="Кнопка / Показать"]');
+      if (showBtn && showBtn.parentElement && showBtn.dataset.eyeReplaced !== "1") {
+        showBtn.dataset.eyeReplaced = "1";
+        const pwdRow = showBtn.parentElement;
+        const inputWrap = Array.from(pwdRow.children).find((ch) => ch !== showBtn);
+        if (inputWrap) {
+          inputWrap.style.width = "100%";
+          inputWrap.querySelectorAll(".fn").forEach((inner) => {
+            inner.style.width = "100%";
+          });
+          const liveInp = inputWrap.querySelector(".fn-live-input");
+          if (liveInp) {
+            const leftPx = parseFloat(liveInp.style.left) || 0;
+            liveInp.style.width = leftPx > 0 ? `calc(100% - ${leftPx + 40}px)` : "100%";
+            liveInp.style.paddingRight = leftPx > 0 ? "0" : "40px";
+            if (liveInp.type === "text") liveInp.type = "password";
+          }
+        }
+
+        const eyeSvg =
+          '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>';
+        const eyeOffSvg =
+          '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l12 12"/><path d="M6.6 6.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 12.1A6.8 6.8 0 0 1 8 12.5C4 12.5 1.5 8 1.5 8a11.7 11.7 0 0 1 2.7-3.2"/><path d="M6.2 3.8A6.5 6.5 0 0 1 8 3.5c4 0 6.5 4.5 6.5 4.5a11.7 11.7 0 0 1-1.6 2.1"/></svg>';
+
+        let visible = false;
+        const eyeBtn = document.createElement("button");
+        eyeBtn.type = "button";
+        eyeBtn.className = "pwd-eye-btn";
+        eyeBtn.title = "Показать пароль";
+        eyeBtn.setAttribute("aria-label", "Показать пароль");
+        eyeBtn.setAttribute("aria-pressed", "false");
+        eyeBtn.innerHTML = eyeSvg;
+        eyeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          visible = !visible;
+          const liveInp = pwdRow.querySelector(".fn-live-input");
+          if (liveInp) liveInp.type = visible ? "text" : "password";
+          eyeBtn.innerHTML = visible ? eyeOffSvg : eyeSvg;
+          eyeBtn.title = visible ? "Скрыть пароль" : "Показать пароль";
+          eyeBtn.setAttribute("aria-label", visible ? "Скрыть пароль" : "Показать пароль");
+          eyeBtn.setAttribute("aria-pressed", visible ? "true" : "false");
+        });
+
+        showBtn.replaceWith(eyeBtn);
+      }
+    }
+
     const saveBtns = root.querySelectorAll('[data-nm="Кнопка / Сохранить"], [data-nm="Кнопка / Создать аккаунт"], [data-nm="Кнопка / Продолжить"], [data-nm="Кнопка / Войти"]');
     saveBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -4396,6 +5282,7 @@
 
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!cols) return;
+
     const leftCol = cols.firstElementChild;
     const tabs = Array.from(root.querySelectorAll('[data-nm^="Вкладка / "]'));
     let dynOverlay = null;
@@ -4454,7 +5341,7 @@
     const draftBtn = root.querySelector('[data-nm="Кнопка / Сохранить черновик"]');
     if (draftBtn) {
       draftBtn.classList.add("is-clickable");
-      draftBtn.addEventListener("click", (e) => { e.stopPropagation(); showToast("✓ Черновик задачи сохранён"); });
+      draftBtn.addEventListener("click", (e) => { e.stopPropagation(); showToast("✓ Черновик задачи сохранен"); });
     }
     const pubBtn = root.querySelector('[data-nm="Кнопка / Опубликовать"]');
     if (pubBtn) {
@@ -4471,19 +5358,18 @@
     const actions = [
       { title: "Каталог задач (практика)", tag: "Экран", run: () => appApi.navigateTo("1:1671") },
       { title: "Решение задачи · Агентская IDE (2.3)", tag: "IDE", run: () => appApi.navigateTo("1:3955") },
-      { title: "Разбор попытки · Радар и чат (2.4)", tag: "Отчёт", run: () => appApi.navigateTo("1:2542") },
-      { title: "Собеседование с таймером (3.5)", tag: "IDE", run: () => appApi.navigateTo("1:4039") },
+      { title: "Разбор попытки · Радар и чат (2.4)", tag: "Отчет", run: () => appApi.navigateTo("1:2542") },
       { title: "Кандидаты (4.1)", tag: "Найм", run: () => appApi.navigateTo("1:4154") },
-      { title: "Отчёт · Алексей Морозов (78)", tag: "Отчёт", run: () => appApi.navigateTo("1:4757") },
-      { title: "Отчёт · Денис Ларин (92)", tag: "Отчёт", run: () => appApi.navigateTo("25:3577") },
-      { title: "Отчёт · Полина Орлова (82)", tag: "Отчёт", run: () => appApi.navigateTo("25:3851") },
+      { title: "Отчет · Алексей Морозов (78)", tag: "Отчет", run: () => appApi.navigateTo("1:4757") },
+      { title: "Отчет · Денис Ларин (92)", tag: "Отчет", run: () => appApi.navigateTo("25:3577") },
+      { title: "Отчет · Полина Орлова (82)", tag: "Отчет", run: () => appApi.navigateTo("25:3851") },
       { title: "Сравнение кандидатов · Общий радар (4.5)", tag: "Найм", run: () => appApi.navigateTo("65:8652") },
       { title: "Банк задач (5.1)", tag: "Найм", run: () => appApi.navigateTo("1:5172") },
       { title: "Редактор задачи (5.2)", tag: "Найм", run: () => appApi.navigateTo("1:5360") },
       { title: "Конструктор оценки (5.3)", tag: "Метрики", run: () => appApi.navigateTo("1:5537") },
       { title: "Открыть библиотеку 30 метрик", tag: "Метрики", run: () => openLiveMetricLibraryModal() },
       { title: "Настроить LM Studio · Qwen 3.6 API", tag: "ИИ API", run: () => openLMStudioModal() },
-      { title: "Переключить светлую / тёмную тему", tag: "Тема", run: () => {
+      { title: "Переключить светлую / темную тему", tag: "Тема", run: () => {
         const curDark = document.getElementById("stage").classList.contains("theme-dark");
         state.themeMode = curDark ? "light" : "dark";
         persistState();
@@ -4648,6 +5534,11 @@
           customMetrics: state.useCustomRubric ? state.rubricMetrics : undefined
         });
         state.wsLastEvaluation = res;
+        if (!state.taskStatuses) state.taskStatuses = {};
+        state.taskStatuses[state.wsTaskId || "orders_dedupe"] = {
+          status: "solved",
+          score: typeof res.score === "number" ? res.score : null
+        };
         persistState();
       } else {
         await new Promise((r) => setTimeout(r, 600));
@@ -4687,7 +5578,7 @@
   };
 
   function stemToken(w) {
-    let s = w.toLowerCase().replace(/ё/g, "е");
+    let s = w.toLowerCase().replace(/е/g, "е");
     if (s.length > 5 && /[а-я]/.test(s)) {
       s = s.replace(/(иями|ями|ами|ость|ение|ание|ция|ный|ная|ное|ные|ого|ему|ими|ыми|ить|ать|ять|ешь|ете|ут|ют|ой|ий|ый|ая|ое|ые|ов|ев|ей|ам|ям|ах|ях|ом|ем|у|ю|е|и|а|о|ы)$/, "");
     } else if (s.length > 5 && /^[a-z]+$/.test(s)) {
@@ -4698,7 +5589,7 @@
 
   function buildTermFreqVector(text, weight = 1) {
     const vec = Object.create(null);
-    const cleaned = String(text || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+    const cleaned = String(text || "").toLowerCase().replace(/е/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
     if (!cleaned) return vec;
     const words = cleaned.split(/\s+/).filter((w) => w.length >= 2);
     const add = (k, v) => {
@@ -4789,6 +5680,13 @@
     if (!isCatalog || !CAT.tasksCatalog) return;
 
     const content = root.querySelector('[data-nm="Содержимое"]') || root;
+    const runnableCount = Object.keys(RUNNABLE_TASKS_INFO).length;
+    const solvedCount = Object.values(state.taskStatuses || {}).filter((s) => s && s.status === "solved").length;
+    content.querySelectorAll(".ft").forEach((el) => {
+      if (/^Решено\s+\d+\s+из\s+\d+$/i.test(el.textContent.trim())) {
+        el.textContent = `Решено ${solvedCount} из ${runnableCount}`;
+      }
+    });
     const rows = Array.from(content.querySelectorAll('[data-nm^="Строка / "]'));
     if (!rows.length) return;
 
@@ -4822,7 +5720,7 @@
       if (taskInfo) {
         Array.from(row.querySelectorAll(".ft")).forEach((t) => {
           const s = t.textContent.trim();
-          if (s === "Средняя" || s === "Лёгкая" || s === "Сложная") {
+          if (s === "Средняя" || s === "Легкая" || s === "Сложная") {
             t.textContent = taskInfo.difficulty;
           }
         });
@@ -4854,7 +5752,7 @@
           const s = t.textContent.trim();
           if (s.includes("Сервис заказов: дедупликация")) t.textContent = info.title;
           else if (s.includes("Бэкенд ·")) t.textContent = `${info.track} · 7 файлов · ${info.testLabel}`;
-          else if (s === "Средняя" || s === "Лёгкая" || s === "Сложная") t.textContent = info.difficulty;
+          else if (s === "Средняя" || s === "Легкая" || s === "Сложная") t.textContent = info.difficulty;
         });
         const onPickClone = (e) => {
           e.stopPropagation();
@@ -4869,17 +5767,53 @@
       });
     }
 
-    // Update catalog tab counters to reflect only the real runnable tasks
+    // Apply per-task real statuses on practice catalog screens (2.1)
+    const isPracticeCatalog =
+      screenId === "1:1671" ||
+      screenId === "65:10256" ||
+      screenId.startsWith("99:10") ||
+      screenId.startsWith("99:11") ||
+      screenId.startsWith("99:12");
+    if (isPracticeCatalog) {
+      keptRows.forEach((row) => {
+        const titleTxt = row.textContent || "";
+        const entry = Object.entries(RUNNABLE_CATALOG_MAP).find(([title]) => titleTxt.includes(title));
+        const tid = entry ? entry[1].id : null;
+        Array.from(row.children).forEach((ch) => {
+          const t = (ch.textContent || "").trim();
+          const left = parseFloat(ch.style.left) || 0;
+          if (left >= 950 || t.startsWith("Решена") || t === "В процессе" || ch.classList.contains("cat-status-pill")) {
+            ch.remove();
+          }
+        });
+        const st = tid && state.taskStatuses ? state.taskStatuses[tid] : null;
+        if (st) {
+          const pill = document.createElement("span");
+          pill.className = `cat-status-pill ${st.status}`;
+          if (st.status === "solved") {
+            pill.textContent = typeof st.score === "number" ? `Решена · ${st.score}` : "Решена";
+          } else {
+            pill.textContent = "В процессе";
+          }
+          row.appendChild(pill);
+        }
+      });
+    }
+
+    // Replace catalog direction tabs with a clean dropdown next to difficulty/search
     const tabsBar = root.querySelector('[data-nm="Вкладки"]');
-    if (tabsBar) {
-      Array.from(tabsBar.querySelectorAll('[data-nm^="Вкладка / "]')).forEach((tab) => {
-        const tEl = tab.querySelector(".ft");
-        if (!tEl) return;
-        const raw = tEl.textContent.trim();
-        if (/^Все/i.test(raw)) tEl.textContent = "Все 4";
-        else if (/^Бэкенд/i.test(raw)) tEl.textContent = "Бэкенд 2";
-        else if (/^Данные и ML/i.test(raw)) tEl.textContent = "Данные и ML 2";
-        else if (/^(Фронтенд|Аналитика|QA)/i.test(raw)) tab.style.display = "none";
+    let activeTrack = "все";
+    let activeDiff = "все";
+    if (tabsBar && tabsBar.parentElement) {
+      const tabsTop = parseFloat(tabsBar.style.top) || 0;
+      const shiftY = (parseFloat(tabsBar.style.height) || 45) + 16;
+      tabsBar.style.display = "none";
+      Array.from(tabsBar.parentElement.children).forEach((ch) => {
+        if (ch === tabsBar) return;
+        const chTop = parseFloat(ch.style.top);
+        if (!isNaN(chTop) && chTop > tabsTop) {
+          ch.style.top = Math.max(0, chTop - shiftY) + "px";
+        }
       });
     }
 
@@ -4906,25 +5840,192 @@
     });
 
     const titleInp = root.querySelector('[data-nm="Поиск"] .fn-live-input');
-    const tabsWrap = root.querySelector('[data-nm="Вкладки"]');
-    let activeTrack = "все";
+    const searchBox = root.querySelector('[data-nm="Поиск"]');
+    const filterBar = searchBox ? searchBox.parentElement : null;
+    let countLabel = null;
 
-    if (tabsWrap && screenId === "1:5172") {
-      const allTabs = Array.from(tabsWrap.querySelectorAll('[data-nm^="Вкладка / "]'));
-      allTabs.forEach((tab) => {
-        tab.classList.add("is-clickable");
-        const lbl = ((tab.querySelector(".ft") || {}).textContent || "").trim().toLowerCase();
-        tab.addEventListener("click", (e) => {
-          e.stopPropagation();
-          allTabs.forEach((t) => {
-            const act = t === tab;
-            t.style.borderBottomWidth = act ? "2px" : "0px";
-            t.style.borderBottomColor = act ? "var(--t-action-primary)" : "transparent";
-          });
-          activeTrack = lbl.startsWith("все") ? "все" : lbl;
-          applyFilters();
-        });
+    if (filterBar && !filterBar.querySelector(".cat-track-select")) {
+      filterBar.classList.add("cat-filter-bar");
+      let diffBox = null;
+      Array.from(filterBar.children).forEach((ch) => {
+        const txt = (ch.textContent || "").trim();
+        const h = parseFloat(ch.style.height) || 0;
+        if (h > 0 && h <= 2) {
+          ch.style.display = "none";
+          return;
+        }
+        ch.style.position = "relative";
+        ch.style.left = "auto";
+        ch.style.top = "auto";
+        ch.style.flexShrink = "0";
+        if (txt.includes("сложность") || txt.includes("Сложность")) {
+          diffBox = ch;
+        } else if (/^\d+\s+задач/i.test(txt)) {
+          countLabel = ch;
+          ch.classList.add("cat-count-label");
+          ch.style.width = "auto";
+          ch.style.height = "auto";
+        }
       });
+
+      const trackCounts = new Map();
+      const diffCounts = new Map();
+      rowRecords.forEach((rec) => {
+        const tr = (rec.task && rec.task.track) || "";
+        if (tr) trackCounts.set(tr, (trackCounts.get(tr) || 0) + 1);
+        const df = ((rec.task && rec.task.difficulty) || "");
+        if (df) diffCounts.set(df, (diffCounts.get(df) || 0) + 1);
+      });
+
+      const chevSvg =
+        '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+
+      const closeAllMenus = (exceptWrap) => {
+        filterBar.querySelectorAll(".cat-track-wrap.open").forEach((w) => {
+          if (w === exceptWrap) return;
+          w.classList.remove("open");
+          const b = w.querySelector(".cat-track-select");
+          if (b) b.setAttribute("aria-expanded", "false");
+        });
+      };
+
+      const makeFilterDropdown = ({ ariaLabel, minWidth, options, getVal, onSelect, formatBtn }) => {
+        const wrap = document.createElement("div");
+        wrap.className = "cat-track-wrap";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cat-track-select";
+        if (minWidth) btn.style.minWidth = minWidth;
+        btn.setAttribute("aria-haspopup", "listbox");
+        btn.setAttribute("aria-expanded", "false");
+        btn.setAttribute("aria-label", ariaLabel);
+        const curOpt = options.find((o) => o.val === getVal()) || options[0];
+        btn.innerHTML = `<span data-ct-label>${escapeHtml(formatBtn(curOpt))}</span>${chevSvg}`;
+
+        const menu = document.createElement("div");
+        menu.className = "cat-track-menu";
+        menu.setAttribute("role", "listbox");
+
+        const renderMenu = () => {
+          const cur = getVal();
+          menu.innerHTML = options
+            .map(
+              (o) =>
+                `<button type="button" class="cat-track-opt ${cur === o.val ? "active" : ""}" role="option" aria-selected="${cur === o.val ? "true" : "false"}" data-ct-val="${escapeHtml(o.val)}"><span>${escapeHtml(o.label)}</span>${typeof o.count === "number" ? `<span style="opacity:0.65;font-size:12.5px;">${o.count}</span>` : ""}</button>`
+            )
+            .join("");
+          menu.querySelectorAll("[data-ct-val]").forEach((optBtn) => {
+            optBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const val = optBtn.getAttribute("data-ct-val") || "все";
+              const found = options.find((o) => o.val === val) || options[0];
+              onSelect(found.val);
+              const lbl = btn.querySelector("[data-ct-label]");
+              if (lbl) lbl.textContent = formatBtn(found);
+              closeAllMenus(null);
+              renderMenu();
+              applyFilters();
+            });
+          });
+        };
+
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const willOpen = !wrap.classList.contains("open");
+          closeAllMenus(willOpen ? wrap : null);
+          wrap.classList.toggle("open", willOpen);
+          btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+          if (willOpen && appApi && appApi.closeOverlay) {
+            appApi.closeOverlay();
+          }
+        });
+
+        wrap.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            closeAllMenus(null);
+            btn.focus();
+          }
+        });
+
+        renderMenu();
+        wrap.appendChild(btn);
+        wrap.appendChild(menu);
+        return wrap;
+      };
+
+      const onDocClick = (e) => {
+        if (!document.contains(filterBar)) {
+          document.removeEventListener("click", onDocClick, true);
+          return;
+        }
+        if (!e.target || !e.target.closest || !e.target.closest(".cat-track-wrap")) {
+          closeAllMenus(null);
+        }
+      };
+      document.addEventListener("click", onDocClick, true);
+
+      let diffWrap = null;
+      if (diffBox) {
+        const diffOptions = [
+          { val: "все", label: "Любая сложность" },
+          ...["Легкая", "Средняя", "Сложная"]
+            .filter((d) => diffCounts.has(d))
+            .map((d) => ({ val: d.toLowerCase(), label: d, count: diffCounts.get(d) }))
+        ];
+        diffWrap = makeFilterDropdown({
+          ariaLabel: "Сложность",
+          minWidth: "184px",
+          options: diffOptions,
+          getVal: () => activeDiff,
+          onSelect: (v) => {
+            activeDiff = v;
+          },
+          formatBtn: (o) => o.label
+        });
+        diffBox.replaceWith(diffWrap);
+      }
+
+      const trackOptions = [
+        { val: "все", label: "Все направления", count: rowRecords.length },
+        ...Array.from(trackCounts.entries()).map(([tr, cnt]) => ({
+          val: tr.toLowerCase(),
+          label: tr,
+          count: cnt
+        }))
+      ];
+      const trackWrap = makeFilterDropdown({
+        ariaLabel: "Направление",
+        minWidth: "216px",
+        options: trackOptions,
+        getVal: () => activeTrack,
+        onSelect: (v) => {
+          activeTrack = v;
+        },
+        formatBtn: (o) => `${o.label} (${o.count})`
+      });
+
+      const anchor = diffWrap || searchBox;
+      if (anchor && anchor.parentElement === filterBar) {
+        anchor.insertAdjacentElement("afterend", trackWrap);
+      } else {
+        filterBar.appendChild(trackWrap);
+      }
+
+      if (!countLabel) {
+        countLabel = document.createElement("span");
+        countLabel.className = "cat-count-label";
+        filterBar.appendChild(countLabel);
+      } else {
+        filterBar.appendChild(countLabel);
+      }
+    }
+
+    function formatTaskCount(n) {
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      if (mod10 === 1 && mod100 !== 11) return `${n} задача`;
+      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} задачи`;
+      return `${n} задач`;
     }
 
     const emptyBox = document.createElement("div");
@@ -4938,7 +6039,9 @@
 
       const scored = rowRecords.map((rec) => {
         const trackOk = activeTrack === "все" || !rec.task || rec.task.track.toLowerCase().includes(activeTrack);
-        if (!trackOk) return { ...rec, visible: false, sim: 0 };
+        const recDiff = ((rec.task && rec.task.difficulty) || "").toLowerCase();
+        const diffOk = activeDiff === "все" || !rec.task || recDiff === activeDiff;
+        if (!trackOk || !diffOk) return { ...rec, visible: false, sim: 0 };
         if (!q) return { ...rec, visible: true, sim: 0 };
         const textMatch = rec.row.textContent.toLowerCase().includes(qLow);
         const sim = rec.task ? computeTaskSimilarity(q, rec.task).score : 0;
@@ -4966,9 +6069,11 @@
 
       listBox.appendChild(emptyBox);
       emptyBox.style.display = visRows.length === 0 ? "block" : "none";
+      if (countLabel) countLabel.textContent = formatTaskCount(visRows.length);
     }
 
     if (titleInp) titleInp.addEventListener("input", applyFilters);
+    if (countLabel) countLabel.textContent = formatTaskCount(rowRecords.length);
   }
 
   function enhanceInviteTaskSmartFilter(root) {
@@ -5108,79 +6213,115 @@
 
   function injectWhatProblemTestsOnCondition(root, screenId) {
     if ((screenId !== "1:1872" && screenId !== "1:1371") || !CAT.tasksCatalog) return;
+    const isGuest = screenId === "1:1371";
     const content = root.querySelector('[data-nm="Содержимое"]');
-    if (content) content.classList.add("task-detail-content");
     const cols = root.querySelector('[data-nm="Колонки"]');
     if (!cols) return;
-    cols.classList.add("task-detail-cols");
-    const leftCol = cols.firstElementChild;
-    if (!leftCol) return;
+
+    if (isGuest && cols.parentElement) {
+      Array.from(cols.parentElement.children).forEach((ch) => {
+        if (ch !== cols && (ch.textContent || "").includes("Все задачи")) {
+          ch.style.display = "none";
+        }
+      });
+    }
+
+    if (content) content.classList.add("task-detail-content", "td-content", ...(isGuest ? ["is-guest"] : []));
+    cols.classList.add("task-detail-cols", "td-grid");
 
     const info = getActiveTaskInfo();
     const task = CAT.tasksCatalog.find((t) => t.title === info.title);
 
-    // Sync topbar breadcrumb and left-column header to the selected task
     root.querySelectorAll(".app-topbar .ft, .centered-topbar .ft").forEach((t) => {
       if (t.textContent.trim() === "Сервис заказов: дедупликация") {
         t.textContent = info.title;
       }
     });
-    Array.from(leftCol.querySelectorAll(".ft")).forEach((t) => {
-      const s = t.textContent.trim();
-      if (s === "Сервис заказов: дедупликация") t.textContent = info.title;
-      else if (s.startsWith("Бэкенд · средняя")) t.textContent = info.metaLine;
-    });
 
-    // Remove static Figma spec sibling (Файлы проекта / Тесты / Ограничения hardcoded to orders/dedupe.py)
-    Array.from(leftCol.children).forEach((ch) => {
-      if (ch.getAttribute("data-nm") === "Условие") return;
-      const t = ch.textContent || "";
-      if (t.includes("Файлы проекта") || t.includes("orders/dedupe.py") || t.includes("22 теста на весь проект") || t.includes("До 100 000 заказов")) {
-        ch.remove();
-      }
-    });
+    const skillsHtml = task
+      ? task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("")
+      : "";
+    const checksHtml = task
+      ? `
+        <section class="task-tests-card" style="position:relative;margin-top:0;width:100%;box-sizing:border-box;border-radius:12px;">
+          <div class="task-tests-title">
+            <span>Что проверяет эта задача</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">${skillsHtml}</div>
+          </div>
+          <ul class="task-tests-list">${task.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
+        </section>`
+      : "";
 
-    // Rebuild [data-nm="Условие"] cleanly in normal flex flow so any task length fits without overlap
-    const condBox = leftCol.querySelector('[data-nm="Условие"]');
-    if (condBox) {
-      condBox.style.cssText = "position:relative;left:auto;top:auto;width:100%;height:auto;margin-top:88px;display:flex;flex-direction:column;gap:14px;";
-      condBox.innerHTML = `
-        <p style="margin:0;font-size:15px;line-height:22px;color:var(--t-text-primary);">${escapeHtml(info.leadDesc)}</p>
-        <p style="margin:0;font-size:14.5px;line-height:22px;color:var(--t-text-secondary);">${escapeHtml(info.ruleDesc)}</p>
-        <div style="display:flex;flex-direction:column;border-top:1px solid var(--t-border-rule);margin-top:4px;">
-          <div style="display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
-            <span style="font-size:13.5px;font-weight:500;color:var(--t-text-muted);">Файлы проекта</span>
-            <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;line-height:20px;color:var(--t-text-primary);white-space:pre-line;">${escapeHtml(info.filesSummary)}</span>
+    const sideCardHtml = isGuest
+      ? `
+        <div class="td-action-card">
+          <h2 class="td-action-title">Решить задачу</h2>
+          <p class="td-action-sub">Решить задачу можно после регистрации.</p>
+          <div class="td-action-btns">
+            <button type="button" class="r43-btn-primary" data-td-nav="1:1480">Зарегистрироваться</button>
           </div>
-          <div style="display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
-            <span style="font-size:13.5px;font-weight:500;color:var(--t-text-muted);">Тесты</span>
-            <span style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${escapeHtml(info.testsSummary)}</span>
+          <p class="td-guest-login">Уже есть аккаунт? <button type="button" data-td-nav="1:1424">Войти</button></p>
+          <div class="td-facts">
+            <div class="td-fact"><span class="td-fact-k">Таймер</span><span class="td-fact-v">Нет</span></div>
+            <div class="td-fact"><span class="td-fact-k">Подсказки</span><span class="td-fact-v">3, без штрафа</span></div>
+            <div class="td-fact"><span class="td-fact-k">Сложность</span><span class="td-fact-v">${escapeHtml((task && task.difficulty) || info.difficulty || "Средняя")}</span></div>
           </div>
-          <div style="display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
-            <span style="font-size:13.5px;font-weight:500;color:var(--t-text-muted);">Ограничения</span>
-            <span style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${escapeHtml(info.constraintsSummary)}</span>
+        </div>`
+      : `
+        <div class="td-action-card">
+          <h2 class="td-action-title">Решить задачу</h2>
+          <p class="td-action-sub">Без таймера. Можно решать самостоятельно или с пошаговым наставником.</p>
+          <div class="td-action-btns">
+            <button type="button" class="r43-btn-primary" data-td-nav="1:3955">Начать задачу</button>
+            <button type="button" class="r43-btn-secondary" data-td-nav="113:11214">Начать с наставником</button>
+          </div>
+          <p class="td-hint-note">С наставником: подсказки по шагам - запрос, проверка ответа ИИ и тесты в чате.</p>
+          <div class="td-facts">
+            <div class="td-fact"><span class="td-fact-k">Таймер</span><span class="td-fact-v">Нет</span></div>
+            <div class="td-fact"><span class="td-fact-k">Подсказки</span><span class="td-fact-v">3, без штрафа</span></div>
+            <div class="td-fact"><span class="td-fact-k">Сложность</span><span class="td-fact-v">${escapeHtml((task && task.difficulty) || info.difficulty || "Средняя")}</span></div>
+          </div>
+        </div>`;
+
+    cols.innerHTML = `
+      <div class="td-main">
+        <header class="td-head">
+          <h1 class="td-title">${escapeHtml(info.title)}</h1>
+          <div class="td-meta">${escapeHtml(info.metaLine)}</div>
+        </header>
+        <div class="td-desc">
+          <p class="td-lead">${escapeHtml(info.leadDesc)}</p>
+          <p class="td-rule">${escapeHtml(info.ruleDesc)}</p>
+        </div>
+        <div class="td-specs">
+          <div class="td-spec-row">
+            <span class="td-spec-k">Файлы проекта</span>
+            <span class="td-spec-v mono">${escapeHtml(info.filesSummary)}</span>
+          </div>
+          <div class="td-spec-row">
+            <span class="td-spec-k">Тесты</span>
+            <span class="td-spec-v">${escapeHtml(info.testsSummary)}</span>
+          </div>
+          <div class="td-spec-row">
+            <span class="td-spec-k">Ограничения</span>
+            <span class="td-spec-v">${escapeHtml(info.constraintsSummary)}</span>
           </div>
         </div>
-      `;
-    }
+        ${checksHtml}
+      </div>
+      <aside class="td-side" aria-label="Запуск задачи">
+        ${sideCardHtml}
+      </aside>
+    `;
 
-    if (task) {
-      const skillsHtml = task.skills.map((s) => `<span class="task-skill-chip">${escapeHtml(s)}</span>`).join("");
-      const card = document.createElement("div");
-      card.className = "task-tests-card";
-      card.style.cssText = condBox
-        ? "position:relative;margin-top:16px;width:100%;box-sizing:border-box;"
-        : `position:relative;margin-top:${(parseFloat(leftCol.style.height) || 412) + 16}px;width:100%;box-sizing:border-box;`;
-      card.innerHTML = `
-        <div class="task-tests-title">
-          <span>Что проверяет эта задача</span>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">${skillsHtml}</div>
-        </div>
-        <ul class="task-tests-list">${task.testsWhat.map((b) => `<li>${fmtBoldText(b)}</li>`).join("")}</ul>
-      `;
-      leftCol.style.height = "auto";
-      leftCol.appendChild(card);
-    }
+    cols.querySelectorAll("[data-td-nav]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const target = btn.getAttribute("data-td-nav");
+        if (target && appApi) appApi.navigateTo(target, { transition: "instant", resetScroll: true });
+      });
+    });
+
     cols.style.height = "auto";
   }
 
@@ -5249,11 +6390,12 @@
       const topBar = kids[1].children[0];
       if (!topBar || topBar.querySelector(".uni-back-btn")) return;
 
-      // Shift existing left-side breadcrumbs so "← Назад" never overlaps them
+      const backSvg = '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5"/></svg>';
+      // Shift existing left-side breadcrumbs so "Назад" never overlaps them
       Array.from(topBar.children).forEach((ch) => {
         const l = parseFloat(ch.style.left);
         if (!isNaN(l) && l < 500) {
-          ch.style.left = (l + 96) + "px";
+          ch.style.left = (l + 84) + "px";
         }
       });
 
@@ -5262,9 +6404,9 @@
       const btn = document.createElement("button");
       btn.className = "uni-back-btn";
       btn.type = "button";
-      btn.style.cssText = "left:16px;top:9px;";
+      btn.style.cssText = "left:16px;top:10px;";
       btn.title = prevName ? `Вернуться: ${prevName}` : "Назад на предыдущий экран";
-      btn.innerHTML = "<span>←</span><span>Назад</span>";
+      btn.innerHTML = `${backSvg}<span>Назад</span>`;
       btn.addEventListener("click", triggerBack);
       topBar.appendChild(btn);
       return;
@@ -5275,11 +6417,12 @@
       const topBar = kids[0];
       const innerNav = topBar.firstElementChild || topBar;
       if (!innerNav || innerNav.querySelector(".uni-back-btn")) return;
+      const backSvg = '<svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5"/></svg>';
       const btn = document.createElement("button");
       btn.className = "uni-back-btn";
       btn.type = "button";
-      btn.style.cssText = "left:372px;top:13px;";
-      btn.innerHTML = "<span>←</span><span>Назад</span>";
+      btn.style.cssText = "left:372px;top:14px;";
+      btn.innerHTML = `${backSvg}<span>Назад</span>`;
       btn.addEventListener("click", triggerBack);
       innerNav.appendChild(btn);
       return;
@@ -5342,6 +6485,7 @@
         upgradeReportQuestionIcons(rootEl, screenId);
         injectReportTranscriptCard(rootEl, screenId);
         injectCodeBehaviorCard(rootEl, screenId);
+        bindReport24InlineTabs(rootEl, screenId);
       }
       if (screenId === "99:14307" || screenId === "99:16164") {
         injectAnnotatedCodeDiff(rootEl);
@@ -5388,6 +6532,7 @@
       }
 
       injectWhatProblemTestsOnCondition(rootEl, screenId);
+      injectSidebarLogoutButton(rootEl);
       enhanceTaskCatalogSmartFilter(rootEl, screenId);
       if (!rootEl.dataset.smartCatalogBound) {
         enhanceLiveSearch(rootEl);
@@ -5398,6 +6543,9 @@
       const libIds = ["99:8970", "99:9327", "99:9447", "99:9565", "99:9677", "99:9789", "99:9901"];
       if (libIds.includes(modalId)) {
         enhanceStaticMetricLibraryModal(modalEl);
+      }
+      if (modalId === "99:14184") {
+        renderDynamicScoreBreakdownModal(modalEl);
       }
       // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
       if (modalId === "1:4110") {

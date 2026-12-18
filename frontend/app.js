@@ -423,9 +423,27 @@
     });
   }
 
+  function makeKeyboardActivatable(el, role) {
+    if (!el || ["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) return;
+    if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
+    if (role && !el.hasAttribute("role")) el.setAttribute("role", role);
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        el.click();
+      }
+    });
+  }
+
   function attachClick(el, node) {
     if (!node.lk) return;
     el.classList.add("is-clickable");
+    const isCheck = node.lk.a === "toggle" && node.tg === "check" && node.alt;
+    makeKeyboardActivatable(el, isCheck ? "checkbox" : "button");
+    if (isCheck) {
+      el.setAttribute("aria-checked", el.dataset.toggled === "1" ? "true" : "false");
+    }
     el.addEventListener("click", (e) => {
       e.stopPropagation();
       const act = node.lk;
@@ -448,17 +466,20 @@
   }
 
   function toggleCheckbox(el, node) {
+    const wasFocused = document.activeElement === el;
     const isAlt = el.dataset.toggled === "1";
     const nextNode = isAlt ? node : node.alt;
     const replacement = renderNode(nextNode, true);
     replacement.dataset.toggled = isAlt ? "0" : "1";
-    // Re-bind toggle with same original/alt pair
     replacement.classList.add("is-clickable");
+    makeKeyboardActivatable(replacement, "checkbox");
+    replacement.setAttribute("aria-checked", replacement.dataset.toggled === "1" ? "true" : "false");
     replacement.addEventListener("click", (e) => {
       e.stopPropagation();
       toggleCheckbox(replacement, node);
     });
     el.replaceWith(replacement);
+    if (wasFocused) replacement.focus();
   }
 
   function toggleSkillAccordion(el, node) {
@@ -773,7 +794,7 @@
     }
 
     labelScreen.textContent = scr.name;
-    document.title = `${scr.name} — ${DATA.title}`;
+    document.title = `${scr.name} - ${DATA.title}`;
     updateNavButtons();
     highlightActiveDrawerItem();
   }

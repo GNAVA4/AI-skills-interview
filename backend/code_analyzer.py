@@ -87,7 +87,7 @@ def analyze_code_quality(
                     api_preserved = False
                     issues.append(f"Изменена сигнатура `{expected_fn}`: отсутствуют параметры {', '.join(missing)}")
                 else:
-                    strengths.append(f"Публичный контракт `{expected_fn}({', '.join(expected_params)})` сохранён")
+                    strengths.append(f"Публичный контракт `{expected_fn}({', '.join(expected_params)})` сохранен")
             else:
                 strengths.append(f"Публичная функция `{expected_fn}` сохранена")
 

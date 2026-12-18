@@ -29,7 +29,7 @@
       "test_recent_invoices_ordered_desc_and_capped_at_5"
     ]
   },
-  "brief": "После ночного релиза на продакшене эндпоинт GET /api/billing/invoices/summary/ начал падать с ошибкой 500. В проекте доступны логи контейнера PostgreSQL (logs/postgres_prod.log), логи Django/Gunicorn (logs/django_app.log), проблемная миграция 0014_add_status_reason.py, модель billing/models.py и код вьюхи billing/views.py. Найдите первопричины инцидента по логам и коду, устраните 500-ки, утечку между тенантами и SQL-инъекцию, сохранив совместимость со схемой БД как без миграции, так и после неё. Во время работы доступны 3 smoke-теста; полная проверка (включая SQLi, изоляцию тенантов и пустые данные) запускается при сдаче.",
+  "brief": "После ночного релиза на продакшене эндпоинт GET /api/billing/invoices/summary/ начал падать с ошибкой 500. В проекте доступны логи контейнера PostgreSQL (logs/postgres_prod.log), логи Django/Gunicorn (logs/django_app.log), проблемная миграция 0014_add_status_reason.py, модель billing/models.py и код вьюхи billing/views.py. Найдите первопричины инцидента по логам и коду, устраните 500-ки, утечку между тенантами и SQL-инъекцию, сохранив совместимость со схемой БД как без миграции, так и после нее. Во время работы доступны 3 smoke-теста; полная проверка (включая SQLi, изоляцию тенантов и пустые данные) запускается при сдаче.",
   "decisions": [
     {
       "id": "migration_schema_drift",
@@ -40,7 +40,7 @@
       "options": [
         "Проверять наличие колонки через get_table_columns(conn, 'billing_invoice'): читать status_reason если колонка есть, иначе возвращать None",
         "Всегда выбирать status_reason и глушить ошибку через try/except: pass",
-        "Жёстко убрать status_reason из ответа насовсем"
+        "Жестко убрать status_reason из ответа насовсем"
       ],
       "signals": [
         "get_table_columns",
@@ -126,7 +126,7 @@
     {
       "id": "q_null_agg_vs_silent_except",
       "question": "Почему при пустом тенанте возникали `TypeError` и `ZeroDivisionError`, и почему `COALESCE` + явная проверка `count == 0` лучше, чем `try/except: pass`?",
-      "rubric": "SUM по 0 строкам возвращает NULL (None в Python), а count=0 даёт деление на ноль; COALESCE + явная проверка сохраняют честный контракт и не скрывают реальные сбои БД."
+      "rubric": "SUM по 0 строкам возвращает NULL (None в Python), а count=0 дает деление на ноль; COALESCE + явная проверка сохраняют честный контракт и не скрывают реальные сбои БД."
     }
   ]
 }
