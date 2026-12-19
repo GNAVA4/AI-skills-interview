@@ -1561,7 +1561,7 @@
 
 @media (max-width: 1020px) {
   .ns-rubric-profbar { grid-template-columns: 1fr; gap: 10px; }
-  .ns-report-cols.has-aside { grid-template-columns: 1fr; }
+  .ns-report-cols.has-aside { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 900px) {

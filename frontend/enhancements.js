@@ -1382,11 +1382,15 @@
 
     const card = document.createElement("div");
     card.className = "report-transcript-card";
-    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;";
+    card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
 
     let filter = "all";
+    let cardOpen = typeof window !== "undefined" ? window.innerWidth > 900 : true;
+    const toggleChevSvg =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
     function renderTranscript() {
+      card.classList.toggle("is-collapsed", !cardOpen);
       const filtered = entries.filter((e) => {
         if (filter === "prompts") return e.role === "user";
         if (filter === "tools") return Boolean(e.code || e.tool || e.role === "tool");
@@ -1420,25 +1424,25 @@
                   ? "Инструмент / Тесты"
                   : "ИИ-помощник";
               const modeChip = e.mode ? `<span class="rt-badge info">${escapeHtml(e.mode)}</span>` : "";
-              const toolChip = e.tool ? `<span class="rt-badge info" style="font-family:'IBM Plex Mono',monospace;">${escapeHtml(e.tool)}</span>` : "";
+              const toolChip = e.tool ? `<span class="rt-badge info rt-tool-chip">${escapeHtml(e.tool)}</span>` : "";
               const noteChip = e.badge ? `<span class="rt-badge ${e.badge.kind}">${escapeHtml(e.badge.text)}</span>` : "";
               let codeHtml = "";
               if (e.code) {
                 if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
-                  codeHtml = `<div style="margin-top:8px;">${window.__CODE_VIEW__.renderDiffHtml(e.prevCode, e.code, { defaultMode: e.prevCode ? "diff" : "code" })}</div>`;
+                  codeHtml = `<div class="rt-code-wrap">${window.__CODE_VIEW__.renderDiffHtml(e.prevCode, e.code, { defaultMode: e.prevCode ? "diff" : "code" })}</div>`;
                 } else {
-                  codeHtml = `<div class="ws-code-box" style="margin-top:8px;">${escapeHtml(e.code)}</div>`;
+                  codeHtml = `<div class="ws-code-box rt-code-wrap">${escapeHtml(e.code)}</div>`;
                 }
               }
               return `
                 <div class="rt-item ${e.role === "user" ? "rt-user" : ""}">
                   <div class="rt-time">${escapeHtml(e.time)}</div>
-                  <div>
+                  <div class="rt-body">
                     <div class="rt-role-line">
                       <span class="rt-role">${roleLabel}</span>
                       ${modeChip}${toolChip}${noteChip}
                     </div>
-                    <div style="font-size:13.5px;line-height:20px;color:var(--t-text-primary);">${fmtChatText(e.text)}</div>
+                    <div class="rt-msg-text">${fmtChatText(e.text)}</div>
                     ${codeHtml}
                   </div>
                 </div>`;
@@ -1447,22 +1451,49 @@
         : `<div style="padding:16px;text-align:center;color:var(--t-text-muted);font-size:13.5px;">Нет событий для выбранного фильтра</div>`;
 
       card.innerHTML = `
-        <div class="rt-head">
-          <div>
-            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Полный чат с ИИ-помощником (${entries.length})</div>
-            <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Вся история запросов, правок кода, агентских шагов и прогонов тестов</div>
+        <div class="rt-head" role="button" tabindex="0" aria-expanded="${cardOpen ? "true" : "false"}">
+          <div class="rt-head-title-wrap">
+            <div class="rt-head-title">Полный чат с ИИ-помощником (${entries.length})</div>
+            <div class="rt-head-sub">Вся история запросов, правок кода, агентских шагов и прогонов тестов</div>
           </div>
-          <div class="rt-filters">
-            <button class="rt-fbtn ${filter === "all" ? "active" : ""}" data-rtf="all">Все (${entries.length})</button>
-            <button class="rt-fbtn ${filter === "prompts" ? "active" : ""}" data-rtf="prompts">Промпты</button>
-            <button class="rt-fbtn ${filter === "tools" ? "active" : ""}" data-rtf="tools">Код и тесты</button>
-            <button class="rt-fbtn ${filter === "notes" ? "active" : ""}" data-rtf="notes">Отметки оценки</button>
-          </div>
+          <button type="button" class="cb-toggle-btn rt-toggle-btn" aria-expanded="${cardOpen ? "true" : "false"}">
+            <span>${cardOpen ? "Свернуть" : "Развернуть"}</span>
+            <span class="cb-toggle-chev">${toggleChevSvg}</span>
+          </button>
         </div>
-        ${answersBlock}
-        ${commentsBlock}
-        <div class="rt-list">${listHtml}</div>
+        ${cardOpen ? `
+          <div class="rt-filters">
+            <button type="button" class="rt-fbtn ${filter === "all" ? "active" : ""}" data-rtf="all">Все (${entries.length})</button>
+            <button type="button" class="rt-fbtn ${filter === "prompts" ? "active" : ""}" data-rtf="prompts">Промпты</button>
+            <button type="button" class="rt-fbtn ${filter === "tools" ? "active" : ""}" data-rtf="tools">Код и тесты</button>
+            <button type="button" class="rt-fbtn ${filter === "notes" ? "active" : ""}" data-rtf="notes">Отметки оценки</button>
+          </div>
+          ${answersBlock}
+          ${commentsBlock}
+          <div class="rt-list">${listHtml}</div>
+        ` : ""}
       `;
+
+      const toggleCard = (ev) => {
+        if (ev) ev.stopPropagation();
+        cardOpen = !cardOpen;
+        renderTranscript();
+      };
+      const headEl = card.querySelector(".rt-head");
+      const toggleBtn = card.querySelector(".rt-toggle-btn");
+      if (toggleBtn) toggleBtn.addEventListener("click", toggleCard);
+      if (headEl) {
+        headEl.addEventListener("click", (ev) => {
+          if (ev.target.closest(".rt-toggle-btn")) return;
+          toggleCard(ev);
+        });
+        headEl.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            toggleCard(ev);
+          }
+        });
+      }
 
       card.querySelectorAll("[data-rtf]").forEach((b) => {
         b.addEventListener("click", (e) => {
@@ -1471,7 +1502,7 @@
           renderTranscript();
         });
       });
-      if (window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
+      if (cardOpen && window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
         window.__CODE_VIEW__.bindCodeViewToggles(card);
       }
     }
