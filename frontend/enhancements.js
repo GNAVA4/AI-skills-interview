@@ -2689,8 +2689,8 @@
       details.style.display = isOpen ? "flex" : "none";
       row.appendChild(details);
 
-      // Ensure cloned rows (e.g. 6th metric on live 2.4) also toggle on click
-      if (!row.dataset.flowToggleBound && idx >= 5) {
+      // Ensure native rows & cloned rows (e.g. 6th metric on live 2.4) toggle on click
+      if (!row.dataset.flowToggleBound && (idx >= 5 || !row.classList.contains("fn"))) {
         row.dataset.flowToggleBound = "1";
         row.classList.add("is-clickable");
         row.addEventListener("click", (e) => {
@@ -7013,6 +7013,29 @@
     openRichModal,
     closeRichModal,
     goBack: () => appApi && appApi.goBack && appApi.goBack(),
+    openOverlay: (id) => appApi && appApi.openOverlay && appApi.openOverlay(id),
+    getEffectiveReport: (screenId) => getEffectiveReport(screenId),
+    mountRubricBuilder: (rootEl) => enhanceRubricBuilder(rootEl),
+    mountComparison: (rootEl) => injectComparisonRadarHero(rootEl),
+    mountWorkspace: (rootEl, screenId) => enhanceWorkspace(rootEl, screenId),
+    mountReport: (rootEl, screenId) => {
+      if (CAT.radarReports && CAT.radarReports[screenId]) {
+        injectSingleRadarHero(rootEl, screenId);
+        upgradeReportQuestionIcons(rootEl, screenId);
+        injectReportTranscriptCard(rootEl, screenId);
+        injectCodeBehaviorCard(rootEl, screenId);
+        bindReport24InlineTabs(rootEl, screenId);
+      }
+      if (screenId === "99:14307" || screenId === "99:16164") {
+        injectAnnotatedCodeDiff(rootEl);
+      }
+      if (screenId === "1:2542" || screenId === "99:15900" || screenId === "99:14307" || screenId === "99:16164") {
+        bindReportRetryButton(rootEl);
+      }
+      if (screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851") {
+        enhanceCandidateReportExtras(rootEl, screenId);
+      }
+    },
 
     onScreenRender(screenId, rootEl, screenMeta) {
       clearInterval(timerInterval);

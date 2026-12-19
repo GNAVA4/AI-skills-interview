@@ -1670,6 +1670,8 @@
     return root;
   }
 
+  window.__NATIVE_DASHBOARD__ = { makeDashboardShell, ICONS, esc };
+
   // =========================================================================
   // Register ALL Package 2 & Package 3 Screen IDs (including all variants!)
   // =========================================================================
