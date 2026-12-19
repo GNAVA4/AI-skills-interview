@@ -7002,6 +7002,8 @@
 
     openCommandPalette,
     resetDemo,
+    selectTaskId,
+    getActiveTaskId: () => state.wsTaskId || "orders_dedupe",
 
     onScreenRender(screenId, rootEl, screenMeta) {
       clearInterval(timerInterval);
@@ -7012,6 +7014,9 @@
         heartbeatVisHandler = null;
       }
       applyTheme(screenMeta.dark);
+      if (rootEl.dataset.nativeScreen) {
+        return;
+      }
       bindGlobalThemeButtons(rootEl, screenMeta.dark);
       syncSidebarAccount(rootEl);
       injectUniversalBackButton(rootEl, screenId, screenMeta);

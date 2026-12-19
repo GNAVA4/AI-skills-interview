@@ -774,13 +774,29 @@
 
     const doSwap = () => {
       screenLayer.innerHTML = "";
-      const rootEl = renderNode(scr.root, false);
-      if (scr.modal) {
-        rootEl.style.left = "50%";
-        rootEl.style.top = "50%";
-        rootEl.style.transform = "translate(-50%, -50%)";
+      const nativeFn = window.__NATIVE_SCREENS__ && window.__NATIVE_SCREENS__[screenId];
+      let rootEl;
+      if (nativeFn) {
+        rootEl = nativeFn({
+          screenId,
+          scr,
+          navigateTo,
+          openOverlay,
+          goBack: () => {
+            if (historyIdx > 0) btnBack.click();
+            else navigateTo("1:1246");
+          }
+        });
+        rootEl.dataset.nativeScreen = screenId;
       } else {
-        applyResponsiveShell(rootEl, scr);
+        rootEl = renderNode(scr.root, false);
+        if (scr.modal) {
+          rootEl.style.left = "50%";
+          rootEl.style.top = "50%";
+          rootEl.style.transform = "translate(-50%, -50%)";
+        } else {
+          applyResponsiveShell(rootEl, scr);
+        }
       }
       screenLayer.appendChild(rootEl);
       screenLayer.classList.remove("fade-out");
