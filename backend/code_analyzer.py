@@ -109,11 +109,23 @@ def analyze_code_quality(
             const_txt = " ".join(
                 str(v.value) for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
             ).upper()
-            if any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
-                if any(v for v in node.values if isinstance(v, ast.FormattedValue)):
-                    # Check if interpolation looks like direct user data (tenant_id / status) rather than safe column list
-                    expr_src = ast.unparse(node) if hasattr(ast, "unparse") else ""
-                    if any(tok in expr_src for tok in ("tenant_id", "status =", "where_clause")):
+            has_fmt = any(isinstance(v, ast.FormattedValue) for v in node.values)
+            if has_fmt:
+                expr_src = ast.unparse(node) if hasattr(ast, "unparse") else ""
+                if any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
+                    if any(tok in expr_src for tok in ("tenant_id", "status =", "status=", "where_clause", "'{", '"{')):
+                        sql_fstring_risk = True
+                elif any(tok in expr_src for tok in ("tenant_id", "status =", "status=")) and ("'{" in expr_src or '"{' in expr_src):
+                    sql_fstring_risk = True
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
+            # Single-arg execute(f"SELECT ... {var}") without bound params sequence is SQLi risk
+            if len(node.args) == 1 and isinstance(node.args[0], ast.JoinedStr):
+                arg0 = node.args[0]
+                if any(isinstance(v, ast.FormattedValue) for v in arg0.values):
+                    const_txt = " ".join(
+                        str(v.value) for v in arg0.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                    ).upper()
+                    if any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
                         sql_fstring_risk = True
     if sql_fstring_risk:
         antipatterns.append("Потенциальная SQL-инъекция через f-строку в SQL-запросе")

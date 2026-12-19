@@ -6657,7 +6657,7 @@ select:focus-visible {
 }
 
 .ws-ctx-wrap:hover .ws-ctx-popover,
-.ws-ctx-wrap:focus-within .ws-ctx-popover {
+.ws-ctx-wrap.is-open .ws-ctx-popover {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);

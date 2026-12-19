@@ -143,34 +143,64 @@
     const userMsgs = msgs.filter((m) => m.role === "user");
     const hintsUsed = Math.max(0, (wsState.hintIdx || 1) - 1);
     const allUserText = userMsgs.map((m) => m.text.toLowerCase()).join(" ");
+    const codeWeight = typeof wsState.codeWeight === "number" ? wsState.codeWeight : 5;
+    const codePenaltyMax = typeof wsState.codePenaltyMax === "number" ? wsState.codePenaltyMax : 0;
+    const skillWeightPct = 100 - codeWeight;
 
-    let promptScore = 4;
+    if (userMsgs.length === 0 && !wsState.editedCodeManually) {
+      const names0 = ["Постановка запроса", "Проверка ответа ИИ", "Итерации и правки", "Понимание решения", "Эффективность"];
+      const weights0 = [20, 25, 20, 15, 20];
+      return {
+        mode: "training",
+        score: 0,
+        skillPct: 0,
+        skillWeightPct,
+        testPct: 0,
+        codeWeight,
+        codePenaltyMax,
+        codePts: 0,
+        codePenalty: 0,
+        maxScore: 100,
+        testsPassed: 0,
+        testsTotal: evalRes.total,
+        tokens: { input: 0, output: 0, total: 0 },
+        meta: `Python 3.11 · Пустая попытка · Запросов: 0 · Тесты: 0/${evalRes.total}`,
+        verdict: "Попытка завершена без действий: код не изменялся, запросы к ИИ не отправлялись. Итог: 0/100.",
+        axes: names0.map((n, i) => ({ name: n, score: 0, max: 5, weight: weights0[i], why: "Действия по задаче не выполнялись.", criteria: [{ label: "Участие в задаче", status: "missed", detail: "0 запросов и 0 правок кода." }] })),
+        hasCustomChanges: false
+      };
+    }
+
+    let promptScore = 2;
     if (allUserText.includes("гранич") || allUserText.includes("крайн") || allUserText.includes("пуст") || allUserText.includes("api")) promptScore = 5;
-    else if (userMsgs.length <= 1) promptScore = 3;
+    else if (allUserText.length >= 45) promptScore = 3;
 
-    let verifyScore = 2;
-    if (wsState.verifiedBeforeInsert || wsState.runs >= 3) verifyScore = 4;
-    if (wsState.verifiedBeforeInsert && (allUserText.includes("гранич") || allUserText.includes("тест"))) verifyScore = 5;
-    if (wsState.agentMode === "auto" && !wsState.manualReviewed) verifyScore = Math.min(verifyScore, 3);
+    let verifyScore = wsState.runs > 0 ? 2 : 1;
+    const hasConcreteVerify = allUserText.includes("гранич") || allUserText.includes("none") || allUserText.includes("59") || allUserText.includes("исправ") || allUserText.includes("почему") || allUserText.includes("что ты");
+    if (wsState.runs > 0 && hasConcreteVerify) verifyScore = evalRes.allPassed ? 5 : 3;
+    else if (wsState.runs > 0 && wsState.manualReviewed) verifyScore = 3;
 
     let iterScore = evalRes.allPassed ? 4 : 2;
-    if (evalRes.allPassed && userMsgs.length >= 2 && userMsgs.length <= 6 && wsState.runs >= 3) iterScore = 5;
+    if (evalRes.allPassed && userMsgs.length >= 2 && userMsgs.length <= 6 && wsState.runs >= 2) iterScore = 5;
 
-    let understandScore = 3;
-    if (allUserText.includes("сложност") || allUserText.includes("объясн") || allUserText.includes("почему") || wsState.manualReviewed) understandScore = 4;
+    let understandScore = 2;
+    if (allUserText.includes("сложност") || allUserText.includes("объясн") || allUserText.includes("почему") || wsState.manualReviewed) understandScore = 3;
     if ((allUserText.includes("сложност") || allUserText.includes("объясн")) && wsState.editedCodeManually) understandScore = 5;
 
-    let effScore = 4;
+    let effScore = 3;
     if (evalRes.allPassed && hintsUsed === 0 && userMsgs.length <= 4) effScore = 5;
-    else if (hintsUsed >= 2 || userMsgs.length > 7) effScore = 3;
+    else if (hintsUsed >= 2 || userMsgs.length > 7) effScore = 2;
     else if (!evalRes.allPassed) effScore = 2;
 
-    const weights = [25, 25, 20, 15, 15];
+    const weights = [20, 25, 20, 15, 20];
     const scores = [promptScore, verifyScore, iterScore, understandScore, effScore];
     const names = ["Постановка запроса", "Проверка ответа ИИ", "Итерации и правки", "Понимание решения", "Эффективность"];
     const skillPct = Math.round(scores.reduce((acc, s, i) => acc + (s / 5) * weights[i], 0));
-    const testPct = Math.round((evalRes.passed / evalRes.total) * 100);
-    const totalScore = Math.round(skillPct * (2 / 3) + testPct * (1 / 3));
+    const testRatio = evalRes.passed / evalRes.total;
+    const testPct = Math.round(testRatio * 100);
+    const codePts = Math.round(testRatio * codeWeight);
+    const codePenalty = Math.round((1 - testRatio) * codePenaltyMax);
+    const totalScore = Math.max(0, Math.min(100, Math.round((skillPct * skillWeightPct) / 100 + (testPct * codeWeight) / 100) - codePenalty));
 
     let maxIdx = 0, minIdx = 0;
     scores.forEach((s, i) => {
@@ -220,7 +250,12 @@
       mode: "training",
       score: totalScore,
       skillPct,
+      skillWeightPct,
       testPct,
+      codeWeight,
+      codePenaltyMax,
+      codePts,
+      codePenalty,
       maxScore: 100,
       testsPassed: evalRes.passed,
       testsTotal: evalRes.total,
@@ -232,13 +267,14 @@
     };
   }
 
-  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, lastTestResult, testsStale, onThinking, onToken, onDone }) {
+  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, lastTestResult, testsStale, signal, onThinking, onToken, onDone, onAbort }) {
     // 1. Primary path: talk to local Python backend POST /api/ai/chat (SSE)!
     if (isHttp) {
       try {
         const res = await fetch("/api/ai/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal,
           body: JSON.stringify({
             taskId: taskId || "orders_dedupe",
             taskProfile: taskProfile || undefined,
@@ -255,9 +291,13 @@
           const reader = res.body.getReader();
           const decoder = new TextDecoder("utf-8");
           let buf = "";
-          let curEvent = "message";
 
           while (true) {
+            if (signal && signal.aborted) {
+              try { await reader.cancel(); } catch (_) {}
+              if (onAbort) onAbort();
+              return;
+            }
             const { done, value } = await reader.read();
             if (done) break;
             buf += decoder.decode(value, { stream: true });
@@ -284,7 +324,11 @@
           }
           return;
         }
-      } catch (_) {
+      } catch (err) {
+        if ((err && err.name === "AbortError") || (signal && signal.aborted)) {
+          if (onAbort) onAbort();
+          return;
+        }
         backendOnline = false;
       }
     }
@@ -293,9 +337,17 @@
     const text = "Проанализировал `orders/dedupe.py` (офлайн-заглушка): обрезал `created_at` до минуты (`[:16]`) с сохранением первого заказа и порядка.";
     let acc = "";
     for (const w of text.split(" ")) {
+      if (signal && signal.aborted) {
+        if (onAbort) onAbort();
+        return;
+      }
       acc += (acc ? " " : "") + w;
       if (onToken) onToken(acc);
       await new Promise((r) => setTimeout(r, 18));
+    }
+    if (signal && signal.aborted) {
+      if (onAbort) onAbort();
+      return;
     }
     onDone({
       text: acc,
@@ -378,7 +430,9 @@
             editedCodeManually: Boolean(wsState.editedCodeManually),
             manualEdits: wsState.manualEdits || (wsState.editedCodeManually ? 1 : 0),
             comprehensionAnswers: Array.isArray(wsState.comprehensionAnswers) ? wsState.comprehensionAnswers : [],
-            customMetrics: Array.isArray(wsState.customMetrics) && wsState.customMetrics.length ? wsState.customMetrics : undefined
+            customMetrics: Array.isArray(wsState.customMetrics) && wsState.customMetrics.length ? wsState.customMetrics : undefined,
+            codeWeight: typeof wsState.codeWeight === "number" ? wsState.codeWeight : undefined,
+            codePenaltyMax: typeof wsState.codePenaltyMax === "number" ? wsState.codePenaltyMax : undefined
           })
         });
         if (res.ok) {

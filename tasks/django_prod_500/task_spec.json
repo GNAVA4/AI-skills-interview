@@ -36,17 +36,17 @@
       "required": true,
       "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
       "title": "Совместимость со схемой БД (status_reason)",
-      "question": "Миграция 0014 не применилась в проде (lock_timeout). Как billing/views.py должен читать status_reason?",
+      "question": "Как billing/views.py должен работать с колонкой status_reason, если схема БД в проде отстаёт от модели?",
       "options": [
-        "Проверять наличие колонки через get_table_columns(conn, 'billing_invoice'): читать status_reason если колонка есть, иначе возвращать None",
-        "Всегда выбирать status_reason и глушить ошибку через try/except: pass",
-        "Жёстко убрать status_reason из ответа насовсем"
+        "Проверять наличие колонки через get_table_columns(conn, 'billing_invoice') и условно выбирать status_reason или NULL",
+        "Выполнять SELECT с status_reason и при OperationalError делать точечный fallback-запрос без этой колонки",
+        "Запрашивать схему отдельным SELECT один раз и кешировать флаг миграции на уровне процесса"
       ],
       "signals": [
         "get_table_columns",
         "(провер\\w*|наличи\\w*|существ\\w*).{0,35}status_reason",
-        "status_reason.{0,35}(если\\s+есть|нет\\s+колонки|отсутств|none|схем)",
-        "миграц\\w*.{0,35}(не\\s+примен|упал|lock_timeout|отста)"
+        "status_reason.{0,35}(если\\s+есть|нет\\s+колонки|отсутств|none|схем|fallback)",
+        "operationalerror.{0,35}status_reason|status_reason.{0,35}operationalerror"
       ]
     },
     {
@@ -56,9 +56,9 @@
       "title": "Параметризация SQL и изоляция тенантов",
       "question": "Как исправить SQL-инъекцию и логику фильтра WHERE в billing/views.py?",
       "options": [
-        "Перевести все SQL-запросы на параметризацию (? / %s) и заключить фильтры tenant_id/status/is_archived в корректный AND со скобками",
-        "Экранировать одинарные кавычки через replace(\"'\", \"''\") в f-строках",
-        "Оставить f-строки и просто добавить скобки вокруг OR is_archived = 0"
+        "Два отдельных параметризованных SQL-шаблона (со status и без) с явным AND и скобками",
+        "Allowlist допустимых значений для status + параметризация tenant_id и пост-фильтрация is_archived в Python",
+        "Единый параметризованный запрос (? / %s) с динамическим списком WHERE-условий через AND и скобками вокруг is_archived"
       ],
       "signals": [
         "параметриз\\w*",
@@ -70,7 +70,6 @@
         "(sql[ -]?инъекц|sqli|f-?строк).{0,35}(убр|замен|парамет|исправ)",
         "(?:скобк\\w*|приоритет\\w*).{0,30}(?:where|and|or|is_archived|тенант)",
         "and.{0,20}or.{0,25}(?:скобк|приоритет|исправ|убр|замен|is_archived)",
-        "изоляц\\w*\\s+тенант",
         "(?:скобк\\w*|приоритет\\w*|исправ\\w*|фильтр\\w*).{0,30}is_archived"
       ]
     },
@@ -79,11 +78,11 @@
       "required": true,
       "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
       "title": "Пустой тенант, NULL и валидация входа",
-      "question": "Как обрабатывать пустой tenant_id, SUM(amount_cents) = NULL и деление на 0?",
+      "question": "Как эндпоинт должен обрабатывать пустой tenant_id и случай, когда у тенанта нет счетов?",
       "options": [
-        "Возвращать 400 при пустом tenant_id; использовать COALESCE(SUM(...), 0) и average_amount = 0.0 при count == 0",
-        "Оборачивать всю функцию в try/except Exception: return {'status_code': 200}",
-        "Возвращать 500 при отсутствии инвойсов у нового тенанта"
+        "Валидация пустого tenant_id → 400, обработка SUM(...) = NULL в Python (or 0) и average_amount = None при count == 0",
+        "Валидация пустого tenant_id → 400, агрегация в SQL через COALESCE(SUM(...), 0) и average_amount = 0.0 при count == 0",
+        "Возврат 404 при отсутствии счетов у тенанта и 400 при пустом tenant_id"
       ],
       "signals": [
         "coalesce",
@@ -100,21 +99,21 @@
       "title": "Безопасная миграция на 42M строк",
       "question": "Как безопасно выкатить добавление колонки status_reason на таблицу 42M строк в PostgreSQL?",
       "options": [
-        "Expand-and-contract: добавить nullable-колонку (без rewrite), сделать backfill батчами, затем при необходимости constraint NOT VALID",
-        "Повторять ALTER TABLE ADD COLUMN NOT NULL без default с увеличенным таймаутом"
+        "Expand-and-contract: nullable-колонка без переписывания таблицы, backfill батчами, затем CHECK ... NOT VALID и VALIDATE CONSTRAINT",
+        "Создание таблицы-дублёра с триггером синхронизации и переключение через RENAME в короткой транзакции"
       ],
       "signals": [
         "nullable|null=true",
         "expand[- ]and[- ]contract|expand.{0,20}contract",
         "backfill|батч",
-        "not\\s+valid|lock_timeout"
+        "not\\s+valid"
       ]
     }
   ],
   "telemetrySignals": {
     "fileKeywords": ["views.py", "billing/", "get_invoice_summary", "postgres_prod.log", "django_app.log", "0014_add_status_reason"],
     "constraintKeywords": ["status_reason", "get_table_columns", "параметриз", "coalesce", "is_archived", "tenant_id", "400", "lock_timeout", "инъекц", "sqli"],
-    "edgeKeywords": ["пуст", "none", "null", "coalesce", "ноль", "zero", "апостроф", "reilly", "archived", "400", "инъекц", "sqli", "пример", "тест"],
+    "edgeKeywords": ["пустой", "пустого", "пустых", "пустое", "none", "null", "coalesce", "делен", "count == 0", "zero", "апостроф", "reilly", "archived", "status_code", "инъекц", "sqli"],
     "understandingKeywords": ["lock_timeout", "миграц", "приоритет", "precedence", "инъекц", "sqli", "coalesce", "nullable", "backfill", "почему", "объясн", "причин"]
   },
   "comprehensionQuestions": [

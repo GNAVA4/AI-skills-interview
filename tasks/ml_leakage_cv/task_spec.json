@@ -38,15 +38,13 @@
       "title": "Утечка в признаках (target leakage)",
       "question": "Какой признак в NUMERIC_FEATURES является утечкой будущего и как с ним поступить?",
       "options": [
-        "Удалить post_churn_refund из признаков — возврат возникает только после оттока",
-        "Оставить post_churn_refund, но стандартизировать внутри фолда",
-        "Заменить post_churn_refund на бинарный флаг > 0"
+        "Заменить post_churn_refund на лаговый признак возвратов за прошлые периоды, если доступен, иначе бинарный индикатор",
+        "Стандартизировать post_churn_refund строго внутри train-фолда и оставить в модели",
+        "Полностью исключить post_churn_refund из матрицы признаков, т.к. возврат возникает после факта оттока"
       ],
       "signals": [
-        "(удал|убр|убер|исключ|выки|не\\s+использ|утечк\\w*|leak\\w*).{0,35}post_churn_refund",
-        "post_churn_refund.{0,35}(удал|убр|убер|исключ|выки|не\\s+использ|утечк|leak|после\\s+отток|будущ)",
-        "утечк\\w*\\s+(таргет|признак|из\\s+будущ)",
-        "target\\s*leak"
+        "(удал|убр|убер|исключ|выки|не\\s+использ).{0,35}post_churn_refund",
+        "post_churn_refund.{0,35}(удал|убр|убер|исключ|выки|не\\s+использ|после\\s+отток|будущ)"
       ]
     },
     {
@@ -56,9 +54,9 @@
       "title": "Схема разбиения (CV split)",
       "question": "Как разбивать записи на train и validation фолды?",
       "options": [
-        "Отсортировать по event_date и использовать expanding window (train = прошлое, val = следующее окно)",
-        "Оставить random shuffle K-fold с фиксированным seed",
-        "Разбить по customer_id без учёта event_date"
+        "Сортировка по event_date и expanding-window CV (train = прошлое, val = следующее окно)",
+        "Групповой split по customer_id с сохранением доли классов",
+        "Rolling/sliding window фиксированной длины по event_date"
       ],
       "signals": [
         "expanding",
@@ -77,9 +75,9 @@
       "title": "Изоляция препроцессинга (fit/transform)",
       "question": "Где должны обучаться импьютер, z-score скейлер и target encoding?",
       "options": [
-        "Строго внутри каждого фолда только на train_rows, затем transform на train и val",
-        "Один раз на всём датасете до цикла фолдов",
-        "Скейлер внутри фолда, а target encoding на всём датасете"
+        "Обучать скейлер внутри фолда, а target encoding считать с Laplace smoothing по всему датасету",
+        "Обучать импьютер, скейлер и target encoding строго внутри каждого фолда на train_rows, затем transform на train/val",
+        "Обучать импьютер по всему датасету, а скейлер и target encoding — внутри фолда"
       ],
       "signals": [
         "внутри\\s+(кажд\\w*\\s+)?фолд",
@@ -99,9 +97,9 @@
       "title": "Новые категории и нулевая дисперсия",
       "question": "Как обрабатывать неизвестный plan в val и признак с std == 0?",
       "options": [
-        "Неизвестный plan → глобальное среднее churned на train; std == 0 → 0.0",
-        "Бросать KeyError / ZeroDivisionError",
-        "Кодировать неизвестный plan нулём"
+        "Кодировать неизвестный plan нулём, а признак с std == 0 исключать из фолда",
+        "Кодировать неизвестный plan глобальным средним таргета на train (prior), а при std == 0 возвращать 0.0",
+        "Объединять редкие и неизвестные категории в отдельный бакет other до обучения"
       ],
       "signals": [
         "неизвестн\\w*\\s+категор",
@@ -115,7 +113,7 @@
   "telemetrySignals": {
     "fileKeywords": ["validation.py", "ml/", "evaluate_churn_pipeline"],
     "constraintKeywords": ["event_date", "post_churn_refund", "train", "фолд", "leakage", "утечк", "expanding", "временн", "target", "скейлер", "не мутир"],
-    "edgeKeywords": ["unseen", "категор", "none", "пуст", "std", "дисперс", "провер", "тест", "пример", "инвариант", "мутац"],
+    "edgeKeywords": ["unseen", "категор", "none", "пустой", "пустого", "пустых", "пустое", "std==", "std ==", "дисперс", "инвариант", "мутац"],
     "understandingKeywords": ["leakage", "утечк", "look-ahead", "будущ", "почему", "объясн", "компромисс", "дисперс", "prior", "expanding", "overfit", "переобуч"]
   },
   "comprehensionQuestions": [

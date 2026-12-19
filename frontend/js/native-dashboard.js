@@ -385,7 +385,7 @@
     const activeId = (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe";
     const t = TASK_LIST.find((x) => x.id === activeId) || TASK_LIST[1];
 
-    return makeDashboardShell({
+    const root = makeDashboardShell({
       activeNav: "tasks",
       backTo: "1:1671",
       crumbs: [{ label: "Практика" }, { label: "Задачи", go: "1:1671" }, { label: t.title }],
@@ -416,6 +416,7 @@
                   ${t.checks.map((c) => `<li>${c}</li>`).join("")}
                 </ul>
               </div>
+              <div id="ns-task-rubric-slot" style="margin-top:16px;"></div>
             </div>
 
             <aside class="ns-card">
@@ -438,6 +439,11 @@
         </div>
       `
     });
+    const rubSlot = root.querySelector("#ns-task-rubric-slot");
+    if (rubSlot && enh().mountTaskRubricCard) {
+      enh().mountTaskRubricCard(rubSlot, t.id);
+    }
+    return root;
   }
 
   // --- 2.6 Мои результаты (1:1992, 99:6994, 99:7146) ---
@@ -909,11 +915,14 @@
   // --- 4.2 Приглашение кандидата (3-step wizard, all 15 variants, zero duplicates/clipping!) ---
   function renderInviteWizard({ screenId, navigateTo }) {
     const wizardTasks = [
-      { id: "dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · средняя · 6 файлов · 3 часа", shortMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов", checks: TASK_LIST[1].checks },
-      { id: "cart", title: "Баг в корзине магазина", track: "Фронтенд", meta: "Фронтенд · средняя · 5 файлов · 2 часа", shortMeta: "Фронтенд · средняя · 5 файлов · 2 часа", checks: ["Воспроизведение <strong>race condition при обновлении количества</strong>", "Устранение <strong>рассинхронизации итоговой суммы и скидок</strong>", "Написание <strong>регрессионных тестов на крайние случаи</strong>"] },
-      { id: "csv", title: "Выгрузка отчёта в CSV", track: "Аналитика", meta: "Аналитика · лёгкая · 4 файла · 1,5 часа", shortMeta: "Аналитика · лёгкая · 4 файла · 1,5 часа", checks: ["Корректное <strong>экранирование кавычек и UTF-8 BOM</strong>", "Потоковую выгрузку <strong>без переполнения памяти</strong>", "Проверку <strong>итоговых агрегатов и форматов дат</strong>"] },
-      { id: "qa", title: "Тест-кейсы для формы регистрации", track: "QA", meta: "QA · средняя · 3 файла · 2 часа", shortMeta: "QA · средняя · 3 файла · 2 часа", checks: ["Покрытие <strong>граничных значений и негативных сценариев</strong>", "Проверку <strong>безопасности, валидации email и пароля</strong>", "Ясную структуру <strong>шагов воспроизведения и ожидаемого результата</strong>"] },
-      { id: "logs", title: "Парсер логов", track: "Бэкенд", meta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", shortMeta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", checks: ["Устойчивый парсинг <strong>нестандартных и битых строк логов</strong>", "Агрегацию <strong>ошибок 5xx по эндпоинтам за окно времени</strong>", "Эффективность по памяти <strong>на файлах 1+ ГБ</strong>"] }
+      { id: "dedupe", rubricTaskId: "orders_dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · средняя · 2 файла · 1 час · 12 тестов", shortMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов", checks: TASK_LIST[1].checks },
+      { id: "django", rubricTaskId: "django_prod_500", title: "Django Prod 500: диагностика и SQLi", track: "Бэкенд", meta: "Бэкенд · сложная · 5 файлов · 1,5 часа · 13 тестов", shortMeta: "Бэкенд · сложная · 5 файлов · около 1,5 часов · 13 автотестов", checks: TASK_LIST[0].checks },
+      { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 12 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 12 автотестов", checks: TASK_LIST[2].checks },
+      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[3].checks },
+      { id: "cart", rubricTaskId: "orders_dedupe", title: "Баг в корзине магазина", track: "Фронтенд", meta: "Фронтенд · средняя · 5 файлов · 2 часа", shortMeta: "Фронтенд · средняя · 5 файлов · 2 часа", checks: ["Воспроизведение <strong>race condition при обновлении количества</strong>", "Устранение <strong>рассинхронизации итоговой суммы и скидок</strong>", "Написание <strong>регрессионных тестов на крайние случаи</strong>"] },
+      { id: "csv", rubricTaskId: "data_cleaning", title: "Выгрузка отчёта в CSV", track: "Аналитика", meta: "Аналитика · лёгкая · 4 файла · 1,5 часа", shortMeta: "Аналитика · лёгкая · 4 файла · 1,5 часа", checks: ["Корректное <strong>экранирование кавычек и UTF-8 BOM</strong>", "Потоковую выгрузку <strong>без переполнения памяти</strong>", "Проверку <strong>итоговых агрегатов и форматов дат</strong>"] },
+      { id: "qa", rubricTaskId: "orders_dedupe", title: "Тест-кейсы для формы регистрации", track: "QA", meta: "QA · средняя · 3 файла · 2 часа", shortMeta: "QA · средняя · 3 файла · 2 часа", checks: ["Покрытие <strong>граничных значений и негативных сценариев</strong>", "Проверку <strong>безопасности, валидации email и пароля</strong>", "Ясную структуру <strong>шагов воспроизведения и ожидаемого результата</strong>"] },
+      { id: "logs", rubricTaskId: "django_prod_500", title: "Парсер логов", track: "Бэкенд", meta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", shortMeta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", checks: ["Устойчивый парсинг <strong>нестандартных и битых строк логов</strong>", "Агрегацию <strong>ошибок 5xx по эндпоинтам за окно времени</strong>", "Эффективность по памяти <strong>на файлах 1+ ГБ</strong>"] }
     ];
 
     let step = (screenId === "1:4490" || screenId === "25:5226" || screenId === "25:5365" || screenId === "25:5504" || screenId === "25:5643") ? 2
@@ -962,6 +971,19 @@
 
     function renderRight() {
       const t = wizardTasks.find((x) => x.id === selectedId) || wizardTasks[0];
+      const rubCfg = enh().getTaskRubricConfig ? enh().getTaskRubricConfig(t.rubricTaskId) : null;
+      const rubSummaryHtml = rubCfg && wizData.aiAllowed ? `
+        <div class="ns-card-raised">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <span style="font-size:14px;font-weight:600;">Профиль оценки</span>
+            <span class="ns-pill ${rubCfg.isCustom ? "ns-pill-info" : "ns-pill-neutral"}">${rubCfg.isCustom ? "Настроен" : "Рекомендован"}</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+            ${rubCfg.metrics.map((m) => `<span class="tr-pill"><span>${esc(m.name)}</span><strong>${m.weight}%</strong></span>`).join("")}
+          </div>
+          <div style="font-size:12px;color:var(--t-text-muted);">Навыки: <strong>${100 - rubCfg.codeWeight}%</strong> · Поведение кода и тесты: <strong>${rubCfg.codeWeight}%</strong></div>
+        </div>
+      ` : "";
       rightEl.innerHTML = `
         <div class="ns-card">
           <div style="font-size:12.5px;color:var(--t-text-faint);margin-bottom:8px;">Письмо кандидату</div>
@@ -972,6 +994,8 @@
           </p>
           <div style="font-size:13px;color:var(--t-text-muted);font-family:'IBM Plex Mono',monospace;">Код: ${esc(wizData.code)}</div>
         </div>
+
+        ${rubSummaryHtml}
 
         <div class="ns-card-raised">
           <div style="font-size:14px;font-weight:600;margin-bottom:8px;">Что проверяет выбранная задача</div>
@@ -1061,14 +1085,37 @@
               <input type="checkbox" id="ns-w-ai" ${wizData.aiAllowed ? "checked" : ""} />
               <span>ИИ-помощник разрешён (оценивается умение работать с ИИ)</span>
             </label>
+            <div id="ns-w-rubric-slot"></div>
             <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;">
               <button type="button" id="ns-w-prev2" class="ns-btn ns-btn-outline">← Назад</button>
               <button type="button" id="ns-w-next2" class="ns-btn ns-btn-primary">Далее: кому отправить →</button>
             </div>
           </div>
         `;
+        const curTaskObj = wizardTasks.find((x) => x.id === selectedId) || wizardTasks[0];
+        const rubSlot = leftEl.querySelector("#ns-w-rubric-slot");
+        const drawInviteRubric = () => {
+          if (!rubSlot) return;
+          if (!wizData.aiAllowed) {
+            rubSlot.innerHTML = `<div style="font-size:13px;color:var(--t-text-muted);padding:10px 12px;border-radius:10px;background:var(--t-bg-raised);">Без ИИ-помощника оценка строится только по результату кода и тестов.</div>`;
+            return;
+          }
+          if (enh().mountTaskRubricCard) {
+            enh().mountTaskRubricCard(rubSlot, curTaskObj.rubricTaskId, {
+              expandedByDefault: true,
+              showProfilePresets: true,
+              title: "Профиль метрик и веса оценки",
+              onChange: () => renderRight()
+            });
+          }
+        };
+        drawInviteRubric();
         leftEl.querySelector("#ns-w-dead").addEventListener("change", (e) => { wizData.deadline = e.target.value; renderRight(); });
-        leftEl.querySelector("#ns-w-ai").addEventListener("change", (e) => { wizData.aiAllowed = e.target.checked; renderRight(); });
+        leftEl.querySelector("#ns-w-ai").addEventListener("change", (e) => {
+          wizData.aiAllowed = e.target.checked;
+          drawInviteRubric();
+          renderRight();
+        });
         leftEl.querySelector("#ns-w-prev2").addEventListener("click", () => { step = 1; renderStep(); });
         leftEl.querySelector("#ns-w-next2").addEventListener("click", () => {
           wizData.vacancy = leftEl.querySelector("#ns-w-vac").value;
@@ -1102,7 +1149,26 @@
         leftEl.querySelector("#ns-w-prev3").addEventListener("click", () => { step = 2; renderStep(); });
         leftEl.querySelector("#ns-w-send-form").addEventListener("submit", (e) => {
           e.preventDefault();
-          toast(`Приглашение отправлено: ${leftEl.querySelector("#ns-w-cname").value}`);
+          const curT = wizardTasks.find((x) => x.id === selectedId) || wizardTasks[0];
+          const rubCfg = enh().getTaskRubricConfig ? enh().getTaskRubricConfig(curT.rubricTaskId) : null;
+          const cname = leftEl.querySelector("#ns-w-cname").value.trim();
+          const cmail = leftEl.querySelector("#ns-w-cmail").value.trim();
+          const st = enh().getState ? enh().getState() : null;
+          if (st) {
+            st.invitedCandidates = Array.isArray(st.invitedCandidates) ? st.invitedCandidates : [];
+            st.invitedCandidates.unshift({
+              name: cname,
+              email: cmail,
+              taskId: curT.rubricTaskId,
+              taskTitle: curT.title,
+              vacancy: wizData.vacancy,
+              aiAllowed: wizData.aiAllowed,
+              rubric: rubCfg,
+              sentAt: new Date().toISOString()
+            });
+            if (enh().persistState) enh().persistState();
+          }
+          toast(`Приглашение отправлено: ${cname} (${curT.title})`);
           navigateTo("1:4154");
         });
       }

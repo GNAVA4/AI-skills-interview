@@ -1431,8 +1431,8 @@ window.__METRICS_CATALOG__ = {
 
   codeBehaviorReports: {
     "1:2542": {
-      maxPts: 33,
-      pts: 33,
+      maxPts: 5,
+      pts: 5,
       groups: [
         {
           name: "Базовые сценарии и дедупликация",
@@ -1469,8 +1469,8 @@ window.__METRICS_CATALOG__ = {
       ]
     },
     "25:3577": {
-      maxPts: 33,
-      pts: 33,
+      maxPts: 5,
+      pts: 5,
       groups: [
         {
           name: "Кодировка и UTF-8 BOM",
@@ -1511,8 +1511,8 @@ window.__METRICS_CATALOG__ = {
       ]
     },
     "25:3851": {
-      maxPts: 33,
-      pts: 31,
+      maxPts: 5,
+      pts: 5,
       groups: [
         {
           name: "Синхронизация состояния корзины",

@@ -268,6 +268,7 @@
                 ${t.checks.map((c) => `<li>${c}</li>`).join("")}
               </ul>
             </div>
+            <div id="ns-guest-rubric-slot" style="margin-top:16px;"></div>
           </div>
 
           <aside class="ns-cta-card">
@@ -286,6 +287,10 @@
         </div>
       `
     });
+    const rubSlot = root.querySelector("#ns-guest-rubric-slot");
+    if (rubSlot && window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.mountTaskRubricCard) {
+      window.__PROTO_ENHANCE__.mountTaskRubricCard(rubSlot, activeId);
+    }
     return root;
   }
 

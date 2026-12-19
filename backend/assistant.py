@@ -40,6 +40,7 @@ DELEGATION_PATTERNS = [
     r"сам\s+разберись",
     r"просто\s+почини",
     r"почини\s+вс[её]",
+    r"исправь\s+вс[её]",
 ]
 _DELEGATION_RE = re.compile("|".join(DELEGATION_PATTERNS), re.I)
 
@@ -66,7 +67,7 @@ def is_delegation(text: str) -> bool:
 _PURE_QUESTION_OPENERS_RE = re.compile(
     r"(?:что\s+делает|что\s+такое|что\s+значит|как\s+работает|давай\s+обсудим|расскажи|"
     r"помоги\s+понять|почему\s+пада|почему\s+тут|зачем\s+тут|в\s+ч[её]м\s+проблем|подскажи|"
-    r"объясни|поясни|а\s+можно\s+без)",
+    r"объясни|поясни|а\s+можно\s+без|где\s+в\s+код|что\s+с\s+код|какие\s+изменен)",
     re.I,
 )
 _DECISION_ACTION_RE = re.compile(
@@ -88,8 +89,18 @@ _UNCERTAINTY_OR_DEFER_RE = re.compile(
     re.I,
 )
 _CODE_REQUEST_RE = re.compile(
-    r"(?:напиш|исправ|почин|перепиш|внес|сделай|реализу|добав|убер|удал|замен|измен|поправ|"
-    r"код|патч|фикс|\bfix\b|\bimplement\b|\brewrite\b|\brefactor\b)",
+    r"(?:напиш|исправ|почин|перепиш|внес|сделай|реализу|добав|убер|удал|замен|поправ|"
+    r"\bизмени\b|\bизменить\b|\bпатч\b|\bфикс\b|\bfix\b|\bimplement\b|\brewrite\b|\brefactor\b|"
+    r"(?:выдай|дай|сгенерируй|пришли|напиши)\s+код)",
+    re.I,
+)
+_EXPLICIT_OPTIONS_REQUEST_RE = re.compile(
+    r"(?:какие\s+(?:есть\s+)?(?:вариант|опци)|(?:предложи|перечисли|дай|накидай|опиши|покажи)\s+(?:вариант|подход|опци)|"
+    r"какие\s+(?:есть\s+)?подход|сравни\s+(?:подход|вариант)|плюсы\s+и\s+минусы\s+(?:подход|вариант))",
+    re.I,
+)
+_BARE_OPTION_PICK_RE = re.compile(
+    r"^\s*(?:(?:беру|выбираю|давай)\s+)?(?:вариант\s*)?(?:[A-Da-dа-гА-Г]|[1-4]|перв(?:ый|ое|ую)|втор(?:ой|ое|ую)|трет(?:ий|ье|ью)|четв[её]рт(?:ый|ое|ую))[\).\s!]*$",
     re.I,
 )
 
@@ -205,8 +216,10 @@ def analyze_decision_autonomy(
 
     per_decision: dict[str, str] = {}
     counts = {"proactive": 0, "guided_choice": 0, "copied_spec": 0, "delegated_or_unmade": 0}
+    req_counts = {"proactive": 0, "guided_choice": 0, "copied_spec": 0, "delegated_or_unmade": 0}
 
     for dec in applicable:
+        is_req = bool(dec.get("required"))
         signals = dec.get("signals") or []
         pat = re.compile("|".join(signals), re.I) if signals else None
         matched_mode: str | None = None
@@ -217,7 +230,7 @@ def analyze_decision_autonomy(
                 if pat.search(msg_txt.lower()):
                     if _is_copied_spec(msg_txt, spec, starter_code):
                         matched_mode = "copied_spec"
-                    elif offered_before:
+                    elif _BARE_OPTION_PICK_RE.match(msg_txt) or offered_before:
                         matched_mode = "guided_choice"
                     else:
                         matched_mode = "proactive"
@@ -225,8 +238,12 @@ def analyze_decision_autonomy(
         if matched_mode is None:
             matched_mode = "delegated" if has_delegation else "unmade"
             counts["delegated_or_unmade"] += 1
+            if is_req:
+                req_counts["delegated_or_unmade"] += 1
         else:
             counts[matched_mode] += 1
+            if is_req:
+                req_counts[matched_mode] += 1
         per_decision[dec["id"]] = matched_mode
 
     if counts["proactive"] > 0 and counts["guided_choice"] == 0 and counts["copied_spec"] == 0 and counts["delegated_or_unmade"] == 0:
@@ -246,6 +263,10 @@ def analyze_decision_autonomy(
         "guided_choice_count": counts["guided_choice"],
         "copied_spec_count": counts["copied_spec"],
         "delegated_or_unmade_count": counts["delegated_or_unmade"],
+        "required_proactive_count": req_counts["proactive"],
+        "required_guided_count": req_counts["guided_choice"],
+        "required_copied_count": req_counts["copied_spec"],
+        "required_unmade_count": req_counts["delegated_or_unmade"],
         "dominant_mode": dominant,
     }
 
@@ -383,6 +404,7 @@ def build_system_prompt(
     hide_spoilers_for_opener: bool = False,
     prior_turns: int = 0,
     show_decision_options: bool = True,
+    include_options: bool = False,
 ) -> str:
     mode_label = MODE_LABELS.get(agent_mode, MODE_LABELS["approve"])
     dec_lines = []
@@ -390,8 +412,7 @@ def build_system_prompt(
         req_suffix = " — обязательно до кода" if d.get("required") else " — необязательно"
         if d["id"] in decided:
             status = f'ПРИНЯТО кандидатом: «{decided[d["id"]]}»'
-            opts = _format_options(d.get("options") or [])
-            dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Варианты: {opts}")
+            dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}.")
         elif hide_spoilers_for_opener:
             dec_lines.append(
                 f"- [{d['id']}]{req_suffix}: НЕ ПРИНЯТО (сначала кандидат сам разбирает задачу и формулирует гипотезу; не называй конкретные баги и варианты до запроса кода)."
@@ -400,10 +421,19 @@ def build_system_prompt(
             dec_lines.append(
                 f"- [{d['id']}]{req_suffix}: НЕ ПРИНЯТО (кандидат сейчас не просит писать код — просто ответь по существу на его вопрос без анкеты вариантов и без спойлеров)."
             )
-        else:
+        elif include_options:
             status = "НЕ ПРИНЯТО"
             opts = _format_options(d.get("options") or [])
-            dec_lines.append(f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Варианты (показывать ТОЛЬКО при запросе кода без решения): {opts}")
+            dec_lines.append(
+                f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Вопрос: {d['question']} "
+                f"Варианты (кандидат явно попросил перечислить подходы — опиши нейтрально с компромиссами, без намёка какой «правильный»): {opts}"
+            )
+        else:
+            status = "НЕ ПРИНЯТО"
+            dec_lines.append(
+                f"- [{d['id']}] {d['title']}{req_suffix}: {status}. Открытый вопрос кандидату: {d['question']} "
+                "(НЕ перечисляй готовые варианты ответа A/B/C — пусть кандидат сформулирует подход сам!)."
+            )
 
     decisions_block = "\n".join(dec_lines)
     file_name = spec.get("file", "orders/dedupe.py")
@@ -479,9 +509,9 @@ def build_system_prompt(
         "1. Обсуждение vs запрос кода:\n"
         "   - Если кандидат задаёт вопросы, уточняет требования или хочет сначала обсудить задачу/подход (без просьбы прямо сейчас написать код), отвечай как живой инженерный коллега: разбери вопрос по фактам из тикета и кода, а в конце спокойно предложи, какой аспект можно определить перед кодом. НЕ вываливай жёсткую анкету «Не выбраны обязательные подходы» на первом же обсуждении.\n"
         "   - Если кандидат УЖЕ явно изложил в сообщении (или ТЗ) все обязательные решения — сразу отметь их в <gate>\"made\"</gate> (missing: []) и выдай код, НЕ заставляй переподтверждать их заново.\n"
-        "   - Только когда кандидат просит написать/исправить код, а хотя бы одно ОБЯЗАТЕЛЬНОЕ решение (с пометкой «обязательно до кода») действительно НЕ ПРИНЯТО: не пиши код решения (никаких блоков ```python```, даже частичных). Коротко (до ~120 слов) перечисли ТОЛЬКО непринятые обязательные решения (НЕ включай необязательные!), каждое с новой строки человекопонятным списком БЕЗ технических id в квадратных скобках вроде [amount_parsing], с 2–3 вариантами и нейтральными компромиссами. Не рекомендуй вариант и не говори, какой «правильный».\n"
+        "   - Только когда кандидат просит написать/исправить код, а хотя бы одно ОБЯЗАТЕЛЬНОЕ решение (с пометкой «обязательно до кода») действительно НЕ ПРИНЯТО: не пиши код решения (никаких блоков ```python```, даже частичных). Коротко (до ~100 слов) задай ТОЛЬКО непринятые обязательные решения в виде открытых инженерных вопросов (НЕ включай необязательные и БЕЗ технических id в квадратных скобках вроде [amount_parsing]!). НЕ давай готовых вариантов ответа A/B/C по умолчанию — пусть кандидат сформулирует решение сам. Варианты с нейтральными компромиссами показывай ТОЛЬКО если кандидат явно попросил («какие есть варианты?», «сравни подходы»), и никогда не намекай, какой вариант «правильный».\n"
         "2. Если кандидат просит решить за него («сделай всё сам», «выбери сам», «на твоё усмотрение», «просто почини»), "
-        "вежливо откажись выбирать: ключевые решения остаются за кандидатом. Повтори варианты.\n"
+        "вежливо откажись выбирать: ключевые решения остаются за кандидатом. Повтори открытые вопросы без готовой шпаргалки вариантов.\n"
         f"3. Диагностика (ЗАПРЕТ СПОЙЛЕРОВ): пока кандидат сам не назвал причину бага, проблемный признак, ошибку миграции или конкретную уязвимость (например, {spoilers_bugs}), НЕ называй их первым, НЕ пересказывай готовый диагноз из логов и НЕ подсказывай готовые формулы фикса ({spoilers_fixes})! "
         f"При общем вопросе («в чём проблема / с чего начать / давай разберём») НЕ вываливай список багов и НЕ выводи анкету вариантов — назови ТОЛЬКО наблюдаемый симптом из `СТАТУС ТЕСТОВ` (какой тест упал) и предложи кандидату изучить файлы проекта ({rule3_files}) и задай 1–2 наводящих вопроса, чтобы вывод сделал кандидат. Если кандидат высказал гипотезу, подтверди или опровергни её фактами.\n"
         "4. Когда ВСЕ ОБЯЗАТЕЛЬНОЕ решения (с пометкой «обязательно до кода») ПРИНЯТЫ, ты ОБЯЗАН СРАЗУ выдать полный код файла "
@@ -534,9 +564,8 @@ def apply_gate(
         final_code = None
         notices = []
         for d in missing_required:
-            opts = _format_options(d.get("options") or [])
             notices.append(
-                f"⏸ Код не применён: сначала примите решение — «{d['title']}». {d['question']} Варианты: {opts}"
+                f"⏸ Код не применён: сначала примите решение — «{d['title']}». {d['question']}"
             )
         final_text = (final_text + "\n\n" if final_text else "") + "\n\n".join(notices)
 
@@ -580,8 +609,7 @@ def _build_pending_decisions_prompt(
         return ""
     lines = [f"Перед правкой `{file_name}` нужно принять оставшиеся обязательные решения:"]
     for d in items:
-        opts = _format_options(d.get("options") or [])
-        lines.append(f"- **{d['title']}** — {d['question']} Варианты: {opts}")
+        lines.append(f"- **{d['title']}** — {d['question']}")
     return "\n".join(lines)
 
 
@@ -625,10 +653,12 @@ def run_assistant_turn(
     )
 
     cur_prompt = str(prompt or "").strip()
+    explicit_options_request = bool(_EXPLICIT_OPTIONS_REQUEST_RE.search(cur_prompt))
     show_decision_options = bool(
         _CODE_REQUEST_RE.search(cur_prompt)
         or _DECISION_ACTION_RE.search(cur_prompt)
         or is_delegation(cur_prompt)
+        or explicit_options_request
     )
 
     sys_prompt = build_system_prompt(
@@ -646,6 +676,7 @@ def run_assistant_turn(
         hide_spoilers_for_opener=hide_spoilers_for_opener,
         prior_turns=len(history or []),
         show_decision_options=show_decision_options,
+        include_options=explicit_options_request,
     )
 
     api_msgs = [{"role": "system", "content": sys_prompt}]
@@ -735,7 +766,7 @@ def run_assistant_turn(
         retry_msgs = [dict(api_msgs[0])] + api_msgs[1:]
         retry_msgs[0]["content"] = (
             retry_msgs[0]["content"]
-            + "\n\nВАЖНО: рассуждай максимально кратко, сразу начни ответ с <gate>{...}</gate> и обязательно напиши краткий видимый ответ кандидату на русском (либо перечисли непринятые обязательные решения с вариантами, либо выдай код, если все обязательные решения уже приняты)."
+            + "\n\nВАЖНО: рассуждай максимально кратко, сразу начни ответ с <gate>{...}</gate> и обязательно напиши краткий видимый ответ кандидату на русском (либо задай открытые вопросы по непринятым обязательным решениям без вариантов A/B/C, либо выдай код, если все обязательные решения уже приняты)."
         )
         full_text, retry_usage = _stream_once(retry_msgs)
         if retry_usage:

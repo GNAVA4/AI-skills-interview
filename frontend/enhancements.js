@@ -119,6 +119,86 @@
     }
   }
 
+  const TASK_RECOMMENDED_RUBRICS = {
+    orders_dedupe: {
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 25 },
+        { name: "Итерации и правки", weight: 20 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Эффективность", weight: 10 },
+        { name: "Потребление токенов", weight: 10 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    ml_leakage_cv: {
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 25 },
+        { name: "Работа с данными", weight: 15 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    data_cleaning: {
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 25 },
+        { name: "Работа с данными", weight: 15 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    django_prod_500: {
+      metrics: [
+        { name: "Постановка запроса", weight: 15 },
+        { name: "Диагностика инцидента", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 20 },
+        { name: "Безопасность кода", weight: 15 },
+        { name: "Обработка ошибок", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    }
+  };
+
+  function getRecommendedRubricForTask(taskId) {
+    const tid = taskId || state.wsTaskId || "orders_dedupe";
+    const base = TASK_RECOMMENDED_RUBRICS[tid] || TASK_RECOMMENDED_RUBRICS.orders_dedupe;
+    return {
+      metrics: base.metrics.map((m) => ({ name: m.name, weight: m.weight })),
+      codeWeight: base.codeWeight,
+      codePenaltyMax: 0
+    };
+  }
+
+  function getTaskRubricConfig(taskId) {
+    const tid = taskId || state.wsTaskId || "orders_dedupe";
+    const saved = state.taskRubrics && state.taskRubrics[tid];
+    if (saved && Array.isArray(saved.metrics) && saved.metrics.length) {
+      return {
+        metrics: saved.metrics.map((m) => ({ name: m.name, weight: Number(m.weight) || 0 })),
+        codeWeight: typeof saved.codeWeight === "number" ? saved.codeWeight : 5,
+        codePenaltyMax: 0,
+        profilePreset: saved.profilePreset || "custom",
+        isCustom: true
+      };
+    }
+    const rec = getRecommendedRubricForTask(tid);
+    return { ...rec, profilePreset: "recommended", isCustom: false };
+  }
+
   const DEFAULT_STATE = {
     themeMode: "auto",
     userProfile: { name: "Алексей Волков", team: "Команда «Заказы»", initials: "АВ" },
@@ -130,6 +210,10 @@
       { name: "Эффективность", weight: 10 },
       { name: "Потребление токенов", weight: 10 }
     ],
+    codeWeight: 5,
+    codePenaltyMax: 0,
+    taskRubrics: {},
+    reportOverrides: {},
     rubricThreshold: 75,
     useCustomRubric: false,
     wsAgentMode: "approve", // 'manual' | 'approve' | 'auto'
@@ -907,6 +991,13 @@
     return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
   }
 
+  let activeReportScreenId = "1:4757";
+  let editScoreInitialTab = "metrics";
+
+  function getReportDecisionKey(screenId) {
+    return screenId === "65:10840" ? "1:4757" : screenId;
+  }
+
   function getEffectiveReport(screenId) {
     // On 2.4 Разбор попытки, prefer real backend/Qwen 3.6 evaluation when available!
     if (screenId === "1:2542" || screenId === "99:15900") {
@@ -927,7 +1018,25 @@
         });
       }
     }
-    return CAT.radarReports ? CAT.radarReports[screenId] : null;
+    const base = CAT.radarReports ? CAT.radarReports[screenId] : null;
+    if (!base) return null;
+    const decKey = getReportDecisionKey(screenId);
+    const ov = state.reportOverrides && state.reportOverrides[decKey];
+    if (ov && Array.isArray(ov.axes) && ov.axes.length) {
+      return {
+        ...base,
+        score: ov.score,
+        skillPct: ov.skillPct,
+        codeWeight: typeof ov.codeWeight === "number" ? ov.codeWeight : base.codeWeight,
+        verdict: ov.verdict || base.verdict,
+        graderSource: ov.graderSource || base.graderSource,
+        aiRecalculated: Boolean(ov.aiRecalculated),
+        origScore: typeof ov.origScore === "number" ? ov.origScore : base.score,
+        overrideReason: ov.reason || "",
+        axes: ov.axes.map((a) => ({ ...a }))
+      };
+    }
+    return base;
   }
 
   function fmtBoldText(s) {
@@ -1076,7 +1185,11 @@
       if (txt === "78" && parseFloat(el.style.fontSize) >= 28) {
         el.textContent = String(report.score);
       } else if (txt.includes("Итог 78 =")) {
-        el.textContent = `Итог ${report.score} = навыки ${report.skillPct} × ⅔ + тесты ${report.testPct} × ⅓`;
+        const cw = typeof report.codeWeight === "number" ? report.codeWeight : 5;
+        const sw = typeof report.skillWeightPct === "number" ? report.skillWeightPct : 100 - cw;
+        const pen = typeof report.codePenalty === "number" ? report.codePenalty : 0;
+        const penTxt = pen > 0 ? ` − ${pen} штраф` : "";
+        el.textContent = `Итог ${report.score} = навыки ${report.skillPct} × ${sw}% + тесты ${report.testPct} × ${cw}%${penTxt}`;
       } else if (txt === "Сервис заказов: дедупликация") {
         el.textContent = taskTitle;
       } else if (txt.startsWith("Сервис заказов: дедупликация ·")) {
@@ -1472,28 +1585,168 @@
     content.style.height = (maxBottom + 230) + "px";
   }
 
-  function buildReport24CodePanel() {
+  const CANDIDATE_CODE_SOLUTIONS = {
+    "1:4757": {
+      file: "orders/dedupe.py",
+      subtitle: "Сравнение с исходным шаблоном задачи (+ добавлено / − удалено)",
+      starter:
+        'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n' +
+        '    seen = set()\n' +
+        '    result = []\n' +
+        '    for o in orders:\n' +
+        '        key = (o["user_id"], o["sku"], o["created_at"])\n' +
+        '        if key not in seen:\n' +
+        '            seen.add(key)\n' +
+        '            result.append(o)\n' +
+        '    return result\n',
+      final:
+        'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n' +
+        '    seen = set()\n' +
+        '    result = []\n' +
+        '    for o in orders:\n' +
+        '        ts_minute = str(o.get("created_at") or "")[:16]\n' +
+        '        key = (o["user_id"], o["sku"], ts_minute)\n' +
+        '        if key not in seen:\n' +
+        '            seen.add(key)\n' +
+        '            result.append(o)\n' +
+        '    return result\n',
+      showAnnotations: true
+    },
+    "25:3577": {
+      file: "analytics/export_csv.py",
+      subtitle: "Сданное решение кандидата · UTF-8 BOM, экранирование и None-safe суммы",
+      starter:
+        'import io\n\n' +
+        'def export_orders_csv(rows: list[dict]) -> str:\n' +
+        '    lines = ["id,title,amount"]\n' +
+        '    for r in rows:\n' +
+        '        lines.append(f"{r[\'id\']},{r[\'title\']},{r[\'amount\']:.2f}")\n' +
+        '    return "\\n".join(lines)\n',
+      final:
+        'import csv\nimport io\n\n' +
+        'def export_orders_csv(rows: list[dict]) -> str:\n' +
+        '    buf = io.StringIO()\n' +
+        '    writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL)\n' +
+        '    writer.writerow(["id", "title", "amount"])\n' +
+        '    for r in rows:\n' +
+        '        amt = "" if r.get("amount") is None else f"{float(r[\'amount\']):.2f}"\n' +
+        '        writer.writerow([r.get("id", ""), r.get("title", ""), amt])\n' +
+        '    return "\\ufeff" + buf.getvalue()\n',
+      showAnnotations: false
+    },
+    "25:3851": {
+      file: "qa/registration_cases.md",
+      subtitle: "Сданная матрица тест-кейсов кандидата · email trim(), даты и XSS",
+      starter:
+        '# Тест-кейсы формы регистрации\n' +
+        '- TC-01: Валидная регистрация (email + пароль 8+ символов)\n' +
+        '- TC-02: Несовпадение пароля и подтверждения\n',
+      final:
+        '# Тест-кейсы формы регистрации\n' +
+        '- TC-01: Валидная регистрация (email + пароль 8+ символов)\n' +
+        '- TC-02: Несовпадение пароля и подтверждения\n' +
+        '- TC-03: Пробелы по краям email ("  user@mail.ru  ") -> trim() и успех\n' +
+        '- TC-04: Високосный год в дате рождения (2000-02-29 валиден, 2001-02-29 -> ошибка)\n' +
+        '- TC-05: XSS-строка в поле имени (<script>alert(1)</script>) -> экранирование\n' +
+        '- TC-06: Отсутствие согласия с офертой -> блокировка отправки\n',
+      showAnnotations: false
+    }
+  };
+
+  function buildReport24CodePanel(screenId) {
     const panel = document.createElement("div");
     panel.className = "r24-code-panel";
     panel.dataset.r24Panel = "code";
+    const is43 = screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851";
+
+    if (is43) {
+      const decKey = getReportDecisionKey(screenId);
+      const sol = CANDIDATE_CODE_SOLUTIONS[decKey] || CANDIDATE_CODE_SOLUTIONS["1:4757"];
+      if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+        const liveCard = document.createElement("div");
+        liveCard.className = "diff-anno-card";
+        liveCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
+        liveCard.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Код решения кандидата · <code>${escapeHtml(sol.file)}</code></div>
+            <span style="font-size:12.5px;color:var(--t-text-muted);">${escapeHtml(sol.subtitle)}</span>
+          </div>
+          ${window.__CODE_VIEW__.renderDiffHtml(sol.starter, sol.final, { title: sol.file, defaultMode: "diff" })}
+        `;
+        panel.appendChild(liveCard);
+        window.__CODE_VIEW__.bindCodeViewToggles(liveCard);
+      }
+      if (sol.showAnnotations && CAT.codeDiffAnnotations) {
+        const card = document.createElement("div");
+        card.className = "diff-anno-card";
+        card.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div style="font-size:15px;font-weight:600;color:var(--t-text-primary);">Связь строк кода с промптами (интерактивный diff)</div>
+            <span style="font-size:12.5px;color:var(--t-text-muted);">Нажмите на любую изменённую строку</span>
+          </div>
+          ${CAT.codeDiffAnnotations
+            .map(
+              (a, i) => `
+              <div class="diff-anno-row" data-diff-idx="${i}">
+                <span>L${a.line}  ${escapeHtml(a.code)}</span>
+                <span style="font-family:'IBM Plex Sans',sans-serif;font-size:12px;opacity:0.85;">${escapeHtml(a.time)} · ${escapeHtml(a.prompt)} →</span>
+              </div>`
+            )
+            .join("")}
+        `;
+        card.querySelectorAll("[data-diff-idx]").forEach((row) => {
+          row.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const a = CAT.codeDiffAnnotations[+row.dataset.diffIdx];
+            openRichModal(`
+              <div class="rm-card" style="width:520px;" onclick="event.stopPropagation()">
+                <div class="rm-head">
+                  <div>
+                    <span class="rm-group-pill">Строка L${a.line} · ${escapeHtml(a.time)}</span>
+                    <h3 class="rm-title">Происхождение изменения</h3>
+                  </div>
+                  <button class="rm-close" data-rm-close aria-label="Закрыть">✕</button>
+                </div>
+                <div class="rm-body">
+                  <div class="ws-code-box">${escapeHtml(a.code)}</div>
+                  <div>
+                    <div class="rm-sec-label">Связанный промпт</div>
+                    <p class="rm-text">${escapeHtml(a.prompt)}</p>
+                  </div>
+                  <div>
+                    <div class="rm-sec-label">Разбор</div>
+                    <p class="rm-text">${escapeHtml(a.note)}</p>
+                  </div>
+                </div>
+                <div class="rm-foot"><button class="rm-btn-primary" data-rm-close>Понятно</button></div>
+              </div>
+            `);
+          });
+        });
+        panel.appendChild(card);
+      }
+      return panel;
+    }
 
     const taskInfo = getActiveTaskInfo();
     const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || taskInfo.file;
     const starterCode =
-      (state.wsTaskMeta && state.wsTaskMeta.files && state.wsTaskMeta.files[0] && state.wsTaskMeta.files[0].code) || "";
+      (state.wsTaskMeta && state.wsTaskMeta.files && state.wsTaskMeta.files[0] && state.wsTaskMeta.files[0].code) ||
+      CANDIDATE_CODE_SOLUTIONS["1:4757"].starter;
     const hasLiveSession = Boolean(state.wsDirty || state.wsLastEvaluation || state.wsMessages.length);
 
-    if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml && (hasLiveSession || starterCode)) {
-      const codeToShow = hasLiveSession ? (state.wsCode || "") : starterCode;
+    if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+      const codeToShow = hasLiveSession ? (state.wsCode || "") : CANDIDATE_CODE_SOLUTIONS["1:4757"].final;
       const liveCard = document.createElement("div");
       liveCard.className = "diff-anno-card";
       liveCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
       liveCard.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">${hasLiveSession ? "Итоговый код решения" : "Код задачи"} · <code>${escapeHtml(activeFileName)}</code></div>
-          <span style="font-size:12.5px;color:var(--t-text-muted);">${hasLiveSession ? "Сравнение с исходным шаблоном (+ добавлено / - удалено)" : "Исходный файл (сессия ещё не изменяла код)"}</span>
+          <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Итоговый код решения · <code>${escapeHtml(activeFileName)}</code></div>
+          <span style="font-size:12.5px;color:var(--t-text-muted);">Сравнение с исходным шаблоном (+ добавлено / − удалено)</span>
         </div>
-        ${window.__CODE_VIEW__.renderDiffHtml(starterCode, codeToShow, { title: activeFileName, defaultMode: hasLiveSession && starterCode ? "diff" : "code" })}
+        ${window.__CODE_VIEW__.renderDiffHtml(starterCode, codeToShow, { title: activeFileName, defaultMode: starterCode ? "diff" : "code" })}
       `;
       panel.appendChild(liveCard);
       window.__CODE_VIEW__.bindCodeViewToggles(liveCard);
@@ -1554,9 +1807,13 @@
   }
 
   function bindReport24InlineTabs(root, screenId) {
-    if (screenId !== "1:2542" && screenId !== "99:15900") return;
+    const supported =
+      screenId === "1:2542" || screenId === "99:15900" ||
+      screenId === "1:4757" || screenId === "65:10840" ||
+      screenId === "25:3577" || screenId === "25:3851";
+    if (!supported) return;
     const content = root.querySelector('[data-nm="Содержимое"]');
-    const tabBar = content ? content.querySelector('[data-nm="Вкладки"]') : null;
+    const tabBar = content ? (content.querySelector('[data-nm="Вкладки"]') || content.querySelector(".ns-utabs")) : null;
     if (!content || !tabBar || tabBar.dataset.r24TabsBound === "1") return;
 
     const origReview = tabBar.querySelector('[data-nm="Вкладка / Разбор"]');
@@ -1573,17 +1830,10 @@
 
     const setupTab = (el, selected) => {
       el.classList.add("is-clickable");
+      el.classList.toggle("active", selected);
       el.setAttribute("role", "tab");
       el.tabIndex = 0;
       el.setAttribute("aria-selected", selected ? "true" : "false");
-      el.style.borderBottomStyle = "solid";
-      el.style.borderBottomWidth = selected ? "2px" : "0px";
-      el.style.borderBottomColor = selected ? "var(--t-action-primary)" : "transparent";
-      const txt = el.querySelector(".ft");
-      if (txt) {
-        txt.style.fontWeight = selected ? "500" : "400";
-        txt.style.color = selected ? "var(--t-text-primary)" : "var(--t-text-muted)";
-      }
     };
 
     let codePanel = null;
@@ -1613,7 +1863,7 @@
 
       if (isCode) {
         if (codePanel) codePanel.remove();
-        codePanel = buildReport24CodePanel();
+        codePanel = buildReport24CodePanel(screenId);
         tabBar.insertAdjacentElement("afterend", codePanel);
         getReviewNodes().forEach((el) => el.classList.add("r24-hidden"));
         codePanel.classList.remove("r24-hidden");
@@ -2747,7 +2997,19 @@
         });
         const total = liveTests.total || liveTests.tests.length || 12;
         const passed = liveTests.passed !== undefined ? liveTests.passed : liveTests.tests.filter((x) => x.pass).length;
-        cbData = { maxPts: 33, pts: Math.round((passed / total) * 33), groups: groupsOrder };
+        const maxPts =
+          state.wsLastEvaluation && typeof state.wsLastEvaluation.codeWeight === "number"
+            ? state.wsLastEvaluation.codeWeight
+            : (getTaskRubricConfig(state.wsTaskId).codeWeight ?? 5);
+        const pts =
+          state.wsLastEvaluation && typeof state.wsLastEvaluation.codePts === "number"
+            ? state.wsLastEvaluation.codePts
+            : Math.round((passed / total) * maxPts);
+        const penalty =
+          state.wsLastEvaluation && typeof state.wsLastEvaluation.codePenalty === "number"
+            ? state.wsLastEvaluation.codePenalty
+            : 0;
+        cbData = { maxPts, pts, penalty, groups: groupsOrder };
       }
     }
 
@@ -2848,6 +3110,7 @@
             <div class="cb-title-row">
               <span style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Поведение кода и тесты</span>
               <span class="cb-pts-pill ${failedCount ? "has-fail" : ""}">${cbData.pts} / ${cbData.maxPts} б.</span>
+              ${cbData.penalty > 0 ? `<span class="cb-pts-pill has-fail">штраф −${cbData.penalty} б.</span>` : ""}
             </div>
             <div class="cb-sub">Пройдено ${passedCount} из ${totalCount} автотестов · сгруппировано по проверяемым сценариям</div>
           </div>
@@ -3109,15 +3372,7 @@
         : "Диалог с ИИ-помощником";
       bar.innerHTML = `
         <span style="font-size:16px;font-weight:600;color:var(--t-text-primary);display:flex;align-items:center;">${hdrTitle}</span>
-        <button class="ws-token-pill" id="ws-hdr-tokens" title="Справочно: потрачено токенов на задачу (вход ${state.wsTokens.input.toLocaleString("ru-RU")} / выход ${state.wsTokens.output.toLocaleString("ru-RU")})">
-          <span>Потрачено: <b>~${fmtTokensTotal()} ток.</b></span>
-          <span style="opacity:0.7;">(справочно)</span>
-        </button>
       `;
-      bar.querySelector("#ws-hdr-tokens").addEventListener("click", (e) => {
-        e.stopPropagation();
-        openMetricModal("Потребление токенов");
-      });
       dialogHeader.appendChild(bar);
     }
 
@@ -3305,12 +3560,37 @@
         });
       });
 
+      const ctxWrap = shell.querySelector(".ws-ctx-wrap");
       shell.querySelector("#ws-comp-tok").addEventListener("click", (e) => {
         e.stopPropagation();
-        openMetricModal("Потребление токенов");
+        if (ctxWrap) ctxWrap.classList.toggle("is-open");
+      });
+      document.addEventListener("click", (e) => {
+        if (ctxWrap && !ctxWrap.contains(e.target)) ctxWrap.classList.remove("is-open");
       });
 
+      const sendBtnEl = shell.querySelector("#ws-send-btn");
+      const syncSendBtnVisual = () => {
+        if (!sendBtnEl) return;
+        if (isStreaming) {
+          sendBtnEl.classList.add("is-stop");
+          sendBtnEl.title = "Прервать ответ ИИ (Esc)";
+          sendBtnEl.setAttribute("aria-label", "Прервать ответ ИИ");
+          sendBtnEl.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>';
+        } else {
+          sendBtnEl.classList.remove("is-stop");
+          sendBtnEl.title = "Отправить (Enter)";
+          sendBtnEl.setAttribute("aria-label", "Отправить");
+          sendBtnEl.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9" /><path d="M8.5 3.5L13 8l-4.5 4.5" /></svg>';
+        }
+      };
+      syncSendBtnVisual();
+
       const doSend = () => {
+        if (isStreaming) {
+          abortActiveChat();
+          return;
+        }
         const val = ta.value.trim();
         if (!val) {
           showToast("Введите запрос или выберите быстрый промпт");
@@ -3323,12 +3603,18 @@
         sendUserPrompt(val);
       };
 
-      shell.querySelector("#ws-send-btn").addEventListener("click", (e) => {
+      sendBtnEl.addEventListener("click", (e) => {
         e.stopPropagation();
         doSend();
       });
 
       ta.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && isStreaming) {
+          e.preventDefault();
+          e.stopPropagation();
+          abortActiveChat();
+          return;
+        }
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
           doSend();
@@ -3343,6 +3629,35 @@
     // 4b. Live Streaming Chat + Agent Tool-Call Cards
     let chatWrap = null;
     let isStreaming = false;
+    let activeChatAbort = null;
+    let activeStreamBox = null;
+
+    function abortActiveChat() {
+      if (!isStreaming) return;
+      const ctrl = activeChatAbort;
+      activeChatAbort = null;
+      isStreaming = false;
+      if (ctrl) {
+        try { ctrl.abort(); } catch (_) {}
+      }
+      if (activeStreamBox && activeStreamBox.parentElement) {
+        activeStreamBox.remove();
+      }
+      activeStreamBox = null;
+      renderClaudeStyleComposer();
+      const ta = inputArea ? inputArea.querySelector(".ws-composer-ta") : null;
+      if (ta) ta.focus();
+      showToast("Ответ ИИ прерван — можно отправить новый запрос");
+    }
+
+    const onWsEscapeKey = (e) => {
+      if (e.key === "Escape" && isStreaming && inputArea && document.contains(inputArea)) {
+        e.preventDefault();
+        abortActiveChat();
+      }
+    };
+    window.addEventListener("keydown", onWsEscapeKey);
+
     if (msgContainer) {
       msgContainer.innerHTML = "";
       chatWrap = document.createElement("div");
@@ -3611,8 +3926,7 @@
               okBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
                 tc.status = "applied";
-                state.wsManualReviewed = true;
-                state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
+                // Applying code alone is NOT diff review — only opening Diff tab or rejecting counts!
                 applyCodePatch(tc.fullCode, m, "Агент · подтверждено");
                 showToast(`✓ Правка агента применена к ${tc.target || activeFileName}`);
               });
@@ -3695,6 +4009,7 @@
       const clean = (text || "").trim();
       if (!clean || isStreaming) return;
       isStreaming = true;
+      activeChatAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
       state.wsDirty = true;
 
       const modeNames = { manual: "Ручной", approve: "Агент · подтверждение", auto: "Агент · Авто" };
@@ -3702,8 +4017,9 @@
       state.wsLog.push({ time: nowHHMM(), tag: "Промпт", text: clean.slice(0, 72) });
       persistState();
       renderChat();
+      renderClaudeStyleComposer();
 
-      // Live streaming bubble with animated thinking state
+      // Live streaming bubble with animated thinking state + inline Stop button
       const streamBox = document.createElement("div");
       streamBox.className = "ws-msg-ai";
       streamBox.innerHTML = `
@@ -3712,9 +4028,18 @@
           <span class="ws-thinking-dots"><span></span><span></span><span></span></span>
           <span class="ws-thinking-label">ИИ анализирует задачу…</span>
           <span class="ws-thinking-timer" id="ws-thinking-timer">0с</span>
+          <button type="button" class="ws-stop-inline-btn" id="ws-stop-inline" title="Прервать ответ (Esc)">■ Прервать</button>
         </div>
         <div class="ws-ai-text" id="ws-stream-txt" style="display:none;"></div>
       `;
+      activeStreamBox = streamBox;
+      const stopInline = streamBox.querySelector("#ws-stop-inline");
+      if (stopInline) {
+        stopInline.addEventListener("click", (e) => {
+          e.stopPropagation();
+          abortActiveChat();
+        });
+      }
       chatWrap.appendChild(streamBox);
       chatWrap.scrollTop = chatWrap.scrollHeight;
       const streamTxt = streamBox.querySelector("#ws-stream-txt");
@@ -3738,6 +4063,15 @@
           agentMode: state.wsAgentMode,
           lastTestResult: state.wsLastTestResult || null,
           testsStale: Boolean(state.wsLastTestResult && state.wsLastTestCode !== state.wsCode),
+          signal: activeChatAbort ? activeChatAbort.signal : undefined,
+          onAbort() {
+            clearInterval(thinkInterval);
+            isStreaming = false;
+            activeChatAbort = null;
+            if (activeStreamBox && activeStreamBox.parentElement) activeStreamBox.remove();
+            activeStreamBox = null;
+            renderClaudeStyleComposer();
+          },
           onThinking(st) {
             if (!thinkLbl) return;
             if (st && st.stage === "coding") {
@@ -3757,6 +4091,8 @@
           async onDone(res) {
             clearInterval(thinkInterval);
             isStreaming = false;
+            activeChatAbort = null;
+            activeStreamBox = null;
           const prevCodeSnapshot = state.wsCode || "";
           const pendingDecs = Array.isArray(res.pendingDecisions) ? res.pendingDecisions : [];
           const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
@@ -3831,7 +4167,12 @@
       });
       } finally {
         clearInterval(thinkInterval);
-        if (isStreaming) isStreaming = false;
+        activeChatAbort = null;
+        activeStreamBox = null;
+        if (isStreaming) {
+          isStreaming = false;
+          renderClaudeStyleComposer();
+        }
       }
     }
 
@@ -4079,6 +4420,7 @@
             onReset() {
               state.wsCode = taskFiles[0].code;
               state.wsLastTestResult = null;
+              state.wsEditedManually = false;
               persistState();
               renderRightPane();
               showToast(`Код ${activeF.name} сброшен`);
@@ -4337,8 +4679,8 @@
           loadTaskIntoWorkspace(state.wsTaskId || "orders_dedupe", false);
         }
 
-        // Add "Начать задание заново" button in Training workspace topbar
-        if (!isInterview && !guidedStep && topBar && !topBar.querySelector("#ws-restart-task-btn")) {
+        // Add "Начать задание заново" button in Training & Guided Hints workspace topbar
+        if (!isInterview && topBar && !topBar.querySelector("#ws-restart-task-btn")) {
           const restartBtn = document.createElement("button");
           restartBtn.type = "button";
           restartBtn.id = "ws-restart-task-btn";
@@ -4657,7 +4999,8 @@
         const sc = scoreByMetric[m.name] !== undefined ? scoreByMetric[m.name] : 4;
         return acc + (sc / 5) * (m.weight / totalW) * 100;
       }, 0);
-      return Math.round(weighted * 0.67 + 95 * 0.33);
+      const cw = typeof state.codeWeight === "number" ? state.codeWeight : 5;
+      return Math.round(weighted * ((100 - cw) / 100) + 95 * (cw / 100));
     }
 
     function renderLiveImpactCard() {
@@ -4717,6 +5060,7 @@
 
     function renderRubricCard() {
       const sum = state.rubricMetrics.reduce((acc, m) => acc + (parseInt(m.weight, 10) || 0), 0);
+      const cw = typeof state.codeWeight === "number" ? state.codeWeight : 5;
       metricsCardSlot.innerHTML = "";
       const card = document.createElement("div");
       card.className = "rb-card";
@@ -4750,6 +5094,13 @@
           <button class="cmp-open-link" id="rb-how-sum">Как считается итог</button>
         </div>
         <div>${rowsHtml}</div>
+        <div class="tr-code-row" style="margin-top:12px;">
+          <div class="tr-code-item">
+            <span class="tr-code-label">Поведение кода и тесты (вес):</span>
+            <input class="rb-weight-inp" type="number" min="0" max="35" step="1" value="${cw}" id="rb-code-weight" style="width:62px;" />
+            <span class="tr-code-hint">% (навыки: ${100 - cw}%)</span>
+          </div>
+        </div>
         <div class="rb-footer">
           <div>
             ${sum === 100
@@ -4839,6 +5190,22 @@
         e.stopPropagation();
         if (appApi) appApi.openOverlay("99:14184");
       });
+      const cwInp = card.querySelector("#rb-code-weight");
+      if (cwInp) {
+        cwInp.addEventListener("change", () => {
+          state.codeWeight = Math.max(0, Math.min(35, parseInt(cwInp.value, 10) || 0));
+          persistState();
+          renderRubricCard();
+        });
+      }
+      const cpInp = card.querySelector("#rb-code-penalty");
+      if (cpInp) {
+        cpInp.addEventListener("change", () => {
+          state.codePenaltyMax = Math.max(0, Math.min(40, parseInt(cpInp.value, 10) || 0));
+          persistState();
+          renderRubricCard();
+        });
+      }
 
       metricsCardSlot.appendChild(card);
       renderLiveImpactCard();
@@ -5096,6 +5463,7 @@
     if (editBtn) {
       editBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        editScoreInitialTab = "manual";
         if (appApi) appApi.openOverlay("114:12554");
       });
     }
@@ -5228,9 +5596,12 @@
         : total && total > 0
           ? Math.round((passed / total) * 100)
           : 0;
-    const score = typeof report.score === "number" ? report.score : Math.round((skillPct * 2) / 3 + testPct / 3);
-    const skillPart = fmtNum((skillPct * 2) / 3);
-    const testPart = fmtNum(testPct / 3);
+    const cw = typeof report.codeWeight === "number" ? report.codeWeight : 5;
+    const sw = typeof report.skillWeightPct === "number" ? report.skillWeightPct : 100 - cw;
+    const pen = typeof report.codePenalty === "number" ? report.codePenalty : 0;
+    const skillPart = fmtNum((skillPct * sw) / 100);
+    const testPart = fmtNum((testPct * cw) / 100);
+    const score = typeof report.score === "number" ? report.score : Math.max(0, Math.min(100, Math.round((skillPct * sw) / 100 + (testPct * cw) / 100) - pen));
 
     modalEl.style.cssText = "position:relative;left:auto;top:auto;width:auto;height:auto;background:transparent;border:none;box-shadow:none;";
     modalEl.innerHTML = `
@@ -5265,10 +5636,10 @@
           </tbody>
         </table>
         <div class="sc-formula">
-          <span>${skillPct} × ⅔ + ${testPct} × ⅓ = ${skillPart} + ${testPart}</span>
+          <span>${skillPct} × ${sw}% + ${testPct} × ${cw}%${pen > 0 ? ` − ${pen} (штраф)` : ""} = ${skillPart} + ${testPart}${pen > 0 ? ` − ${pen}` : ""}</span>
           <span class="sc-formula-total">= ${score}</span>
         </div>
-        <p class="sc-note">Баллы навыка = оценка ÷ 5 × вес. Навыки дают две трети итога, тесты - одну треть.</p>
+        <p class="sc-note">Баллы навыка = оценка ÷ 5 × вес. Навыки дают ${sw}% итога, поведение кода и тесты — ${cw}%.</p>
         <div style="display:flex;justify-content:flex-end;">
           <button type="button" class="r43-btn-primary" style="width:auto;padding:0 16px;" data-sc-close>Понятно</button>
         </div>
@@ -5280,6 +5651,527 @@
         if (appApi) appApi.closeOverlay();
       });
     });
+  }
+
+  function buildCandidateEvalPayloadForReport(targetScreen, customMetrics, codeWeight) {
+    const isTraining = targetScreen === "1:2542" || targetScreen === "99:15900";
+    if (isTraining) {
+      const taskId = state.wsTaskId || "orders_dedupe";
+      return {
+        taskId,
+        taskProfile: state.wsTaskProfile || "debug_existing",
+        code: state.wsCode || "",
+        messages: Array.isArray(state.wsMessages) ? state.wsMessages : [],
+        log: Array.isArray(state.wsLog) ? state.wsLog : [],
+        runs: state.wsRuns || 0,
+        tokens: state.wsTokens || { input: 0, output: 0 },
+        hintIdx: state.wsHintIdx || 1,
+        agentMode: state.wsAgentMode || "approve",
+        verifiedBeforeInsert: Boolean(state.wsVerifiedBeforeInsert),
+        manualReviewed: Boolean(state.wsManualReviewed),
+        diffsReviewed: state.wsDiffsReviewedCount || 0,
+        editedCodeManually: Boolean(state.wsEditedManually),
+        manualEdits: state.wsManualEditsCount || 0,
+        comprehensionAnswers: Array.isArray(state.wsComprehensionAnswers) ? state.wsComprehensionAnswers : [],
+        customMetrics,
+        codeWeight,
+        codePenaltyMax: 0
+      };
+    }
+
+    const decKey = getReportDecisionKey(targetScreen);
+    const transcript = (CAT.candidateTranscripts && (CAT.candidateTranscripts[decKey] || CAT.candidateTranscripts["1:4757"])) || [];
+    const messages = transcript
+      .filter((e) => e.role === "user" || e.role === "ai")
+      .map((e) => ({
+        role: e.role === "user" ? "user" : "ai",
+        text: e.code ? `${e.text}\n\nКод:\n${e.code}` : String(e.text || "")
+      }));
+    const toolRuns = transcript.filter((e) => e.role === "tool" && /run_tests|pytest/i.test(String(e.text || ""))).length;
+    const isDedupeCand = decKey === "1:4757";
+    const sampleDedupeCode =
+      'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n' +
+      '    seen = set()\n' +
+      '    result = []\n' +
+      '    for o in orders:\n' +
+      '        ts_minute = str(o.get("created_at") or "")[:16]\n' +
+      '        key = (o["user_id"], o["sku"], ts_minute)\n' +
+      '        if key not in seen:\n' +
+      '            seen.add(key)\n' +
+      '            result.append(o)\n' +
+      '    return result\n';
+    const joinedCode = isDedupeCand
+      ? sampleDedupeCode
+      : transcript.filter((e) => e.code).map((e) => e.code).join("\n\n");
+
+    return {
+      taskId: "orders_dedupe",
+      taskProfile: isDedupeCand ? "debug_existing" : "no_tests",
+      code: joinedCode,
+      messages,
+      log: [],
+      runs: Math.max(1, toolRuns),
+      tokens: { input: 3200, output: 1400 },
+      hintIdx: 1,
+      agentMode: decKey === "25:3577" ? "approve" : "manual",
+      verifiedBeforeInsert: decKey !== "1:4757",
+      manualReviewed: decKey === "25:3577",
+      diffsReviewed: decKey === "25:3577" ? 1 : 0,
+      editedCodeManually: false,
+      manualEdits: 0,
+      comprehensionAnswers: [],
+      customMetrics,
+      codeWeight: isDedupeCand ? codeWeight : 0,
+      codePenaltyMax: 0
+    };
+  }
+
+  function renderEditScoreModal(modalEl) {
+    if (!modalEl) return;
+    const targetScreen = activeReportScreenId || "1:4757";
+    const isTraining = targetScreen === "1:2542" || targetScreen === "99:15900";
+    const decKey = getReportDecisionKey(targetScreen);
+    const baseReport = isTraining
+      ? (state.wsLastEvaluation || (CAT.radarReports && CAT.radarReports["1:2542"]))
+      : ((CAT.radarReports && (CAT.radarReports[targetScreen] || CAT.radarReports[decKey])) || null);
+    const effReport = getEffectiveReport(targetScreen) || baseReport;
+    if (!effReport || !Array.isArray(effReport.axes) || !effReport.axes.length) return;
+
+    const origScore = baseReport && typeof baseReport.score === "number" ? baseReport.score : (effReport.score || 78);
+    const baseByName = {};
+    ((baseReport && baseReport.axes) || []).forEach((a) => { baseByName[a.name] = a; });
+
+    let activeTab = isTraining ? "metrics" : (editScoreInitialTab === "manual" ? "manual" : "metrics");
+    let isRecalculating = false;
+    let draftAxes = effReport.axes.map((a) => ({
+      ...a,
+      score: typeof a.score === "number" ? a.score : 3,
+      max: Number(a.max) || 5,
+      weight: typeof a.weight === "number" ? a.weight : Math.round(100 / effReport.axes.length),
+      isNewForAi: false
+    }));
+    let draftCodeWeight = typeof effReport.codeWeight === "number" ? effReport.codeWeight : 5;
+    let draftReason = effReport.overrideReason || "";
+    const testPct = typeof effReport.testPct === "number" ? effReport.testPct : 100;
+
+    function calcManualTotals() {
+      const sumW = draftAxes.reduce((s, a) => s + (parseInt(a.weight, 10) || 0), 0);
+      const effW = sumW > 0 ? sumW : 100;
+      const skillPct = Math.round(
+        draftAxes.reduce((acc, a) => acc + ((Number(a.score) || 0) / (Number(a.max) || 5)) * ((Number(a.weight) || 0) * 100 / effW), 0)
+      );
+      const total = Math.max(0, Math.min(100, Math.round((skillPct * (100 - draftCodeWeight)) / 100 + (testPct * draftCodeWeight) / 100)));
+      return { sumW, skillPct, total };
+    }
+
+    modalEl.style.cssText = "position:relative;left:auto;top:auto;width:auto;height:auto;background:transparent;border:none;box-shadow:none;";
+    const slot = modalEl.parentElement;
+    if (slot) {
+      slot.style.width = "auto";
+      slot.style.height = "auto";
+    }
+
+    function render() {
+      const { sumW, skillPct, total } = calcManualTotals();
+      const delta = total - origScore;
+      const deltaStr = delta === 0 ? "без изменений" : (delta > 0 ? `+${delta}` : `${delta}`);
+
+      const tabsHtml = !isTraining ? `
+        <div class="es-tabs" role="tablist">
+          <button type="button" role="tab" class="es-tab ${activeTab === "metrics" ? "active" : ""}" data-es-tab="metrics" ${isRecalculating ? "disabled" : ""}>Состав метрик и ИИ-пересчёт</button>
+          <button type="button" role="tab" class="es-tab ${activeTab === "manual" ? "active" : ""}" data-es-tab="manual" ${isRecalculating ? "disabled" : ""}>Ручная правка баллов</button>
+        </div>
+      ` : "";
+
+      let bodyHtml = "";
+      if (activeTab === "metrics") {
+        const metricsRowsHtml = draftAxes
+          .map((a, idx) => {
+            const info = CAT.metrics[a.name] || { short: "Метрика оценки" };
+            const tag = a.isNewForAi
+              ? `<span class="es-new-tag">Новая · оценит ИИ</span>`
+              : `<span class="es-orig-hint">Текущий балл: ${a.score}/5</span>`;
+            return `
+              <div class="es-row">
+                <div class="es-row-top">
+                  <div class="es-row-name">
+                    <span>${escapeHtml(a.name)}</span>
+                    <button type="button" class="tr-pill-q" data-es-q="${escapeHtml(a.name)}" title="Описание метрики">?</button>
+                    ${tag}
+                  </div>
+                  <div class="es-w-group">
+                    <button type="button" class="rb-step-btn" data-es-wdec="${idx}" ${isRecalculating ? "disabled" : ""}>−</button>
+                    <input class="rb-weight-inp" type="number" min="0" max="100" step="5" value="${a.weight}" data-es-w="${idx}" style="width:52px;height:28px;font-size:12.5px;" ${isRecalculating ? "disabled" : ""} />
+                    <button type="button" class="rb-step-btn" data-es-winc="${idx}" ${isRecalculating ? "disabled" : ""}>+</button>
+                    <span class="tr-pct">%</span>
+                    <button type="button" class="rb-del-btn" data-es-del="${idx}" title="Убрать метрику" ${isRecalculating ? "disabled" : ""}>✕</button>
+                  </div>
+                </div>
+                <div style="font-size:12px;color:var(--t-text-muted);">${escapeHtml(info.short)}</div>
+              </div>`;
+          })
+          .join("");
+
+        bodyHtml = `
+          <p class="sc-note" style="margin:0 0 12px;font-size:13px;">
+            Уберите лишние метрики или добавьте новые из каталога (31 метрика). ИИ заново проанализирует диалог, код и тесты по обновлённому списку и выставит новые баллы с аргументацией.
+          </p>
+
+          <div class="es-preset-bar">
+            <select id="es-preset-sel" class="ns-select" style="height:34px;font-size:12.5px;flex:1 1 200px;" ${isRecalculating ? "disabled" : ""}>
+              <option value="">Загрузить профиль метрик...</option>
+              <option value="core_6">${RUBRIC_PROFILE_PRESETS.core_6.label}</option>
+              <option value="backend_incident">${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
+              <option value="ml_data">${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
+              <option value="builder_53">Мой профиль из конструктора (5.3)</option>
+            </select>
+            <button type="button" class="rb-btn-outline" id="es-add-metric" style="font-size:12.5px;padding:6px 10px;" ${isRecalculating ? "disabled" : ""}>+ Добавить метрику</button>
+            ${sumW !== 100 ? `<button type="button" class="rb-btn-outline" id="es-balance" style="font-size:12.5px;padding:6px 10px;" ${isRecalculating ? "disabled" : ""}>Выровнять (${sumW}% → 100%)</button>` : ""}
+          </div>
+
+          <div class="es-list">${metricsRowsHtml}</div>
+
+          <div class="tr-code-row" style="margin-top:10px;">
+            <label class="tr-code-item">
+              <span class="tr-code-label">Вес поведения кода и тестов</span>
+              <input class="rb-weight-inp" type="number" min="0" max="35" step="1" value="${draftCodeWeight}" id="es-cw" style="width:58px;height:28px;font-size:12.5px;" ${isRecalculating ? "disabled" : ""} />
+              <span class="tr-code-hint">% (навыки: ${100 - draftCodeWeight}%)</span>
+            </label>
+            <span style="margin-left:auto;font-size:12px;color:${sumW === 100 ? "var(--t-status-positive)" : "var(--t-status-warning)"};font-weight:600;">
+              ${sumW === 100 ? "✓ Сумма весов 100%" : `Сумма весов: ${sumW}%`}
+            </span>
+          </div>
+
+          ${isRecalculating ? `
+            <div class="es-ai-loading">
+              <span class="cl-spinner" style="width:18px;height:18px;border-width:2px;margin:0;flex-shrink:0;"></span>
+              <span>ИИ заново анализирует диалог и код по выбранным метрикам…</span>
+            </div>
+          ` : ""}
+
+          <div class="es-footer">
+            ${!isTraining ? `<button type="button" class="rb-btn-outline" id="es-reset" style="font-size:12.5px;" ${isRecalculating ? "disabled" : ""}>Сбросить к платформе</button>` : "<span></span>"}
+            <div style="display:flex;gap:8px;margin-left:auto;">
+              <button type="button" class="rb-btn-outline" data-es-close ${isRecalculating ? "disabled" : ""}>Отмена</button>
+              <button type="button" class="r43-btn-primary" id="es-recalc-ai" style="width:auto;padding:0 16px;" ${isRecalculating ? "disabled" : ""}>
+                ${isRecalculating ? "Пересчитываем…" : "Пересчитать с ИИ"}
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        const manualRowsHtml = draftAxes
+          .map((a, idx) => {
+            const origA = baseByName[a.name];
+            const origHint = origA ? `Платформа: ${origA.score}/5` : "Метрика профиля";
+            const scoreBtns = [0, 1, 2, 3, 4, 5]
+              .map(
+                (v) => `<button type="button" class="es-sc-btn ${a.score === v ? "active" : ""}" data-es-sc="${idx}:${v}">${v}</button>`
+              )
+              .join("");
+            return `
+              <div class="es-row">
+                <div class="es-row-top">
+                  <div class="es-row-name">
+                    <span>${escapeHtml(a.name)}</span>
+                    <button type="button" class="tr-pill-q" data-es-q="${escapeHtml(a.name)}" title="Описание метрики">?</button>
+                  </div>
+                  <span class="es-orig-hint es-orig-right">${origHint} · вес ${a.weight}%</span>
+                </div>
+                <div class="es-row-ctrls">
+                  <div class="es-sc-group" role="group" aria-label="Балл по ${escapeHtml(a.name)}">${scoreBtns}</div>
+                </div>
+              </div>`;
+          })
+          .join("");
+
+        bodyHtml = `
+          <p class="sc-note" style="margin:0 0 12px;font-size:13px;">
+            Скорректируйте баллы (0–5) по метрикам вручную и укажите причину. Исходная оценка платформы (${origScore}) останется в истории отчёта.
+          </p>
+
+          <div class="es-score-banner">
+            <div>
+              <div style="font-size:12px;color:var(--t-text-faint);">Оценка платформы</div>
+              <div style="font-size:20px;font-weight:600;color:var(--t-text-muted);">${origScore} <span style="font-size:13px;font-weight:400;">/ 100</span></div>
+            </div>
+            <div style="font-size:18px;color:var(--t-text-faint);">→</div>
+            <div>
+              <div style="font-size:12px;color:var(--t-text-faint);">Итог команды (${deltaStr})</div>
+              <div style="font-size:22px;font-weight:700;color:var(--t-text-primary);">${total} <span style="font-size:13px;font-weight:400;color:var(--t-text-muted);">/ 100</span></div>
+            </div>
+            <div style="margin-left:auto;text-align:right;font-size:12px;color:var(--t-text-muted);">
+              <div>Навыки: <strong>${skillPct}</strong> (${100 - draftCodeWeight}%)</div>
+              <div>Код/тесты: <strong>${testPct}</strong> (${draftCodeWeight}%)</div>
+            </div>
+          </div>
+
+          <div class="es-list">${manualRowsHtml}</div>
+
+          <div style="margin-top:12px;">
+            <label style="display:block;font-size:12.5px;font-weight:600;color:var(--t-text-primary);margin-bottom:6px;" for="es-reason">Причина изменения</label>
+            <textarea id="es-reason" class="ns-textarea" style="min-height:64px;font-size:13px;" placeholder="Например: повысили «Проверка ответа ИИ» после просмотра диалога — кандидат сам нашёл баг и указал ИИ, как исправить">${escapeHtml(draftReason)}</textarea>
+          </div>
+
+          <div class="es-footer">
+            <button type="button" class="rb-btn-outline" id="es-reset" style="font-size:12.5px;">Сбросить к платформе</button>
+            <div style="display:flex;gap:8px;margin-left:auto;">
+              <button type="button" class="rb-btn-outline" data-es-close>Отмена</button>
+              <button type="button" class="r43-btn-primary" id="es-save" style="width:auto;padding:0 16px;">Сохранить ручную оценку</button>
+            </div>
+          </div>
+        `;
+      }
+
+      modalEl.innerHTML = `
+        <div class="es-modal-card" role="dialog" aria-modal="true" aria-label="Настройка метрик и оценки">
+          <div class="r43-card-head" style="margin-bottom:8px;">
+            <h2 class="r43-card-title" style="font-size:18px;line-height:24px;">${activeTab === "metrics" ? "Настроить метрики и пересчитать с ИИ" : "Изменить оценку вручную"}</h2>
+            <button type="button" class="rm-close" data-es-close aria-label="Закрыть"><svg class="ui-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+          </div>
+          ${tabsHtml}
+          ${bodyHtml}
+        </div>
+      `;
+
+      modalEl.querySelectorAll("[data-es-close]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (isRecalculating) return;
+          if (appApi) appApi.closeOverlay();
+        });
+      });
+
+      modalEl.querySelectorAll("[data-es-tab]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (isRecalculating) return;
+          activeTab = btn.dataset.esTab;
+          render();
+        });
+      });
+
+      modalEl.querySelectorAll("[data-es-q]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openMetricModal(btn.dataset.esQ);
+        });
+      });
+
+      const resetBtn = modalEl.querySelector("#es-reset");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.reportOverrides) delete state.reportOverrides[decKey];
+          persistState();
+          if (appApi) {
+            appApi.closeOverlay(true);
+            if (appApi.reloadCurrent) appApi.reloadCurrent();
+          }
+          showToast("Оценка сброшена к исходной оценке платформы");
+        });
+      }
+
+      if (activeTab === "metrics") {
+        modalEl.querySelectorAll("[data-es-wdec]").forEach((b) => {
+          b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const i = +b.dataset.esWdec;
+            draftAxes[i].weight = Math.max(0, (parseInt(draftAxes[i].weight, 10) || 0) - 5);
+            render();
+          });
+        });
+        modalEl.querySelectorAll("[data-es-winc]").forEach((b) => {
+          b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const i = +b.dataset.esWinc;
+            draftAxes[i].weight = Math.min(100, (parseInt(draftAxes[i].weight, 10) || 0) + 5);
+            render();
+          });
+        });
+        modalEl.querySelectorAll("[data-es-w]").forEach((inp) => {
+          inp.addEventListener("change", () => {
+            const idx = +inp.dataset.esW;
+            draftAxes[idx].weight = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+            render();
+          });
+        });
+        modalEl.querySelectorAll("[data-es-del]").forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (draftAxes.length <= 1) {
+              showToast("Должна остаться минимум 1 метрика");
+              return;
+            }
+            draftAxes.splice(+btn.dataset.esDel, 1);
+            render();
+          });
+        });
+        const cwInp = modalEl.querySelector("#es-cw");
+        if (cwInp) {
+          cwInp.addEventListener("change", () => {
+            draftCodeWeight = Math.max(0, Math.min(35, parseInt(cwInp.value, 10) || 0));
+            render();
+          });
+        }
+        const presetSel = modalEl.querySelector("#es-preset-sel");
+        if (presetSel) {
+          presetSel.addEventListener("change", () => {
+            const val = presetSel.value;
+            if (!val) return;
+            const srcMetrics = val === "builder_53"
+              ? (state.rubricMetrics || [])
+              : ((RUBRIC_PROFILE_PRESETS[val] && RUBRIC_PROFILE_PRESETS[val].metrics) || []);
+            if (!srcMetrics.length) return;
+            const curByName = {};
+            draftAxes.forEach((a) => { curByName[a.name] = a; });
+            draftAxes = srcMetrics.map((m) => {
+              const ex = curByName[m.name] || baseByName[m.name];
+              return ex
+                ? { ...ex, weight: m.weight, isNewForAi: false }
+                : { name: m.name, score: 0, max: 5, weight: m.weight, why: "", criteria: [], isNewForAi: true };
+            });
+            render();
+          });
+        }
+        const balBtn = modalEl.querySelector("#es-balance");
+        if (balBtn) {
+          balBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const n = draftAxes.length;
+            const b = Math.floor(100 / n);
+            let rem = 100 - b * n;
+            draftAxes.forEach((a) => {
+              a.weight = b + (rem > 0 ? 1 : 0);
+              if (rem > 0) rem--;
+            });
+            render();
+          });
+        }
+        const addBtn = modalEl.querySelector("#es-add-metric");
+        if (addBtn) {
+          addBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.rubricMetrics = draftAxes.map((a) => ({ name: a.name, weight: a.weight }));
+            openLiveMetricLibraryModal(() => {
+              const curByName = {};
+              draftAxes.forEach((a) => { curByName[a.name] = a; });
+              draftAxes = state.rubricMetrics.map((m) => {
+                const ex = curByName[m.name] || baseByName[m.name];
+                return ex
+                  ? { ...ex, weight: m.weight, isNewForAi: Boolean(ex.isNewForAi) }
+                  : { name: m.name, score: 0, max: 5, weight: m.weight, why: "", criteria: [], isNewForAi: true };
+              });
+              render();
+            });
+          });
+        }
+        const aiRecalcBtn = modalEl.querySelector("#es-recalc-ai");
+        if (aiRecalcBtn) {
+          aiRecalcBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            if (isRecalculating) return;
+            // Normalize weights to 100 if user left them slightly off
+            const totalW = draftAxes.reduce((s, a) => s + (parseInt(a.weight, 10) || 0), 0);
+            const customMetrics = draftAxes.map((a) => {
+              const info = CAT.metrics[a.name] || {};
+              const w = totalW > 0 ? Math.max(1, Math.round(((parseInt(a.weight, 10) || 0) * 100) / totalW)) : Math.round(100 / draftAxes.length);
+              return { name: a.name, weight: w, description: info.short || "" };
+            });
+
+            isRecalculating = true;
+            render();
+
+            try {
+              const evalPayload = buildCandidateEvalPayloadForReport(targetScreen, customMetrics, draftCodeWeight);
+              const res = AI && AI.evaluateAttemptBackend
+                ? await AI.evaluateAttemptBackend(evalPayload)
+                : null;
+              if (!res || !Array.isArray(res.axes) || !res.axes.length) {
+                throw new Error("Пустой ответ оценщика");
+              }
+
+              if (isTraining) {
+                state.wsLastEvaluation = res;
+                const tid = state.wsTaskId || "orders_dedupe";
+                if (!state.taskRubrics || typeof state.taskRubrics !== "object") state.taskRubrics = {};
+                state.taskRubrics[tid] = {
+                  metrics: customMetrics.map((m) => ({ name: m.name, weight: m.weight })),
+                  codeWeight: draftCodeWeight,
+                  codePenaltyMax: 0,
+                  profilePreset: "custom"
+                };
+              } else {
+                if (!state.reportOverrides || typeof state.reportOverrides !== "object") state.reportOverrides = {};
+                state.reportOverrides[decKey] = {
+                  axes: res.axes.map((a) => ({ ...a })),
+                  score: res.score,
+                  skillPct: res.skillPct,
+                  codeWeight: typeof res.codeWeight === "number" ? res.codeWeight : draftCodeWeight,
+                  verdict: res.verdict || "",
+                  graderSource: res.graderSource || "Hybrid LLM Judge",
+                  aiRecalculated: true,
+                  origScore,
+                  reason: `Пересчитано ИИ (${res.graderSource || "LLM"}) по новому набору из ${res.axes.length} метрик`,
+                  updatedAt: new Date().toISOString()
+                };
+              }
+              persistState();
+              isRecalculating = false;
+              if (appApi) {
+                appApi.closeOverlay(true);
+                if (appApi.reloadCurrent) appApi.reloadCurrent();
+              }
+              showToast(`✓ ИИ пересчитал отчёт по новым метрикам: ${res.score}/100`);
+            } catch (err) {
+              isRecalculating = false;
+              render();
+              showToast(`Не удалось пересчитать с ИИ: ${err && err.message ? err.message : "ошибка сети"}`);
+            }
+          });
+        }
+      } else {
+        modalEl.querySelectorAll("[data-es-sc]").forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const [iStr, vStr] = btn.dataset.esSc.split(":");
+            draftAxes[+iStr].score = +vStr;
+            render();
+          });
+        });
+        const reasonEl = modalEl.querySelector("#es-reason");
+        if (reasonEl) {
+          reasonEl.addEventListener("input", () => { draftReason = reasonEl.value; });
+        }
+        const saveBtn = modalEl.querySelector("#es-save");
+        if (saveBtn) {
+          saveBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const res = calcManualTotals();
+            if (!state.reportOverrides || typeof state.reportOverrides !== "object") state.reportOverrides = {};
+            state.reportOverrides[decKey] = {
+              axes: draftAxes.map((a) => ({ ...a })),
+              score: res.total,
+              skillPct: res.skillPct,
+              codeWeight: draftCodeWeight,
+              aiRecalculated: false,
+              origScore,
+              reason: draftReason.trim(),
+              updatedAt: new Date().toISOString()
+            };
+            state.candidateDecisions[decKey] = `Изменено (${res.total})`;
+            persistState();
+            if (appApi) {
+              appApi.closeOverlay(true);
+              if (appApi.reloadCurrent) appApi.reloadCurrent();
+            }
+            showToast(`✓ Оценка обновлена вручную: ${res.total}/100`);
+          });
+        }
+      }
+    }
+
+    render();
   }
 
   function openInterfaceSettingsModal() {
@@ -5958,6 +6850,7 @@
     if (loader) loader.classList.add("open");
     try {
       if (isEvalTarget && AI && AI.evaluateAttemptBackend) {
+        const activeRubric = getTaskRubricConfig(state.wsTaskId);
         const res = await AI.evaluateAttemptBackend({
           taskId: state.wsTaskId || "orders_dedupe",
           taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
@@ -5974,7 +6867,9 @@
           editedCodeManually: state.wsEditedManually,
           manualEdits: state.wsEditedManually ? 1 : 0,
           comprehensionAnswers: compAnswers,
-          customMetrics: state.useCustomRubric ? state.rubricMetrics : undefined
+          customMetrics: activeRubric.isCustom ? activeRubric.metrics : (state.useCustomRubric ? state.rubricMetrics : undefined),
+          codeWeight: activeRubric.codeWeight,
+          codePenaltyMax: activeRubric.codePenaltyMax
         });
         state.wsLastEvaluation = res;
         if (!state.taskStatuses) state.taskStatuses = {};
@@ -6973,8 +7868,310 @@
     }
   }
 
+  const RUBRIC_PROFILE_PRESETS = {
+    core_6: {
+      label: "Базовый (AI-навыки · 6 метрик)",
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 25 },
+        { name: "Итерации и правки", weight: 20 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Эффективность", weight: 10 },
+        { name: "Потребление токенов", weight: 10 }
+      ]
+    },
+    backend_incident: {
+      label: "Бэкенд и инциденты (7 метрик)",
+      metrics: [
+        { name: "Постановка запроса", weight: 15 },
+        { name: "Диагностика инцидента", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 20 },
+        { name: "Безопасность кода", weight: 15 },
+        { name: "Обработка ошибок", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Эффективность", weight: 5 }
+      ]
+    },
+    ml_data: {
+      label: "Данные и ML (7 метрик)",
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 25 },
+        { name: "Работа с данными", weight: 15 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
+        { name: "Эффективность", weight: 5 }
+      ]
+    }
+  };
+
+  function mountTaskRubricCard(slotEl, taskId, opts = {}) {
+    if (!slotEl) return;
+    const tid = taskId || state.wsTaskId || "orders_dedupe";
+    let expanded = Boolean(opts.expandedByDefault);
+    const showPresets = opts.showProfilePresets !== false;
+    const titleText = opts.title || "Метрики и веса оценки";
+    const onChange = typeof opts.onChange === "function" ? opts.onChange : null;
+
+    function saveTaskRubric(cfg, presetKey) {
+      if (!state.taskRubrics || typeof state.taskRubrics !== "object") state.taskRubrics = {};
+      state.taskRubrics[tid] = {
+        metrics: cfg.metrics.map((m) => ({ name: m.name, weight: Math.max(0, parseInt(m.weight, 10) || 0) })),
+        codeWeight: Math.max(0, Math.min(35, parseInt(cfg.codeWeight, 10) || 0)),
+        codePenaltyMax: 0,
+        profilePreset: presetKey || cfg.profilePreset || "custom"
+      };
+      state.rubricMetrics = state.taskRubrics[tid].metrics.map((m) => ({ ...m }));
+      state.codeWeight = state.taskRubrics[tid].codeWeight;
+      state.codePenaltyMax = 0;
+      state.useCustomRubric = true;
+      persistState();
+      if (onChange) onChange(getTaskRubricConfig(tid));
+    }
+
+    function render() {
+      const cfg = getTaskRubricConfig(tid);
+      const sum = cfg.metrics.reduce((acc, m) => acc + (parseInt(m.weight, 10) || 0), 0);
+      const cw = cfg.codeWeight;
+      const presetVal = cfg.isCustom ? (cfg.profilePreset || "custom") : "recommended";
+      const badgeText = cfg.isCustom ? "Настроено вручную" : "Рекомендовано для задачи";
+      const badgeCls = cfg.isCustom ? "tr-badge is-custom" : "tr-badge";
+
+      const pillsHtml = cfg.metrics
+        .map(
+          (m) => `
+            <span class="tr-pill">
+              <span>${escapeHtml(m.name)}</span>
+              <strong>${m.weight}%</strong>
+              <button type="button" class="tr-pill-q" data-tr-q="${escapeHtml(m.name)}" title="Описание метрики">?</button>
+            </span>`
+        )
+        .join("");
+
+      const editRowsHtml = cfg.metrics
+        .map((m, idx) => {
+          const info = CAT.metrics[m.name] || { short: "Метрика оценки" };
+          return `
+            <div class="tr-edit-row">
+              <div class="tr-edit-info">
+                <div class="tr-edit-name">
+                  <span>${escapeHtml(m.name)}</span>
+                  <button type="button" class="tr-pill-q" data-tr-q="${escapeHtml(m.name)}" title="Описание метрики">?</button>
+                </div>
+                <div class="tr-edit-short">${escapeHtml(info.short)}</div>
+              </div>
+              <div class="tr-edit-ctrl">
+                <button type="button" class="rb-step-btn" data-tr-dec="${idx}">−</button>
+                <input class="rb-weight-inp" type="number" min="0" max="100" step="5" value="${m.weight}" data-tr-inp="${idx}" />
+                <button type="button" class="rb-step-btn" data-tr-inc="${idx}">+</button>
+                <span class="tr-pct">%</span>
+                <button type="button" class="rb-del-btn" data-tr-del="${idx}" title="Убрать метрику">✕</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      slotEl.innerHTML = `
+        <div class="tr-card">
+          <div class="tr-head">
+            <div class="tr-head-left">
+              <strong class="tr-title">${escapeHtml(titleText)}</strong>
+              <span class="${badgeCls}">${badgeText}</span>
+            </div>
+            <button type="button" class="tr-toggle-btn" id="tr-toggle" aria-expanded="${expanded ? "true" : "false"}">
+              <span>${expanded ? "Свернуть" : "Настроить метрики и веса"}</span>
+              <span class="tr-chev ${expanded ? "is-open" : ""}">▾</span>
+            </button>
+          </div>
+          ${showPresets ? `
+            <div class="tr-preset-row">
+              <label class="tr-code-label" for="tr-preset-sel">Профиль метрик:</label>
+              <select id="tr-preset-sel" class="ns-select tr-preset-sel">
+                <option value="recommended" ${presetVal === "recommended" ? "selected" : ""}>Рекомендованный для задачи</option>
+                <option value="core_6" ${presetVal === "core_6" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.core_6.label}</option>
+                <option value="backend_incident" ${presetVal === "backend_incident" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
+                <option value="ml_data" ${presetVal === "ml_data" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
+                <option value="builder_53" ${presetVal === "builder_53" ? "selected" : ""}>Мой профиль из конструктора (5.3)</option>
+                ${presetVal === "custom" ? `<option value="custom" selected>Свой набор метрик (${cfg.metrics.length})</option>` : ""}
+              </select>
+            </div>
+          ` : ""}
+          <div class="tr-pills">${pillsHtml}</div>
+          <div class="tr-code-summary">
+            <span>Поведение кода и тесты: <strong>${cw}%</strong> (навыки: <strong>${100 - cw}%</strong>)</span>
+          </div>
+          ${expanded ? `
+            <div class="tr-editor">
+              <div class="tr-edit-list">${editRowsHtml}</div>
+              <div class="tr-code-row">
+                <label class="tr-code-item">
+                  <span class="tr-code-label">Вес поведения кода и тестов</span>
+                  <input class="rb-weight-inp" type="number" min="0" max="35" step="1" value="${cw}" id="tr-cw" style="width:62px;" />
+                  <span class="tr-code-hint">% (навыки: ${100 - cw}%)</span>
+                </label>
+              </div>
+              <div class="tr-footer">
+                <div>
+                  ${sum === 100
+                    ? `<span class="rb-sum-ok">✓ Сумма весов 100%</span>`
+                    : `<span class="rb-sum-warn">Сумма весов ${sum}% (желательно 100%)</span>`}
+                </div>
+                <div class="tr-footer-actions">
+                  ${sum !== 100 ? `<button type="button" class="rb-btn-outline" id="tr-balance">Выровнять до 100%</button>` : ""}
+                  <button type="button" class="rb-btn-outline" id="tr-add">+ Добавить метрику</button>
+                  ${cfg.isCustom ? `<button type="button" class="rb-btn-outline" id="tr-reset">Сбросить к рекомендованным</button>` : ""}
+                </div>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      `;
+
+      slotEl.querySelector("#tr-toggle").addEventListener("click", (e) => {
+        e.stopPropagation();
+        expanded = !expanded;
+        render();
+      });
+
+      const presetSel = slotEl.querySelector("#tr-preset-sel");
+      if (presetSel) {
+        presetSel.addEventListener("change", () => {
+          const val = presetSel.value;
+          if (val === "recommended") {
+            if (state.taskRubrics) delete state.taskRubrics[tid];
+            persistState();
+            if (onChange) onChange(getTaskRubricConfig(tid));
+            render();
+            showToast("Применён рекомендованный профиль задачи");
+            return;
+          }
+          if (val === "builder_53") {
+            const bm = Array.isArray(state.rubricMetrics) && state.rubricMetrics.length
+              ? state.rubricMetrics.map((m) => ({ name: m.name, weight: m.weight }))
+              : getRecommendedRubricForTask(tid).metrics;
+            saveTaskRubric({ metrics: bm, codeWeight: typeof state.codeWeight === "number" ? state.codeWeight : 5 }, "builder_53");
+            render();
+            showToast("Применён профиль из конструктора 5.3");
+            return;
+          }
+          const pr = RUBRIC_PROFILE_PRESETS[val];
+          if (pr) {
+            saveTaskRubric({ metrics: pr.metrics.map((m) => ({ ...m })), codeWeight: cw }, val);
+            render();
+            showToast(`Выбран профиль: ${pr.label}`);
+          }
+        });
+      }
+
+      slotEl.querySelectorAll("[data-tr-q]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const nm = b.dataset.trQ;
+          const found = cfg.metrics.find((x) => x.name === nm);
+          openMetricModal(nm, found ? { weight: found.weight } : null);
+        });
+      });
+
+      if (!expanded) return;
+
+      slotEl.querySelectorAll("[data-tr-dec]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const i = +b.dataset.trDec;
+          cfg.metrics[i].weight = Math.max(0, (parseInt(cfg.metrics[i].weight, 10) || 0) - 5);
+          saveTaskRubric(cfg, "custom");
+          render();
+        });
+      });
+      slotEl.querySelectorAll("[data-tr-inc]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const i = +b.dataset.trInc;
+          cfg.metrics[i].weight = Math.min(100, (parseInt(cfg.metrics[i].weight, 10) || 0) + 5);
+          saveTaskRubric(cfg, "custom");
+          render();
+        });
+      });
+      slotEl.querySelectorAll("[data-tr-inp]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const i = +inp.dataset.trInp;
+          cfg.metrics[i].weight = Math.max(0, Math.min(100, parseInt(inp.value, 10) || 0));
+          saveTaskRubric(cfg, "custom");
+          render();
+        });
+      });
+      slotEl.querySelectorAll("[data-tr-del]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (cfg.metrics.length <= 1) {
+            showToast("Должна остаться минимум 1 метрика");
+            return;
+          }
+          const removed = cfg.metrics.splice(+b.dataset.trDel, 1)[0];
+          saveTaskRubric(cfg, "custom");
+          render();
+          showToast(`Убрана метрика «${removed.name}»`);
+        });
+      });
+
+      const cwEl = slotEl.querySelector("#tr-cw");
+      if (cwEl) {
+        cwEl.addEventListener("change", () => {
+          cfg.codeWeight = Math.max(0, Math.min(35, parseInt(cwEl.value, 10) || 0));
+          saveTaskRubric(cfg, "custom");
+          render();
+        });
+      }
+      const balBtn = slotEl.querySelector("#tr-balance");
+      if (balBtn) {
+        balBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const n = cfg.metrics.length;
+          const base = Math.floor(100 / n);
+          let rem = 100 - base * n;
+          cfg.metrics.forEach((m) => {
+            m.weight = base + (rem > 0 ? 1 : 0);
+            if (rem > 0) rem--;
+          });
+          saveTaskRubric(cfg, "custom");
+          render();
+          showToast("Веса выровнены до 100%");
+        });
+      }
+      const addBtn = slotEl.querySelector("#tr-add");
+      if (addBtn) {
+        addBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.rubricMetrics = cfg.metrics.map((m) => ({ ...m }));
+          openLiveMetricLibraryModal(() => {
+            cfg.metrics = state.rubricMetrics.map((m) => ({ ...m }));
+            saveTaskRubric(cfg, "custom");
+            render();
+          });
+        });
+      }
+      const resetBtn = slotEl.querySelector("#tr-reset");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.taskRubrics) delete state.taskRubrics[tid];
+          state.useCustomRubric = false;
+          persistState();
+          if (onChange) onChange(getTaskRubricConfig(tid));
+          render();
+          showToast("Сброшено к рекомендованным метрикам задачи");
+        });
+      }
+    }
+
+    render();
+  }
+
   // === Master Lifecycle Hook ===
   window.__PROTO_ENHANCE__ = {
+    getTaskRubricConfig: (taskId) => getTaskRubricConfig(taskId),
+    mountTaskRubricCard: (slotEl, taskId, opts) => mountTaskRubricCard(slotEl, taskId, opts),
     init(api) {
       appApi = api;
       const backdrop = document.getElementById("rich-modal-backdrop");
@@ -7014,11 +8211,22 @@
     closeRichModal,
     goBack: () => appApi && appApi.goBack && appApi.goBack(),
     openOverlay: (id) => appApi && appApi.openOverlay && appApi.openOverlay(id),
+    openReportMetricsModal: (tab) => {
+      editScoreInitialTab = tab === "manual" ? "manual" : "metrics";
+      if (appApi && appApi.openOverlay) appApi.openOverlay("114:12554");
+    },
     getEffectiveReport: (screenId) => getEffectiveReport(screenId),
     mountRubricBuilder: (rootEl) => enhanceRubricBuilder(rootEl),
     mountComparison: (rootEl) => injectComparisonRadarHero(rootEl),
     mountWorkspace: (rootEl, screenId) => enhanceWorkspace(rootEl, screenId),
     mountReport: (rootEl, screenId) => {
+      if (
+        screenId === "1:4757" || screenId === "65:10840" ||
+        screenId === "25:3577" || screenId === "25:3851" ||
+        screenId === "1:2542" || screenId === "99:15900"
+      ) {
+        activeReportScreenId = screenId;
+      }
       if (CAT.radarReports && CAT.radarReports[screenId]) {
         injectSingleRadarHero(rootEl, screenId);
         upgradeReportQuestionIcons(rootEl, screenId);
@@ -7126,6 +8334,9 @@
       }
       if (modalId === "99:14184") {
         renderDynamicScoreBreakdownModal(modalEl);
+      }
+      if (modalId === "114:12554") {
+        renderEditScoreModal(modalEl);
       }
       // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
       if (modalId === "1:4110") {

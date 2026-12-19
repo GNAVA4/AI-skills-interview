@@ -18,6 +18,42 @@ from tasks.orders_dedupe.runner import run_real_tests as run_orders_dedupe_tests
 
 TASKS_DIR = Path(__file__).resolve().parent
 DEFAULT_TASK_ID = "orders_dedupe"
+DEFAULT_CODE_WEIGHT = 5
+DEFAULT_CODE_PENALTY_MAX = 0
+
+RECOMMENDED_METRIC_PROFILES: dict[str, list[dict[str, Any]]] = {
+    "core_6": [
+        {"name": "Постановка запроса", "weight": 20},
+        {"name": "Проверка ответа ИИ", "weight": 25},
+        {"name": "Итерации и правки", "weight": 20},
+        {"name": "Понимание решения", "weight": 15},
+        {"name": "Эффективность", "weight": 10},
+        {"name": "Потребление токенов", "weight": 10},
+    ],
+    "ml_data": [
+        {"name": "Постановка запроса", "weight": 20},
+        {"name": "Проверка ответа ИИ", "weight": 25},
+        {"name": "Работа с данными", "weight": 15},
+        {"name": "Граничные случаи", "weight": 10},
+        {"name": "Понимание решения", "weight": 15},
+        {"name": "Итерации и правки", "weight": 10},
+        {"name": "Эффективность", "weight": 5},
+    ],
+    "backend_incident": [
+        {"name": "Постановка запроса", "weight": 15},
+        {"name": "Диагностика инцидента", "weight": 20},
+        {"name": "Проверка ответа ИИ", "weight": 20},
+        {"name": "Безопасность кода", "weight": 15},
+        {"name": "Обработка ошибок", "weight": 10},
+        {"name": "Понимание решения", "weight": 15},
+        {"name": "Эффективность", "weight": 5},
+    ],
+}
+
+
+def _recommended_metrics_for_spec(spec: dict) -> list[dict[str, Any]]:
+    prof = str(spec.get("metricProfile") or "core_6")
+    return [dict(m) for m in RECOMMENDED_METRIC_PROFILES.get(prof, RECOMMENDED_METRIC_PROFILES["core_6"])]
 
 _TASK_DEFINITIONS: dict[str, dict[str, Any]] = {
     "orders_dedupe": {
@@ -153,6 +189,10 @@ def get_task_payload(task_id: str | None = None) -> dict:
             {"name": meta["test_rel"], "code": visible_tests, "editable": False},
         ],
         "taskProfile": spec.get("taskProfile", "debug_existing"),
+        "metricProfile": spec.get("metricProfile", "core_6"),
+        "recommendedMetrics": _recommended_metrics_for_spec(spec),
+        "defaultCodeWeight": DEFAULT_CODE_WEIGHT,
+        "defaultCodePenaltyMax": DEFAULT_CODE_PENALTY_MAX,
         "testVisibility": spec.get("testVisibility", "all_visible"),
         "brief": spec.get("brief", ""),
         "decisions": public_decisions,
@@ -171,6 +211,10 @@ def list_runnable_tasks() -> list[dict]:
             "difficulty": spec.get("difficulty") or meta["difficulty"],
             "file": spec.get("file", meta["starter_rel"]),
             "taskProfile": spec.get("taskProfile", "debug_existing"),
+            "metricProfile": spec.get("metricProfile", "core_6"),
+            "recommendedMetrics": _recommended_metrics_for_spec(spec),
+            "defaultCodeWeight": DEFAULT_CODE_WEIGHT,
+            "defaultCodePenaltyMax": DEFAULT_CODE_PENALTY_MAX,
             "testVisibility": spec.get("testVisibility", "all_visible"),
             "brief": spec.get("brief", ""),
         })

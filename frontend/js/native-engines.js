@@ -278,12 +278,10 @@
               ${!is43 ? `<div class="ns-head-actions"><button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button></div>` : ""}
             </div>
 
-            ${!is43 ? `
-              <div class="ns-utabs" style="margin-bottom:0;">
-                <button type="button" class="ns-utab ${!isCodeTab ? "active" : ""}" data-nm="Вкладка / Разбор">Разбор</button>
-                <button type="button" class="ns-utab ${isCodeTab ? "active" : ""}" data-nm="Вкладка / Код решения">Код решения</button>
-              </div>
-            ` : ""}
+            <div class="ns-utabs" data-nm="Вкладки" style="margin-bottom:0;">
+              <button type="button" class="ns-utab ${!isCodeTab ? "active" : ""}" data-nm="Вкладка / Разбор">Разбор</button>
+              <button type="button" class="ns-utab ${isCodeTab ? "active" : ""}" data-nm="Вкладка / Код решения">Код решения</button>
+            </div>
 
             <div data-nm="Колонки" class="ns-report-cols ${is43 ? "has-aside" : ""}">
               <div class="ns-report-main-col">
@@ -291,7 +289,14 @@
                   <div data-nm="Код решения" class="ns-report-card"></div>
                 ` : `
                   <div data-nm="Навыки" class="ns-report-card">
-                    <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Навыки</div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:4px;">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Навыки</div>
+                        ${is43 && typeof report.origScore === "number" && report.origScore !== report.score ? `<span class="ns-pill ns-pill-info">${report.aiRecalculated ? `Пересчитано ИИ (было ${report.origScore})` : `Скорректировано командой (было ${report.origScore})`}</span>` : ""}
+                      </div>
+                      <button type="button" id="ns-rep-edit-metrics" class="rb-btn-outline" style="font-size:12.5px;padding:6px 12px;">Настроить метрики (ИИ)</button>
+                    </div>
+                    ${is43 && report.overrideReason ? `<div style="font-size:12.5px;color:var(--t-text-muted);background:var(--t-bg-raised);padding:8px 12px;border-radius:8px;margin-bottom:6px;">${report.aiRecalculated ? "ИИ-пересчёт" : "Причина корректировки"}: ${esc(report.overrideReason)}</div>` : ""}
                     <div data-nm="Список">${axesRowsHtml}</div>
                   </div>
 
@@ -359,7 +364,8 @@
       }
       if (chgBtn) {
         chgBtn.addEventListener("click", () => {
-          if (enh().openOverlay) enh().openOverlay("114:12554");
+          if (enh().openReportMetricsModal) enh().openReportMetricsModal("manual");
+          else if (enh().openOverlay) enh().openOverlay("114:12554");
         });
       }
       const addComm = root.querySelector("#ns-comm-add");
@@ -383,6 +389,15 @@
           if (enh().showToast) enh().showToast("Комментарий добавлен");
         });
       }
+    }
+
+    // Bind "Настроить метрики (ИИ)" on both 2.4 and 4.3 reports
+    const editMetricsBtn = root.querySelector("#ns-rep-edit-metrics");
+    if (editMetricsBtn) {
+      editMetricsBtn.addEventListener("click", () => {
+        if (enh().openReportMetricsModal) enh().openReportMetricsModal("metrics");
+        else if (enh().openOverlay) enh().openOverlay("114:12554");
+      });
     }
 
     if (enh().mountReport) enh().mountReport(root, screenId);
