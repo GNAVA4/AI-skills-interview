@@ -648,7 +648,7 @@
         ? `Вклад в навыковый балл: (${attemptInfo.score} / ${attemptInfo.max || 5}) × ${attemptInfo.weight}% = ${Math.round((attemptInfo.score / (attemptInfo.max || 5)) * attemptInfo.weight)} п.`
         : "";
       const evidenceHtml = attemptInfo.evidence
-        ? `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--t-bg-subtle);border-left:3px solid ${col};font-size:12.5px;line-height:18px;color:var(--t-text-primary);"><span style="font-weight:600;color:var(--t-text-faint);display:block;font-size:11px;margin-bottom:2px;">Доказательство из сессии</span>${fmtText(attemptInfo.evidence)}</div>`
+        ? `<div style="margin-top:10px;padding:10px 12px;border-radius:6px 8px 8px 6px;background:var(--t-bg-sheet);border:1px solid var(--t-border-default);border-left:3px solid ${col};font-size:12.5px;line-height:19px;color:var(--t-text-primary);"><span style="font-weight:600;color:var(--t-text-faint);display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:3px;">Факт из сессии</span>${fmtText(attemptInfo.evidence)}</div>`
         : "";
       const critArr = Array.isArray(attemptInfo.criteria) ? attemptInfo.criteria : [];
       const criteriaHtml = critArr.length
@@ -7004,6 +7004,15 @@
     resetDemo,
     selectTaskId,
     getActiveTaskId: () => state.wsTaskId || "orders_dedupe",
+    getState: () => state,
+    persistState,
+    applyTheme,
+    showToast,
+    openLMStudioModal,
+    openInterfaceSettingsModal,
+    openRichModal,
+    closeRichModal,
+    goBack: () => appApi && appApi.goBack && appApi.goBack(),
 
     onScreenRender(screenId, rootEl, screenMeta) {
       clearInterval(timerInterval);

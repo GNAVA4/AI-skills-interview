@@ -1,0 +1,1713 @@
+/* ==========================================================================
+   native-dashboard.js — Package 2 (Candidate) & Package 3 (Hiring & Account)
+   1-to-1 Native HTML/CSS Screens with Dashboard Shell + 100% enhancements.js sync
+   ========================================================================== */
+
+(function () {
+  const ICONS = {
+    brand: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--t-data-accent)" stroke-width="2.2" stroke-linecap="round"><circle cx="5" cy="17" r="2.2" fill="var(--t-data-accent)"/><circle cx="12" cy="7" r="2.2" fill="var(--t-data-accent)"/><circle cx="19" cy="15" r="2.2" fill="var(--t-data-accent)"/><path d="M6.4 15.2L10.8 8.8M13.4 8.8L17.6 13.4"/></svg>`,
+    tasks: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4h10M3 8h10M3 12h7"/></svg>`,
+    mail: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2.5 4.5L8 8.8l5.5-4.3"/></svg>`,
+    chart: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 13V9M8 13V4M13 13V7M2 13h12"/></svg>`,
+    users: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="6" cy="5.5" r="2.2"/><path d="M2 13c.4-2.2 2-3.5 4-3.5s3.6 1.3 4 3.5"/><circle cx="11.5" cy="6.2" r="1.6"/><path d="M11 9.8c1.5.2 2.7 1.2 3 3.2"/></svg>`,
+    folder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6.6l1.3 1.5h4.6A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"/></svg>`,
+    sliders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 4.5h12M2 8h12M2 11.5h12"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--t-bg-frame)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--t-bg-frame)"/><circle cx="6.5" cy="11.5" r="1.4" fill="var(--t-bg-frame)"/></svg>`,
+    sun: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/></svg>`,
+    moon: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.5A5.2 5.2 0 0 1 6.5 3a5.2 5.2 0 1 0 6.5 6.5z"/></svg>`,
+    monitor: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.8" width="12" height="8.2" rx="1.4"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>`,
+    help: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.7c0 1.2-1.7 1.5-1.7 2.4"/><circle cx="8" cy="11.6" r=".6" fill="currentColor" stroke="none"/></svg>`,
+    logout: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H3.5A1.5 1.5 0 0 0 2 4v8a1.5 1.5 0 0 0 1.5 1.5H6M10.5 11.2L13.7 8l-3.2-3.2M13.5 8H6"/></svg>`,
+    search: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M13.5 13.5l-3-3"/></svg>`,
+    burger: `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13"/></svg>`,
+    compare: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="3" width="4.5" height="10" rx="1"/><rect x="9.5" y="3" width="4.5" height="10" rx="1"/></svg>`
+  };
+
+  function esc(s) {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function enh() {
+    return window.__PROTO_ENHANCE__ || {};
+  }
+
+  function getState() {
+    return (enh().getState && enh().getState()) || {};
+  }
+
+  function toast(msg) {
+    if (enh().showToast) enh().showToast(msg);
+  }
+
+  function getProfile() {
+    const st = getState();
+    const p = st.userProfile || {};
+    const name = p.name || "Алексей Волков";
+    const initials = p.initials || name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "АВ";
+    return {
+      name,
+      initials,
+      email: p.email || "a.volkov@company.ru",
+      team: p.team || "Заказы",
+      track: p.track || "Бэкенд",
+      notifyResult: p.notifyResult !== false,
+      notifyDeadline: p.notifyDeadline !== false,
+      modePractice: p.modePractice !== false,
+      modeHiring: p.modeHiring !== false
+    };
+  }
+
+  const TASK_LIST = [
+    {
+      id: "data_cleaning",
+      title: "Очистка датасета заказов",
+      track: "Данные и ML",
+      meta: "Данные и ML · ноутбук и 2 файла · 1 ч",
+      bankMeta: "Данные и ML · 7 файлов · 3 smoke + 10 скрытых",
+      diff: "Средняя",
+      condMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 3 smoke + 10 скрытых тестов",
+      summary: "Напишите с нуля функцию clean_transactions(rows, as_of_date='2026-10-15') в analytics/cleaner.py для очистки сырого датасета транзакций.",
+      desc: "Распарсите грязные форматы чисел, отфильтруйте невалидные/будущие даты, дедуплицируйте по tx_id, удалите верхние IQR-выбросы и соберите Data Quality отчёт + метрики по сегментам.",
+      files: "analytics/cleaner.py (редактируемый)\ntests/test_cleaner.py (3 smoke-теста; 10 скрытых при сдаче)",
+      tests: "3 базовых smoke-теста на контракт + 10 скрытых проверок на парсинг сумм, даты, дедупликацию, IQR-выбросы, median/p95 и не-мутацию при сдаче",
+      constraints: "Только стандартная библиотека Python (без pandas/numpy). Сохраняйте инвариант числа строк и не мутируйте вход",
+      tags: ["Data Cleaning", "IQR-выбросы", "Контракт API"],
+      checks: [
+        "Корректную <strong>нормализацию сумм, валют и дат</strong>",
+        "Дедупликацию по <code>tx_id</code> и обработку <strong>IQR-выбросов</strong>",
+        "Проверку на <strong>сохранение инварианта и не-мутацию входа</strong>"
+      ]
+    },
+    {
+      id: "orders_dedupe",
+      title: "Сервис заказов: дедупликация",
+      track: "Бэкенд",
+      meta: "Бэкенд · 6 файлов · 3 ч",
+      bankMeta: "Бэкенд · 6 файлов · 3 ч",
+      diff: "Средняя",
+      condMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов",
+      summary: "В проекте orders-service из-за ретраев клиента приходят дубликаты заказов.",
+      desc: "Дубликат: совпадают user_id, sku и время создания до минуты (created_at — ISO-8601 UTC). Остаётся первый заказ, исходный порядок и API не меняются.",
+      files: "orders/dedupe.py (редактируемый)\ntests/test_dedupe.py (12 unit-тестов)",
+      tests: "12 видимых автотестов: повторы, одинаковая минута, граница 59→00, порядок, пустой список, не-мутация входа",
+      constraints: "Только стандартная библиотека Python. Сигнатуру deduplicate_orders(orders) менять нельзя",
+      tags: ["Временные окна", "Сложность O(n)", "Сохранение контракта API"],
+      checks: [
+        "Реализацию дедупликации по <strong>составному ключу и временному окну (до минуты)</strong>",
+        "Обработку <strong>формата времени с секундами и границы минут (<code>:59</code> → <code>:00</code>)</strong>",
+        "Сохранение <strong>исходного порядка элементов</strong> и payload первого заказа",
+        "Соблюдение <strong>обратной совместимости API</strong> и запрет мутации входного списка",
+        "Достижение <strong>линейной сложности O(n)</strong> на батчах из 10 000+ записей",
+        "Проверку сгенерированного ИИ кода на <strong>edge-cases до вставки в файл</strong>"
+      ]
+    },
+    {
+      id: "ml_leakage_cv",
+      title: "Утечка признаков в модели",
+      track: "Данные и ML",
+      meta: "Данные и ML · ноутбук и 4 файла · 3 ч",
+      bankMeta: "Данные и ML · 7 файлов · 3 smoke + 10 скрытых",
+      diff: "Сложная",
+      condMeta: "Данные и ML · сложная · 2 файла · около 2 часов · 3 smoke + 10 скрытых тестов",
+      summary: "Команда ML собрала пайплайн оценки модели оттока клиентов (ml/validation.py), но в продакшене качество резко ниже оффлайн-метрик.",
+      desc: "Найдите и устраните все источники утечки данных (target leakage и global fit до сплита), постройте временную expanding-window CV и сохраните контракт evaluate_churn_pipeline(records, n_splits=3).",
+      files: "ml/validation.py (редактируемый)\ntests/test_validation.py (3 smoke-теста; 10 скрытых при сдаче)",
+      tests: "3 базовых smoke-теста в процессе работы + 10 скрытых проверок на утечки, временной порядок, unseen-категории и честный ROC-AUC при сдаче",
+      constraints: "Только стандартная библиотека Python (без numpy/sklearn). Контракт evaluate_churn_pipeline менять нельзя",
+      tags: ["ML", "Data Leakage", "Cross-Validation"],
+      checks: [
+        "Обнаружение <strong>target leakage и fit_transform до split</strong>",
+        "Переход на корректную <strong>временную expanding-window валидацию</strong>",
+        "Сравнение <strong>честного ROC-AUC до и после исправления</strong>"
+      ]
+    },
+    {
+      id: "django_prod_500",
+      title: "Прод упал с 500: инцидент Django + PostgreSQL",
+      track: "Бэкенд",
+      meta: "Бэкенд · 7 файлов · 3 smoke + 10 скрытых",
+      bankMeta: "Бэкенд · 7 файлов · 3 smoke + 10 скрытых",
+      diff: "Сложная",
+      condMeta: "Бэкенд · сложная · 7 файлов · около 3 часов · 3 smoke + 10 скрытых",
+      summary: "После ночного релиза API заказов возвращает 500 и смешивает данные между тенантами.",
+      desc: "Разберите логи PostgreSQL и стектрейсы Django, найдите 3 независимых причины (упавшая миграция, приоритет AND/OR, SQLi / NULL-агрегат) и исправьте без даунтайма.",
+      files: "logs/postgres_prod.log (только чтение)\nbilling/views.py (редактируемый)\ntests/test_incident.py",
+      tests: "3 smoke-теста + 10 скрытых тестов на изоляцию тенантов и SQL-безопасность",
+      constraints: "Запрещены raw f-string SQL. Миграция должна быть безопасной для 42M строк.",
+      tags: ["Django", "PostgreSQL", "Incident", "Security"],
+      checks: [
+        "Диагностику <strong>первопричин по логам</strong> до генерации кода",
+        "Устранение <strong>SQL-инъекции и утечки между тенантами</strong>",
+        "Безопасную обработку <strong>NULL и совместимость со схемой БД</strong>"
+      ]
+    }
+  ];
+
+  // =========================================================================
+  // Reusable Native Dashboard Shell (Exact 240px Sidebar + Topbar + Sheet)
+  // =========================================================================
+  function makeDashboardShell({ activeNav, crumbs, backTo, bodyHtml, navigateTo }) {
+    const prof = getProfile();
+    const st = getState();
+    const isDark = document.getElementById("stage")?.classList.contains("theme-dark");
+    const themeMode = st.themeMode || (isDark ? "dark" : "light");
+
+    const root = document.createElement("div");
+    root.className = "ns-dash";
+
+    const crumbsHtml = (crumbs || []).map((c, idx) => {
+      const isLast = idx === crumbs.length - 1;
+      const sep = idx > 0 ? `<span style="opacity:.45;">/</span>` : "";
+      if (isLast || !c.go) {
+        return `${sep}<span class="${isLast ? "ns-crumb-cur" : ""}">${esc(c.label)}</span>`;
+      }
+      return `${sep}<button type="button" class="ns-crumb-btn" data-go="${esc(c.go)}">${esc(c.label)}</button>`;
+    }).join("");
+
+    root.innerHTML = `
+      <div class="ns-drawer-backdrop" data-ns-close-drawer></div>
+      <aside class="ns-sidebar" aria-label="Навигация">
+        <button type="button" class="ns-sidebar-brand" data-go="1:1671">
+          ${ICONS.brand}
+          <span>Контест по промптингу</span>
+        </button>
+
+        ${prof.modePractice ? `
+          <div class="ns-nav-section">Практика</div>
+          <button type="button" class="ns-nav-item ${activeNav === "tasks" ? "active" : ""}" data-go="1:1671">
+            ${ICONS.tasks}<span>Задачи</span>
+          </button>
+          <button type="button" class="ns-nav-item ${activeNav === "invites" ? "active" : ""}" data-go="1:2313">
+            ${ICONS.mail}<span>Приглашения</span><span class="ns-nav-badge">1</span>
+          </button>
+          <button type="button" class="ns-nav-item ${activeNav === "results" ? "active" : ""}" data-go="1:1992">
+            ${ICONS.chart}<span>Результаты</span>
+          </button>
+        ` : ""}
+
+        ${prof.modeHiring ? `
+          <div class="ns-nav-section">Найм</div>
+          <button type="button" class="ns-nav-item ${activeNav === "candidates" ? "active" : ""}" data-go="1:4154">
+            ${ICONS.users}<span>Кандидаты</span>
+          </button>
+          <button type="button" class="ns-nav-item ${activeNav === "bank" ? "active" : ""}" data-go="1:5172">
+            ${ICONS.folder}<span>Банк задач</span>
+          </button>
+          <button type="button" class="ns-nav-item ${activeNav === "rubric" ? "active" : ""}" data-go="1:5537">
+            ${ICONS.sliders}<span>Конструктор оценки</span>
+          </button>
+        ` : ""}
+
+        <div class="ns-sidebar-bottom">
+          <div class="ns-theme-switch" role="group" aria-label="Выбор темы">
+            <button type="button" class="ns-theme-opt ${themeMode === "light" ? "active" : ""}" data-theme-set="light" title="Светлая">${ICONS.sun}</button>
+            <button type="button" class="ns-theme-opt ${themeMode === "dark" ? "active" : ""}" data-theme-set="dark" title="Тёмная">${ICONS.moon}</button>
+            <button type="button" class="ns-theme-opt ${themeMode === "system" ? "active" : ""}" data-theme-set="system" title="Как в системе">${ICONS.monitor}</button>
+          </div>
+          <button type="button" class="ns-nav-item ${activeNav === "help" ? "active" : ""}" data-go="1:3829">
+            ${ICONS.help}<span>Как считается оценка</span>
+          </button>
+          <button type="button" class="ns-nav-item ${activeNav === "settings" ? "active" : ""}" data-ns-settings>
+            ${ICONS.sliders}<span>Настройки</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="ns-dash-main">
+        <header class="ns-dash-topbar">
+          <div class="ns-dash-top-left">
+            <button type="button" class="ns-burger-btn" data-ns-open-drawer aria-label="Меню">${ICONS.burger}</button>
+            ${backTo ? `<button type="button" class="ns-top-back" data-go="${esc(backTo)}">‹ Назад</button>` : ""}
+            <nav class="ns-crumbs" aria-label="Хлебные крошки">${crumbsHtml}</nav>
+          </div>
+          <div class="ns-dash-top-right">
+            <button type="button" class="ns-user-pill" data-go="1:3668" title="Профиль и настройки аккаунта">
+              <span class="ns-user-avatar">${esc(prof.initials)}</span>
+              <span class="ns-user-name">${esc(prof.name)}</span>
+            </button>
+            <button type="button" class="ns-icon-btn" data-go="1:1246" title="Выйти из аккаунта" aria-label="Выйти">${ICONS.logout}</button>
+          </div>
+        </header>
+        <main class="ns-sheet">${bodyHtml}</main>
+      </div>
+    `;
+
+    // Navigation & drawer bindings
+    root.querySelectorAll("[data-go]").forEach((el) => {
+      el.addEventListener("click", () => {
+        root.classList.remove("drawer-open");
+        navigateTo(el.dataset.go);
+      });
+    });
+
+    const openBtn = root.querySelector("[data-ns-open-drawer]");
+    if (openBtn) openBtn.addEventListener("click", () => root.classList.toggle("drawer-open"));
+    const closeBd = root.querySelector("[data-ns-close-drawer]");
+    if (closeBd) closeBd.addEventListener("click", () => root.classList.remove("drawer-open"));
+
+    const settingsBtn = root.querySelector("[data-ns-settings]");
+    if (settingsBtn) {
+      settingsBtn.addEventListener("click", () => {
+        root.classList.remove("drawer-open");
+        if (enh().openInterfaceSettingsModal) enh().openInterfaceSettingsModal();
+        else navigateTo("1:3668");
+      });
+    }
+
+    // Working 3-state theme switcher (fixes stuck Sun icon in Dark Mode!)
+    const syncThemeOpts = (mode) => {
+      root.querySelectorAll("[data-theme-set]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.themeSet === mode);
+      });
+    };
+    root.querySelectorAll("[data-theme-set]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.themeSet;
+        const s = getState();
+        s.themeMode = mode;
+        if (enh().persistState) enh().persistState();
+        if (enh().applyTheme) {
+          enh().applyTheme(mode === "dark");
+        } else {
+          const wantDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.getElementById("stage")?.classList.toggle("theme-dark", wantDark);
+          document.body.classList.toggle("page-dark", wantDark);
+        }
+        syncThemeOpts(mode);
+        const labels = { light: "Светлая", dark: "Тёмная", system: "Как в системе" };
+        toast("Тема: " + (labels[mode] || mode));
+      });
+    });
+
+    return root;
+  }
+
+  // =========================================================================
+  // PACKAGE 2 — 8 Candidate Screens (2.1, 2.2, 2.6, 2.7, 3.2, 3.4, 3.6, 3.7)
+  // =========================================================================
+
+  // --- 2.1 Каталог задач (1:1671 + 11 variants) ---
+  function renderTasksCatalog({ screenId, navigateTo }) {
+    const presetTrack = screenId === "99:10420" ? "Бэкенд" : screenId === "99:11129" ? "Данные и ML" : "all";
+    const presetDiff = screenId === "99:11869" ? "Средняя" : screenId === "99:12101" ? "Сложная" : "all";
+    const st = getState();
+    const solvedCount = st.wsLastTestResult && st.wsLastTestResult.passed === st.wsLastTestResult.total ? 1 : 0;
+
+    const root = makeDashboardShell({
+      activeNav: "tasks",
+      crumbs: [{ label: "Практика" }, { label: "Задачи" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <div class="ns-page-head">
+            <div>
+              <h1 class="ns-page-title">Задачи</h1>
+              <p class="ns-page-sub">Решено ${solvedCount} из ${TASK_LIST.length}</p>
+            </div>
+          </div>
+
+          <div class="ns-filter-row">
+            <div class="ns-pill-search">
+              ${ICONS.search}
+              <input id="ns-t-q" placeholder="Название задачи" />
+            </div>
+            <select id="ns-t-diff" class="ns-select">
+              <option value="all" ${presetDiff === "all" ? "selected" : ""}>Любая сложность</option>
+              <option value="Средняя" ${presetDiff === "Средняя" ? "selected" : ""}>Средняя</option>
+              <option value="Сложная" ${presetDiff === "Сложная" ? "selected" : ""}>Сложная</option>
+            </select>
+            <select id="ns-t-track" class="ns-select">
+              <option value="all" ${presetTrack === "all" ? "selected" : ""}>Все направления (${TASK_LIST.length})</option>
+              <option value="Бэкенд" ${presetTrack === "Бэкенд" ? "selected" : ""}>Бэкенд</option>
+              <option value="Данные и ML" ${presetTrack === "Данные и ML" ? "selected" : ""}>Данные и ML</option>
+            </select>
+            <span id="ns-t-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">${TASK_LIST.length} задачи</span>
+          </div>
+
+          <div class="ns-dtable-head ns-cols-tasks">
+            <span>Задача</span>
+            <span>Сложность</span>
+            <span style="text-align:right;">Мой статус</span>
+          </div>
+          <div id="ns-t-list"></div>
+        </div>
+      `
+    });
+
+    const listEl = root.querySelector("#ns-t-list");
+    const cntEl = root.querySelector("#ns-t-cnt");
+    function draw() {
+      const q = root.querySelector("#ns-t-q").value.trim().toLowerCase();
+      const diff = root.querySelector("#ns-t-diff").value;
+      const track = root.querySelector("#ns-t-track").value;
+      const rows = TASK_LIST.filter((t) => {
+        if (diff !== "all" && t.diff !== diff) return false;
+        if (track !== "all" && t.track !== track) return false;
+        if (q && !`${t.title} ${t.meta} ${t.tags.join(" ")}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      cntEl.textContent = `${rows.length} ${rows.length === 1 ? "задача" : rows.length < 5 ? "задачи" : "задач"}`;
+      listEl.innerHTML = rows.length ? rows.map((t) => {
+        let statusHtml = "";
+        if (st.wsTaskId === t.id && st.wsLastTestResult && st.wsLastTestResult.passed === st.wsLastTestResult.total) {
+          statusHtml = `<span class="ns-pill ns-pill-positive">Решена</span>`;
+        } else if (screenId === "99:10182" && t.id === "orders_dedupe") {
+          statusHtml = `<span class="ns-pill ns-pill-info">В процессе</span>`;
+        }
+        return `
+          <div class="ns-dtable-row ns-cols-tasks clickable" data-tid="${esc(t.id)}">
+            <div>
+              <div class="ns-task-title">${esc(t.title)}</div>
+              <div class="ns-task-meta">${esc(t.meta)}</div>
+            </div>
+            <div class="ns-task-diff">${esc(t.diff)}</div>
+            <div style="text-align:right;">${statusHtml}</div>
+          </div>
+        `;
+      }).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">По вашему запросу задач не найдено</div>`;
+
+      listEl.querySelectorAll("[data-tid]").forEach((row) => {
+        row.addEventListener("click", () => {
+          if (enh().selectTaskId) enh().selectTaskId(row.dataset.tid);
+          navigateTo("1:1872");
+        });
+      });
+    }
+
+    root.querySelector("#ns-t-q").addEventListener("input", draw);
+    root.querySelector("#ns-t-diff").addEventListener("change", draw);
+    root.querySelector("#ns-t-track").addEventListener("change", draw);
+    draw();
+    return root;
+  }
+
+  // --- 2.2 Условие и выбор режима (1:1872) ---
+  function renderTaskCondition({ navigateTo }) {
+    const activeId = (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe";
+    const t = TASK_LIST.find((x) => x.id === activeId) || TASK_LIST[1];
+
+    return makeDashboardShell({
+      activeNav: "tasks",
+      backTo: "1:1671",
+      crumbs: [{ label: "Практика" }, { label: "Задачи", go: "1:1671" }, { label: t.title }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <div class="ns-split-right">
+            <div>
+              <h1 class="ns-page-title">${esc(t.title)}</h1>
+              <p class="ns-page-sub" style="margin-bottom:20px;">${esc(t.condMeta)}</p>
+              <p style="margin:0 0 10px;font-size:15px;font-weight:500;line-height:1.5;">${esc(t.summary)}</p>
+              <p style="margin:0;font-size:14.5px;color:var(--t-text-muted);line-height:1.58;">${esc(t.desc)}</p>
+
+              <div class="ns-kv-list" style="margin-top:22px;">
+                <div class="ns-kv-row"><span class="ns-kv-key">Файлы проекта</span><span style="font-family:'IBM Plex Mono',monospace;font-size:13px;white-space:pre-line;">${esc(t.files)}</span></div>
+                <div class="ns-kv-row"><span class="ns-kv-key">Тесты</span><span>${esc(t.tests)}</span></div>
+                <div class="ns-kv-row"><span class="ns-kv-key">Ограничения</span><span>${esc(t.constraints)}</span></div>
+              </div>
+
+              <div class="ns-checks-card">
+                <div class="ns-checks-head">
+                  <strong style="font-size:14.5px;">Что проверяет эта задача</strong>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    ${t.tags.map((tg) => `<span style="padding:3px 9px;border-radius:999px;font-size:12px;border:1px solid var(--t-border-default);background:var(--t-bg-sheet);color:var(--t-text-muted);">${esc(tg)}</span>`).join("")}
+                  </div>
+                </div>
+                <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.5;color:var(--t-text-primary);">
+                  ${t.checks.map((c) => `<li>${c}</li>`).join("")}
+                </ul>
+              </div>
+            </div>
+
+            <aside class="ns-card">
+              <h2 style="margin:0 0 8px;font-size:16px;font-weight:600;">Решить задачу</h2>
+              <p style="margin:0 0 18px;font-size:13.5px;color:var(--t-text-muted);line-height:1.5;">
+                Без таймера. Можно решать самостоятельно или с пошаговым наставником.
+              </p>
+              <button type="button" class="ns-btn ns-btn-primary ns-btn-block" data-go="1:3955">Начать задачу</button>
+              <button type="button" class="ns-btn ns-btn-block" style="margin-top:10px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);color:var(--t-text-primary);" data-go="113:11214">Начать с наставником</button>
+              <p style="margin:12px 0 0;font-size:12.5px;color:var(--t-text-faint);line-height:1.45;">
+                С наставником: подсказки по шагам — запрос, проверка ответа ИИ и тесты в чате.
+              </p>
+              <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--t-border-rule);display:flex;flex-direction:column;gap:10px;font-size:13.5px;">
+                <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Таймер</span><strong>Нет</strong></div>
+                <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Подсказки</span><strong>3, без штрафа</strong></div>
+                <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Сложность</span><strong>${esc(t.diff)}</strong></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      `
+    });
+  }
+
+  // --- 2.6 Мои результаты (1:1992, 99:6994, 99:7146) ---
+  function renderMyResults({ screenId, navigateTo }) {
+    let tab = screenId === "99:6994" ? "training" : screenId === "99:7146" ? "interview" : "all";
+    const items = [
+      { id: "int1", type: "interview", title: "Сервис заказов: дедупликация", meta: "Собеседование · 17 окт", pill: "На проверке у команды", go: "114:12321" },
+      { id: "trn1", type: "training", title: "Сервис заказов: дедупликация", meta: "Тренировка · 15 окт", score: 78, go: "1:2542" }
+    ];
+    const skills = [
+      { name: "Постановка запроса", val: 4, max: 5 },
+      { name: "Проверка ответа ИИ", val: 2, max: 5, low: true },
+      { name: "Итерации и правки", val: 4, max: 5 },
+      { name: "Понимание решения", val: 3, max: 5 },
+      { name: "Эффективность", val: 4, max: 5 }
+    ];
+
+    const root = makeDashboardShell({
+      activeNav: "results",
+      crumbs: [{ label: "Практика" }, { label: "Результаты" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <div class="ns-page-head">
+            <div>
+              <h1 class="ns-page-title">Мои результаты</h1>
+              <p class="ns-page-sub">Тренировки видите только вы. Собеседования проверяет и оценивает команда, которая пригласила.</p>
+            </div>
+          </div>
+
+          <div class="ns-split-right">
+            <div>
+              <div class="ns-utabs" id="ns-res-tabs">
+                <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-tab="all">Все <span class="ns-utab-cnt">2</span></button>
+                <button type="button" class="ns-utab ${tab === "training" ? "active" : ""}" data-tab="training">Тренировки <span class="ns-utab-cnt">1</span></button>
+                <button type="button" class="ns-utab ${tab === "interview" ? "active" : ""}" data-tab="interview">Собеседования <span class="ns-utab-cnt">1</span></button>
+              </div>
+              <div class="ns-table-head">
+                <span>Задача</span>
+                <span>Итог</span>
+              </div>
+              <div id="ns-res-list"></div>
+            </div>
+
+            <aside class="ns-card">
+              <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;">Навыки за месяц</h2>
+              ${skills.map((s) => `
+                <div class="ns-skill-row">
+                  <span>${esc(s.name)}</span>
+                  <div class="ns-skill-track"><div class="ns-skill-fill ${s.low ? "low" : ""}" style="width:${(s.val / s.max) * 100}%;"></div></div>
+                  <span style="text-align:right;color:var(--t-text-muted);font-variant-numeric:tabular-nums;">${s.val}/${s.max}</span>
+                </div>
+              `).join("")}
+            </aside>
+          </div>
+        </div>
+      `
+    });
+
+    const listEl = root.querySelector("#ns-res-list");
+    function draw() {
+      const filtered = tab === "all" ? items : items.filter((i) => i.type === tab);
+      listEl.innerHTML = filtered.map((i) => `
+        <div class="ns-task-row" data-rgo="${esc(i.go)}">
+          <div>
+            <div class="ns-task-title">${esc(i.title)}</div>
+            <div class="ns-task-meta">${esc(i.meta)}</div>
+          </div>
+          <div>
+            ${i.pill ? `<span class="ns-pill ns-pill-info">${esc(i.pill)}</span>` : `<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong>`}
+          </div>
+        </div>
+      `).join("");
+      listEl.querySelectorAll("[data-rgo]").forEach((row) => {
+        row.addEventListener("click", () => navigateTo(row.dataset.rgo));
+      });
+    }
+
+    root.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tab = btn.dataset.tab;
+        root.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+        draw();
+      });
+    });
+    draw();
+    return root;
+  }
+
+  // --- 2.7 Собеседование на проверке (114:12321) & 3.7 Решение отправлено (114:12178) ---
+  function renderSubmissionStatus({ isSent, navigateTo }) {
+    const title = isSent ? "Решение отправлено" : "Собеседование на проверке";
+    const activeNav = isSent ? "invites" : "results";
+    const backTo = isSent ? "1:2313" : "1:1992";
+    const backLabel = isSent ? "К приглашениям" : "К результатам";
+    const parentCrumb = isSent ? { label: "Приглашения", go: "1:2313" } : { label: "Результаты", go: "1:1992" };
+
+    return makeDashboardShell({
+      activeNav,
+      backTo,
+      crumbs: [{ label: "Практика" }, parentCrumb, { label: title }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page-narrow">
+          <h1 class="ns-page-title">${esc(title)}</h1>
+          <p class="ns-page-sub" style="margin-bottom:24px;">Сервис заказов: дедупликация · команда «Заказы» · сдано 17 октября</p>
+
+          <div class="ns-card" style="margin-bottom:22px;">
+            <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;">Что дальше</h2>
+            <div class="ns-step-list">
+              <div class="ns-step-item">
+                <span class="ns-step-circle done">✓</span>
+                <div>
+                  <div style="font-size:14.5px;font-weight:600;">Решение и ответы у команды</div>
+                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Сегодня, 14:32</div>
+                </div>
+              </div>
+              <div class="ns-step-item">
+                <span class="ns-step-circle">2</span>
+                <div>
+                  <div style="font-size:14.5px;font-weight:600;">Тимлид команды проверит работу</div>
+                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">До 24 октября</div>
+                </div>
+              </div>
+              <div class="ns-step-item">
+                <span class="ns-step-circle">3</span>
+                <div>
+                  <div style="font-size:14.5px;font-weight:600;">Команда напишет о решении</div>
+                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">На maria@mail.ru и здесь, в «Приглашениях»</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p style="margin:0 0 22px;font-size:14px;color:var(--t-text-muted);line-height:1.55;">
+            Оценку и разбор видит только команда, которая вас пригласила. Хотите разбор для себя — решите эту задачу в тренировке: там путь и оценка видны сразу.
+          </p>
+
+          <div style="display:flex;gap:12px;flex-wrap:wrap;">
+            <button type="button" class="ns-btn ns-btn-primary" data-go="${esc(backTo)}">${esc(backLabel)}</button>
+            <button type="button" class="ns-btn ns-btn-outline" data-go="1:1872">Потренироваться на этой задаче</button>
+          </div>
+        </div>
+      `
+    });
+  }
+
+  // --- 3.2 Приглашения (1:2313, 1:2432) ---
+  function renderInvitations({ screenId, navigateTo }) {
+    let tab = screenId === "1:2432" ? "done" : "pending";
+
+    const root = makeDashboardShell({
+      activeNav: "invites",
+      crumbs: [{ label: "Практика" }, { label: "Приглашения" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page-narrow">
+          <h1 class="ns-page-title">Приглашения</h1>
+          <p class="ns-page-sub" style="margin-bottom:22px;">Задачи от компаний. Решаются один раз, с таймером.</p>
+
+          <div class="ns-utabs">
+            <button type="button" class="ns-utab ${tab === "pending" ? "active" : ""}" data-itab="pending">Ждут решения <span class="ns-utab-cnt">1</span></button>
+            <button type="button" class="ns-utab ${tab === "done" ? "active" : ""}" data-itab="done">Сданы <span class="ns-utab-cnt">1</span></button>
+          </div>
+
+          <div id="ns-inv-body"></div>
+
+          <div style="margin-top:32px;">
+            <div class="ns-label" style="margin-bottom:8px;">Новый код приглашения</div>
+            <div class="ns-invite-row">
+              <input id="ns-inv-new-code" class="ns-input" style="max-width:260px;" value="K7-4FQ" placeholder="K7-4FQ" />
+              <button type="button" id="ns-inv-accept" class="ns-btn ns-btn-outline" style="height:44px;padding:0 22px;">Принять</button>
+            </div>
+          </div>
+        </div>
+      `
+    });
+
+    const bodyEl = root.querySelector("#ns-inv-body");
+    function draw() {
+      if (tab === "pending") {
+        bodyEl.innerHTML = `
+          <div class="ns-task-row" style="cursor:default;">
+            <div>
+              <div class="ns-task-title">Сервис заказов: дедупликация</div>
+              <div class="ns-task-meta">«Заказы» · вакансия «Бэкенд-разработчик, middle» · до 24 октября · 3 часа на решение</div>
+            </div>
+            <button type="button" class="ns-btn ns-btn-primary" id="ns-inv-open">Открыть</button>
+          </div>
+        `;
+        bodyEl.querySelector("#ns-inv-open").addEventListener("click", () => navigateTo("1:3442"));
+      } else {
+        bodyEl.innerHTML = `
+          <div class="ns-task-row" id="ns-inv-done-row">
+            <div>
+              <div class="ns-task-title">Сервис заказов: дедупликация</div>
+              <div class="ns-task-meta">«Заказы» · вакансия «Бэкенд-разработчик, middle» · сдано 17 октября</div>
+            </div>
+            <span class="ns-pill ns-pill-info">На проверке у команды</span>
+          </div>
+        `;
+        bodyEl.querySelector("#ns-inv-done-row").addEventListener("click", () => navigateTo("114:12321"));
+      }
+    }
+
+    root.querySelectorAll("[data-itab]").forEach((b) => {
+      b.addEventListener("click", () => {
+        tab = b.dataset.itab;
+        root.querySelectorAll("[data-itab]").forEach((x) => x.classList.toggle("active", x.dataset.itab === tab));
+        draw();
+      });
+    });
+    root.querySelector("#ns-inv-accept").addEventListener("click", () => navigateTo("1:1612"));
+    draw();
+    return root;
+  }
+
+  // --- 3.4 Правила перед стартом (1:3442) — fixes missing ? glyph in Dark Mode ---
+  function renderInterviewRules({ navigateTo }) {
+    const root = makeDashboardShell({
+      activeNav: "invites",
+      backTo: "1:2313",
+      crumbs: [{ label: "Практика" }, { label: "Приглашения", go: "1:2313" }, { label: "Правила перед стартом" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page-narrow">
+          <h1 class="ns-page-title">Правила перед стартом</h1>
+          <p class="ns-page-sub" style="margin-bottom:20px;">Сервис заказов: дедупликация · режим собеседования</p>
+
+          <div class="ns-kv-list" style="margin-top:0;">
+            <div class="ns-kv-row"><span class="ns-kv-key">Время</span><span>3 часа. Когда время выйдет, решение сдастся само</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Тесты</span><span>10 запусков проверочных тестов на весь проект. Свои скрипты, ноутбуки и данные запускайте сколько угодно — это не считается.</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">ИИ-помощник</span><span>Разрешён. Оценивается, как вы им пользуетесь</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Запись</span><span>Запросы, вставки кода и запуски тестов. Путь и оценку видит только команда «Заказы»</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Подсказки</span><span>Нет</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Оценка</span><span>Итог из 100: ⅔ — навыки работы с ИИ, ⅓ — доля пройденных тестов. Частые вопросы к ИИ не штрафуются.</span></div>
+          </div>
+
+          <div style="margin-top:22px;">
+            <button type="button" class="ns-link-back" style="margin-bottom:0;font-weight:500;" data-go="1:3829">
+              ${ICONS.help}
+              <span>Как считается оценка</span>
+            </button>
+          </div>
+
+          <label class="ns-check-row" style="margin-top:22px;">
+            <input type="checkbox" id="ns-rules-ok" checked />
+            <span>Правила прочитаны и понятны</span>
+          </label>
+
+          <div style="margin-top:20px;">
+            <button type="button" id="ns-rules-start" class="ns-btn ns-btn-primary">Начать и запустить таймер</button>
+          </div>
+        </div>
+      `
+    });
+
+    const cb = root.querySelector("#ns-rules-ok");
+    const startBtn = root.querySelector("#ns-rules-start");
+    const sync = () => {
+      startBtn.disabled = !cb.checked;
+      startBtn.style.opacity = cb.checked ? "1" : "0.5";
+      startBtn.style.cursor = cb.checked ? "pointer" : "not-allowed";
+    };
+    cb.addEventListener("change", sync);
+    startBtn.addEventListener("click", () => { if (cb.checked) navigateTo("1:4039"); });
+    sync();
+    return root;
+  }
+
+  // --- 3.6 Два вопроса после сдачи (1:3559) ---
+  function renderPostSubmitQuestions({ navigateTo }) {
+    const root = makeDashboardShell({
+      activeNav: "invites",
+      backTo: "1:4039",
+      crumbs: [{ label: "Практика" }, { label: "Приглашения", go: "1:2313" }, { label: "Вопросы о решении" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page-narrow">
+          <h1 class="ns-page-title">Два вопроса о решении</h1>
+          <p class="ns-page-sub" style="margin-bottom:24px;">Решение сдано, тесты 22 из 22. Ответьте коротко, своими словами: ответы входят в оценку.</p>
+
+          <form id="ns-q-form" style="display:flex;flex-direction:column;gap:22px;">
+            <div class="ns-field">
+              <label class="ns-label" style="font-size:15px;font-weight:600;">Почему ключ строится по времени до минуты, а не до секунды?</label>
+              <textarea id="ns-q1" class="ns-textarea">Если оставить секунды, два заказа одной минуты получат разные ключи и дубль останется.</textarea>
+              <span id="ns-q1-st" style="font-size:12.5px;color:var(--t-status-positive);">Ответ принят</span>
+            </div>
+
+            <div class="ns-field">
+              <label class="ns-label" style="font-size:15px;font-weight:600;">Какой случай вы проверили вручную и что он показал?</label>
+              <textarea id="ns-q2" class="ns-textarea">Прогнал два заказа в 12:00:05 и 12:00:41 — после обрезки остался один.</textarea>
+              <span id="ns-q2-st" style="font-size:12.5px;color:var(--t-status-positive);">Ответ принят</span>
+            </div>
+
+            <div>
+              <button type="submit" id="ns-q-submit" class="ns-btn ns-btn-primary">Отправить ответы</button>
+            </div>
+          </form>
+        </div>
+      `
+    });
+
+    const q1 = root.querySelector("#ns-q1");
+    const q2 = root.querySelector("#ns-q2");
+    const st1 = root.querySelector("#ns-q1-st");
+    const st2 = root.querySelector("#ns-q2-st");
+    const btn = root.querySelector("#ns-q-submit");
+
+    function validate() {
+      const ok1 = q1.value.trim().length >= 12;
+      const ok2 = q2.value.trim().length >= 12;
+      st1.textContent = ok1 ? "Ответ принят" : "Напишите чуть подробнее (от 12 символов)";
+      st1.style.color = ok1 ? "var(--t-status-positive)" : "var(--t-text-faint)";
+      st2.textContent = ok2 ? "Ответ принят" : "Напишите чуть подробнее (от 12 символов)";
+      st2.style.color = ok2 ? "var(--t-status-positive)" : "var(--t-text-faint)";
+      btn.disabled = !(ok1 && ok2);
+      btn.style.opacity = (ok1 && ok2) ? "1" : "0.5";
+    }
+    q1.addEventListener("input", validate);
+    q2.addEventListener("input", validate);
+    root.querySelector("#ns-q-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!btn.disabled) navigateTo("114:12178");
+    });
+    validate();
+    return root;
+  }
+
+  // =========================================================================
+  // PACKAGE 3 — 6 Hiring & Account Screens (4.1, 4.2, 5.1, 5.2, 6.1, 6.2)
+  // =========================================================================
+
+  // --- 4.1 Кандидаты (1:4154 + 4 filter variants) ---
+  function renderCandidates({ screenId, navigateTo }) {
+    let tab = screenId === "25:4133" ? "waiting" : screenId === "25:4329" ? "solving" : screenId === "25:4523" ? "invited" : screenId === "25:4717" ? "accepted" : "all";
+    const st = getState();
+    const dec = st.candidateDecisions || {};
+
+    const candidates = [
+      { id: "morozov", name: "Алексей Морозов", meta: "K-102 · Бэкенд, мидл · 17 окт", task: "Сервис заказов: дедупликация", status: dec["1:4757"] === "accepted" ? "accepted" : "waiting", score: "78", go: "1:4757" },
+      { id: "larin", name: "Денис Ларин", meta: "K-099 · Аналитика, мидл · 14 окт", task: "Выгрузка отчёта в CSV", status: "accepted", score: "92", go: "25:3577" },
+      { id: "orlova", name: "Полина Орлова", meta: "K-096 · QA, мидл · 12 окт", task: "Тест-кейсы для формы регистрации", status: "accepted", score: "82", go: "25:3851" },
+      { id: "nikitin", name: "Егор Никитин", meta: "K-098 · Фронтенд, мидл · 18 окт", task: "Баг в корзине магазина", status: "solving", score: "—", remind: true },
+      { id: "guseva", name: "Светлана Гусева", meta: "K-097 · Бэкенд, джун · приглашена 15 окт", task: "Парсер логов", status: "invited", score: "—", remind: true }
+    ];
+
+    const statusMeta = {
+      waiting:  { label: "Ждёт решения", dot: "ns-dot-orange", bold: true },
+      accepted: { label: "Принято", dot: "ns-dot-green" },
+      solving:  { label: "Решает задачу", dot: "ns-dot-teal" },
+      invited:  { label: "Приглашение отправлено", dot: "ns-dot-gray" }
+    };
+
+    const cnt = {
+      all: candidates.length,
+      waiting: candidates.filter((c) => c.status === "waiting").length,
+      solving: candidates.filter((c) => c.status === "solving").length,
+      invited: candidates.filter((c) => c.status === "invited").length,
+      accepted: candidates.filter((c) => c.status === "accepted").length
+    };
+
+    const root = makeDashboardShell({
+      activeNav: "candidates",
+      crumbs: [{ label: "Найм" }, { label: "Кандидаты" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <div class="ns-page-head">
+            <div>
+              <h1 class="ns-page-title">Кандидаты</h1>
+              <p class="ns-page-sub">${cnt.waiting === 1 ? "1 отчёт ждёт вашего решения" : `${cnt.waiting} отчётов ждут вашего решения`}</p>
+            </div>
+            <div class="ns-head-actions">
+              <button type="button" class="ns-btn ns-btn-outline" data-go="65:8652">${ICONS.compare}<span>Сравнить</span></button>
+              <button type="button" class="ns-btn ns-btn-primary" data-go="1:4348">Пригласить кандидата</button>
+            </div>
+          </div>
+
+          <div class="ns-utabs">
+            <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-ctab="all">Все <span class="ns-utab-cnt">${cnt.all}</span></button>
+            <button type="button" class="ns-utab ${tab === "waiting" ? "active" : ""}" data-ctab="waiting">Ждут решения <span class="ns-utab-cnt">${cnt.waiting}</span></button>
+            <button type="button" class="ns-utab ${tab === "solving" ? "active" : ""}" data-ctab="solving">Решают <span class="ns-utab-cnt">${cnt.solving}</span></button>
+            <button type="button" class="ns-utab ${tab === "invited" ? "active" : ""}" data-ctab="invited">Не начали <span class="ns-utab-cnt">${cnt.invited}</span></button>
+            <button type="button" class="ns-utab ${tab === "accepted" ? "active" : ""}" data-ctab="accepted">Приняты <span class="ns-utab-cnt">${cnt.accepted}</span></button>
+          </div>
+
+          <div class="ns-filter-row" style="margin-top:0;">
+            <div class="ns-pill-search">
+              ${ICONS.search}
+              <input id="ns-c-q" placeholder="Имя или код" />
+            </div>
+            <span id="ns-c-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">${cnt.all} из ${cnt.all}</span>
+          </div>
+
+          <div class="ns-dtable-head ns-cols-cands">
+            <span>Кандидат</span>
+            <span>Задача</span>
+            <span>Статус</span>
+            <span>Итог</span>
+            <span></span>
+          </div>
+          <div id="ns-c-list"></div>
+        </div>
+      `
+    });
+
+    const listEl = root.querySelector("#ns-c-list");
+    const cntEl = root.querySelector("#ns-c-cnt");
+
+    function draw() {
+      const q = root.querySelector("#ns-c-q").value.trim().toLowerCase();
+      const rows = candidates.filter((c) => {
+        if (tab !== "all" && c.status !== tab) return false;
+        if (q && !`${c.name} ${c.meta} ${c.task}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      cntEl.textContent = `${rows.length} из ${candidates.length}`;
+      listEl.innerHTML = rows.length ? rows.map((c) => {
+        const sm = statusMeta[c.status];
+        return `
+          <div class="ns-dtable-row ns-cols-cands ${c.go ? "clickable" : ""}" ${c.go ? `data-cgo="${esc(c.go)}"` : ""}>
+            <div>
+              <div class="ns-task-title">${esc(c.name)}</div>
+              <div class="ns-task-meta">${esc(c.meta)}</div>
+            </div>
+            <div style="font-size:13.5px;color:var(--t-text-muted);">${esc(c.task)}</div>
+            <div>
+              <span class="ns-dot-status" style="${sm.bold ? "font-weight:600;color:var(--t-text-primary);" : "color:var(--t-text-muted);"}">
+                <span class="ns-dot ${sm.dot}"></span>${esc(sm.label)}
+              </span>
+            </div>
+            <div style="font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;">${esc(c.score)}</div>
+            <div style="text-align:right;">
+              ${c.go
+                ? `<button type="button" class="ns-link-action" data-cgo="${esc(c.go)}">Отчёт</button>`
+                : `<button type="button" class="ns-link-action" data-remind="${esc(c.name)}">Напомнить</button>`
+              }
+            </div>
+          </div>
+        `;
+      }).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">Кандидатов не найдено</div>`;
+
+      listEl.querySelectorAll("[data-cgo]").forEach((el) => {
+        el.addEventListener("click", (e) => { e.stopPropagation(); navigateTo(el.dataset.cgo); });
+      });
+      listEl.querySelectorAll("[data-remind]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toast(`Напоминание отправлено: ${btn.dataset.remind}`);
+          btn.textContent = "Отправлено";
+          btn.style.color = "var(--t-status-positive)";
+        });
+      });
+    }
+
+    root.querySelectorAll("[data-ctab]").forEach((b) => {
+      b.addEventListener("click", () => {
+        tab = b.dataset.ctab;
+        root.querySelectorAll("[data-ctab]").forEach((x) => x.classList.toggle("active", x.dataset.ctab === tab));
+        draw();
+      });
+    });
+    root.querySelector("#ns-c-q").addEventListener("input", draw);
+    draw();
+    return root;
+  }
+
+  // --- 4.2 Приглашение кандидата (3-step wizard, all 15 variants, zero duplicates/clipping!) ---
+  function renderInviteWizard({ screenId, navigateTo }) {
+    const wizardTasks = [
+      { id: "dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · средняя · 6 файлов · 3 часа", shortMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов", checks: TASK_LIST[1].checks },
+      { id: "cart", title: "Баг в корзине магазина", track: "Фронтенд", meta: "Фронтенд · средняя · 5 файлов · 2 часа", shortMeta: "Фронтенд · средняя · 5 файлов · 2 часа", checks: ["Воспроизведение <strong>race condition при обновлении количества</strong>", "Устранение <strong>рассинхронизации итоговой суммы и скидок</strong>", "Написание <strong>регрессионных тестов на крайние случаи</strong>"] },
+      { id: "csv", title: "Выгрузка отчёта в CSV", track: "Аналитика", meta: "Аналитика · лёгкая · 4 файла · 1,5 часа", shortMeta: "Аналитика · лёгкая · 4 файла · 1,5 часа", checks: ["Корректное <strong>экранирование кавычек и UTF-8 BOM</strong>", "Потоковую выгрузку <strong>без переполнения памяти</strong>", "Проверку <strong>итоговых агрегатов и форматов дат</strong>"] },
+      { id: "qa", title: "Тест-кейсы для формы регистрации", track: "QA", meta: "QA · средняя · 3 файла · 2 часа", shortMeta: "QA · средняя · 3 файла · 2 часа", checks: ["Покрытие <strong>граничных значений и негативных сценариев</strong>", "Проверку <strong>безопасности, валидации email и пароля</strong>", "Ясную структуру <strong>шагов воспроизведения и ожидаемого результата</strong>"] },
+      { id: "logs", title: "Парсер логов", track: "Бэкенд", meta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", shortMeta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", checks: ["Устойчивый парсинг <strong>нестандартных и битых строк логов</strong>", "Агрегацию <strong>ошибок 5xx по эндпоинтам за окно времени</strong>", "Эффективность по памяти <strong>на файлах 1+ ГБ</strong>"] }
+    ];
+
+    let step = (screenId === "1:4490" || screenId === "25:5226" || screenId === "25:5365" || screenId === "25:5504" || screenId === "25:5643") ? 2
+      : (screenId === "1:4633" || screenId === "25:5265" || screenId === "25:5404" || screenId === "25:5543" || screenId === "25:5682") ? 3 : 1;
+
+    let selectedId = (screenId === "25:5168" || screenId === "25:5226" || screenId === "25:5265") ? "cart"
+      : (screenId === "25:5307" || screenId === "25:5365" || screenId === "25:5404") ? "csv"
+      : (screenId === "25:5446" || screenId === "25:5504" || screenId === "25:5543") ? "qa"
+      : (screenId === "25:5585" || screenId === "25:5643" || screenId === "25:5682") ? "logs" : "dedupe";
+
+    const wizData = {
+      vacancy: "Бэкенд-разработчик, middle",
+      timeLimit: "3 часа",
+      deadline: "7 дней",
+      testRuns: "10 запусков",
+      aiAllowed: true,
+      candName: "Мария Власова",
+      candEmail: "maria@mail.ru",
+      note: "",
+      code: "K7-4FQ"
+    };
+
+    const root = makeDashboardShell({
+      activeNav: "candidates",
+      backTo: "1:4154",
+      crumbs: [{ label: "Найм" }, { label: "Кандидаты", go: "1:4154" }, { label: "Пригласить кандидата" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <h1 class="ns-page-title">Пригласить кандидата</h1>
+          <div id="ns-wiz-sub" style="margin-top:10px;font-size:14px;color:var(--t-text-muted);"></div>
+          <div class="ns-wiz-bar"><div id="ns-wiz-fill" class="ns-wiz-fill"></div></div>
+
+          <div class="ns-split-right">
+            <div id="ns-wiz-left"></div>
+            <aside style="display:flex;flex-direction:column;gap:16px;" id="ns-wiz-right"></aside>
+          </div>
+        </div>
+      `
+    });
+
+    const leftEl = root.querySelector("#ns-wiz-left");
+    const rightEl = root.querySelector("#ns-wiz-right");
+    const subEl = root.querySelector("#ns-wiz-sub");
+    const fillEl = root.querySelector("#ns-wiz-fill");
+
+    function renderRight() {
+      const t = wizardTasks.find((x) => x.id === selectedId) || wizardTasks[0];
+      rightEl.innerHTML = `
+        <div class="ns-card">
+          <div style="font-size:12.5px;color:var(--t-text-faint);margin-bottom:8px;">Письмо кандидату</div>
+          <div style="font-size:14.5px;font-weight:600;line-height:1.4;margin-bottom:6px;">Приглашение решить задачу: ${esc(t.title)}</div>
+          <div style="font-size:12.5px;color:var(--t-text-muted);line-height:1.45;margin-bottom:14px;">${esc(t.shortMeta)}</div>
+          <p style="margin:0 0 14px;font-size:13.5px;line-height:1.5;color:var(--t-text-primary);">
+            Здравствуйте! Команда «Заказы» приглашает вас решить задачу в течение ${esc(wizData.deadline)}. ${wizData.aiAllowed ? "ИИ-помощник разрешён, действия записываются." : "Без ИИ-помощника."}
+          </p>
+          <div style="font-size:13px;color:var(--t-text-muted);font-family:'IBM Plex Mono',monospace;">Код: ${esc(wizData.code)}</div>
+        </div>
+
+        <div class="ns-card-raised">
+          <div style="font-size:14px;font-weight:600;margin-bottom:8px;">Что проверяет выбранная задача</div>
+          <span class="ns-pill ns-pill-info" style="margin-bottom:12px;">${esc(t.track)}</span>
+          <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.45;color:var(--t-text-primary);">
+            ${t.checks.map((c) => `<li>${c}</li>`).join("")}
+          </ul>
+        </div>
+      `;
+    }
+
+    function renderStep() {
+      const titles = { 1: "Шаг 1 из 3: Задача", 2: "Шаг 2 из 3: Настройки", 3: "Шаг 3 из 3: Кому отправить" };
+      subEl.textContent = titles[step];
+      fillEl.style.width = `${(step / 3) * 100}%`;
+      renderRight();
+
+      if (step === 1) {
+        leftEl.innerHTML = `
+          <div class="ns-card-raised" style="margin-bottom:18px;">
+            <label class="ns-label" style="display:block;margin-bottom:8px;">Найти задачу по теме или навыку</label>
+            <input id="ns-w-search" class="ns-input" placeholder="Что хотите проверить: дедупликация, утечка, очистка, ML..." />
+          </div>
+
+          <div class="ns-card" style="border-color:var(--t-data-accent);">
+            <h2 style="margin:0 0 16px;font-size:17px;font-weight:600;">Какую задачу решит кандидат</h2>
+            <div id="ns-w-radios" style="display:flex;flex-direction:column;gap:10px;"></div>
+            <div style="margin-top:20px;display:flex;justify-content:flex-end;">
+              <button type="button" id="ns-w-next1" class="ns-btn ns-btn-primary">Далее: настройки →</button>
+            </div>
+          </div>
+        `;
+        const radEl = leftEl.querySelector("#ns-w-radios");
+        const searchEl = leftEl.querySelector("#ns-w-search");
+        function drawRadios() {
+          const q = searchEl.value.trim().toLowerCase();
+          const filtered = wizardTasks.filter((t) => !q || `${t.title} ${t.meta} ${t.track}`.toLowerCase().includes(q));
+          radEl.innerHTML = filtered.map((t) => `
+            <div class="ns-radio-card ${t.id === selectedId ? "selected" : ""}" data-wid="${esc(t.id)}">
+              <span class="ns-radio-dot"></span>
+              <div>
+                <div style="font-size:14.5px;font-weight:600;">${esc(t.title)}</div>
+                <div style="font-size:13px;color:var(--t-text-muted);margin-top:3px;">${esc(t.meta)}</div>
+              </div>
+            </div>
+          `).join("");
+          radEl.querySelectorAll("[data-wid]").forEach((card) => {
+            card.addEventListener("click", () => {
+              selectedId = card.dataset.wid;
+              drawRadios();
+              renderRight();
+            });
+          });
+        }
+        searchEl.addEventListener("input", drawRadios);
+        leftEl.querySelector("#ns-w-next1").addEventListener("click", () => { step = 2; renderStep(); });
+        drawRadios();
+      } else if (step === 2) {
+        leftEl.innerHTML = `
+          <div class="ns-card" style="display:flex;flex-direction:column;gap:16px;">
+            <h2 style="margin:0;font-size:17px;font-weight:600;">Настройки приглашения</h2>
+            <div class="ns-field">
+              <label class="ns-label">Вакансия</label>
+              <input id="ns-w-vac" class="ns-input" value="${esc(wizData.vacancy)}" />
+            </div>
+            <div class="ns-grid-2">
+              <div class="ns-field">
+                <label class="ns-label">Время на решение</label>
+                <select id="ns-w-time" class="ns-select" style="width:100%;height:44px;">
+                  ${["1 час", "2 часа", "3 часа", "4 часа"].map((v) => `<option ${wizData.timeLimit === v ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+              </div>
+              <div class="ns-field">
+                <label class="ns-label">Срок действия приглашения</label>
+                <select id="ns-w-dead" class="ns-select" style="width:100%;height:44px;">
+                  ${["3 дня", "7 дней", "14 дней"].map((v) => `<option ${wizData.deadline === v ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="ns-field">
+              <label class="ns-label">Лимит запусков проверочных тестов</label>
+              <select id="ns-w-runs" class="ns-select" style="width:100%;height:44px;">
+                ${["5 запусков", "10 запусков", "Без ограничений"].map((v) => `<option ${wizData.testRuns === v ? "selected" : ""}>${v}</option>`).join("")}
+              </select>
+            </div>
+            <label class="ns-check-row">
+              <input type="checkbox" id="ns-w-ai" ${wizData.aiAllowed ? "checked" : ""} />
+              <span>ИИ-помощник разрешён (оценивается умение работать с ИИ)</span>
+            </label>
+            <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;">
+              <button type="button" id="ns-w-prev2" class="ns-btn ns-btn-outline">← Назад</button>
+              <button type="button" id="ns-w-next2" class="ns-btn ns-btn-primary">Далее: кому отправить →</button>
+            </div>
+          </div>
+        `;
+        leftEl.querySelector("#ns-w-dead").addEventListener("change", (e) => { wizData.deadline = e.target.value; renderRight(); });
+        leftEl.querySelector("#ns-w-ai").addEventListener("change", (e) => { wizData.aiAllowed = e.target.checked; renderRight(); });
+        leftEl.querySelector("#ns-w-prev2").addEventListener("click", () => { step = 1; renderStep(); });
+        leftEl.querySelector("#ns-w-next2").addEventListener("click", () => {
+          wizData.vacancy = leftEl.querySelector("#ns-w-vac").value;
+          wizData.timeLimit = leftEl.querySelector("#ns-w-time").value;
+          wizData.testRuns = leftEl.querySelector("#ns-w-runs").value;
+          step = 3;
+          renderStep();
+        });
+      } else {
+        leftEl.innerHTML = `
+          <form id="ns-w-send-form" class="ns-card" style="display:flex;flex-direction:column;gap:16px;">
+            <h2 style="margin:0;font-size:17px;font-weight:600;">Кому отправить приглашение</h2>
+            <div class="ns-field">
+              <label class="ns-label">Имя кандидата</label>
+              <input id="ns-w-cname" class="ns-input" value="${esc(wizData.candName)}" required />
+            </div>
+            <div class="ns-field">
+              <label class="ns-label">Почта кандидата</label>
+              <input id="ns-w-cmail" type="email" class="ns-input" value="${esc(wizData.candEmail)}" required />
+            </div>
+            <div class="ns-field">
+              <label class="ns-label">Комментарий в письмо (необязательно)</label>
+              <textarea id="ns-w-cnote" class="ns-textarea" placeholder="Например: будем рады видеть вас в команде «Заказы»">${esc(wizData.note)}</textarea>
+            </div>
+            <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;">
+              <button type="button" id="ns-w-prev3" class="ns-btn ns-btn-outline">← Назад</button>
+              <button type="submit" class="ns-btn ns-btn-primary">Отправить приглашение</button>
+            </div>
+          </form>
+        `;
+        leftEl.querySelector("#ns-w-prev3").addEventListener("click", () => { step = 2; renderStep(); });
+        leftEl.querySelector("#ns-w-send-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          toast(`Приглашение отправлено: ${leftEl.querySelector("#ns-w-cname").value}`);
+          navigateTo("1:4154");
+        });
+      }
+    }
+
+    renderStep();
+    return root;
+  }
+
+  // --- 5.1 Банк задач (1:5172) — fixes ALL mobile overlaps ---
+  function renderTaskBank({ navigateTo }) {
+    const bankTasks = [TASK_LIST[1], TASK_LIST[2], TASK_LIST[0], TASK_LIST[3]];
+
+    const root = makeDashboardShell({
+      activeNav: "bank",
+      crumbs: [{ label: "Найм" }, { label: "Банк задач" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <div class="ns-page-head">
+            <div>
+              <h1 class="ns-page-title">Банк задач</h1>
+              <p class="ns-page-sub">Эталонное решение, путь и тесты кандидат не видит</p>
+            </div>
+            <div class="ns-head-actions">
+              <button type="button" class="ns-btn ns-btn-outline" data-go="1:5360">Новая задача</button>
+            </div>
+          </div>
+
+          <div class="ns-filter-row" style="margin-top:0;">
+            <div class="ns-pill-search">
+              ${ICONS.search}
+              <input id="ns-b-q" placeholder="Название задачи" />
+            </div>
+            <select id="ns-b-track" class="ns-select">
+              <option value="all">Все направления (${bankTasks.length})</option>
+              <option value="Бэкенд">Бэкенд</option>
+              <option value="Данные и ML">Данные и ML</option>
+            </select>
+            <span id="ns-b-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">${bankTasks.length} задачи</span>
+          </div>
+
+          <div class="ns-dtable-head ns-cols-bank">
+            <span>Задача</span>
+            <span>Сложность</span>
+            <span>Статус</span>
+            <span style="text-align:right;">Сдавали</span>
+            <span></span>
+          </div>
+          <div id="ns-b-list"></div>
+        </div>
+      `
+    });
+
+    const listEl = root.querySelector("#ns-b-list");
+    const cntEl = root.querySelector("#ns-b-cnt");
+
+    function draw() {
+      const q = root.querySelector("#ns-b-q").value.trim().toLowerCase();
+      const track = root.querySelector("#ns-b-track").value;
+      const rows = bankTasks.filter((t) => {
+        if (track !== "all" && t.track !== track) return false;
+        if (q && !`${t.title} ${t.bankMeta}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      cntEl.textContent = `${rows.length} ${rows.length === 1 ? "задача" : rows.length < 5 ? "задачи" : "задач"}`;
+      listEl.innerHTML = rows.length ? rows.map((t) => `
+        <div class="ns-dtable-row ns-cols-bank clickable" data-edit="${esc(t.id)}">
+          <div>
+            <div class="ns-task-title">${esc(t.title)}</div>
+            <div class="ns-task-meta">${esc(t.bankMeta)}</div>
+          </div>
+          <div class="ns-task-diff">${esc(t.diff)}</div>
+          <div><span class="ns-pill ns-pill-positive">Опубликована</span></div>
+          <div style="text-align:right;font-size:14px;font-variant-numeric:tabular-nums;">12</div>
+          <div style="text-align:right;">
+            <button type="button" class="ns-link-action" data-inv="${esc(t.id)}">Пригласить</button>
+          </div>
+        </div>
+      `).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">Задач не найдено</div>`;
+
+      listEl.querySelectorAll("[data-edit]").forEach((row) => {
+        row.addEventListener("click", () => {
+          if (enh().selectTaskId) enh().selectTaskId(row.dataset.edit);
+          navigateTo("1:5360");
+        });
+      });
+      listEl.querySelectorAll("[data-inv]").forEach((btn) => {
+        btn.addEventListener("click", (e) => { e.stopPropagation(); navigateTo("1:4348"); });
+      });
+    }
+
+    root.querySelector("#ns-b-q").addEventListener("input", draw);
+    root.querySelector("#ns-b-track").addEventListener("change", draw);
+    draw();
+    return root;
+  }
+
+  // --- 5.2 Редактор задачи (1:5360) ---
+  function renderTaskEditor({ navigateTo }) {
+    let tab = "desc";
+    const editorState = {
+      title: "Сервис заказов: дедупликация",
+      track: "Бэкенд",
+      diff: "Сложная",
+      time: "3 часа",
+      runs: "10",
+      cond: "В проекте orders-service из-за ретраев клиента приходят дубликаты заказов.\n\nДубликат: совпадают user_id, sku и время создания до минуты (created_at — ISO-8601 UTC).",
+      steps: [
+        "Сформулировать запрос к ИИ с контрактом и ограничениями",
+        "Проверить edge-cases (граница :59 → :00) до вставки кода"
+      ],
+      tests: [
+        "test_same_minute_dedupe — удаляет повтор в пределах одной минуты",
+        "test_minute_boundary — сохраняет заказы на границе 59→00"
+      ]
+    };
+
+    const root = makeDashboardShell({
+      activeNav: "bank",
+      backTo: "1:5172",
+      crumbs: [{ label: "Найм" }, { label: "Банк задач", go: "1:5172" }, { label: editorState.title }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <div class="ns-page-head">
+            <div>
+              <h1 class="ns-page-title" id="ns-ed-h1">${esc(editorState.title)}</h1>
+              <p class="ns-page-sub" id="ns-ed-status">Черновик</p>
+            </div>
+            <div class="ns-head-actions">
+              <button type="button" id="ns-ed-save" class="ns-btn ns-btn-outline">Сохранить черновик</button>
+            </div>
+          </div>
+
+          <div class="ns-split-right">
+            <div>
+              <div class="ns-utabs">
+                <button type="button" class="ns-utab active" data-etab="desc">Описание</button>
+                <button type="button" class="ns-utab" data-etab="ref">Эталонное решение</button>
+                <button type="button" class="ns-utab" data-etab="path">Эталонный путь</button>
+                <button type="button" class="ns-utab" data-etab="tests">Тесты</button>
+              </div>
+              <div id="ns-ed-body"></div>
+            </div>
+
+            <aside style="display:flex;flex-direction:column;gap:16px;">
+              <div class="ns-card" id="ns-ed-ready"></div>
+              <div class="ns-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+                  <strong style="font-size:15.5px;">Оценка задачи</strong>
+                  <button type="button" class="ns-link-action" data-go="1:5537">Настроить</button>
+                </div>
+                <div class="ns-field">
+                  <label class="ns-label">Профиль оценки</label>
+                  <select class="ns-select" style="width:100%;height:42px;">
+                    <option selected>Бэкенд-разработчик, middle</option>
+                    <option>Данные и ML, middle</option>
+                    <option>QA-инженер, middle</option>
+                  </select>
+                </div>
+                <div style="margin-top:10px;font-size:12.5px;color:var(--t-text-faint);">5 метрик · веса 25 / 25 / 20 / 15 / 15</div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      `
+    });
+
+    const bodyEl = root.querySelector("#ns-ed-body");
+    const readyEl = root.querySelector("#ns-ed-ready");
+
+    function drawReady() {
+      const pathReady = editorState.steps.length >= 3;
+      const allReady = editorState.title.trim() && editorState.cond.trim() && pathReady && editorState.tests.length >= 2;
+      readyEl.innerHTML = `
+        <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;">Готовность</h2>
+        <div class="ns-step-list" style="margin-bottom:16px;">
+          <div class="ns-step-item" style="padding:8px 0;">
+            <span class="ns-step-circle done">✓</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Название и условие</div><div style="font-size:12.5px;color:var(--t-text-faint);">Заполнено</div></div>
+          </div>
+          <div class="ns-step-item" style="padding:8px 0;">
+            <span class="ns-step-circle done">✓</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Эталонное решение</div><div style="font-size:12.5px;color:var(--t-text-faint);">6 файлов</div></div>
+          </div>
+          <div class="ns-step-item" style="padding:8px 0;">
+            <span class="ns-step-circle ${pathReady ? "done" : ""}">${pathReady ? "✓" : ""}</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Эталонный путь</div><div style="font-size:12.5px;color:var(--t-text-faint);">${pathReady ? `${editorState.steps.length} шага` : `Нужно 3 шага, сейчас ${editorState.steps.length}`}</div></div>
+          </div>
+          <div class="ns-step-item" style="padding:8px 0;">
+            <span class="ns-step-circle done">✓</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Тесты</div><div style="font-size:12.5px;color:var(--t-text-faint);">${editorState.tests.length} теста</div></div>
+          </div>
+        </div>
+        <button type="button" id="ns-ed-pub" class="ns-btn ${allReady ? "ns-btn-primary" : ""} ns-btn-block" ${allReady ? "" : `disabled style="background:var(--t-bg-active);color:var(--t-text-faint);cursor:not-allowed;"`}>Опубликовать</button>
+        <p style="margin:10px 0 0;font-size:12.5px;color:var(--t-text-faint);line-height:1.45;">
+          ${allReady ? "Все пункты готовы — задачу можно публиковать." : "Кнопка заработает, когда все четыре пункта готовы."}
+        </p>
+      `;
+      const pubBtn = readyEl.querySelector("#ns-ed-pub");
+      if (pubBtn && allReady) {
+        pubBtn.addEventListener("click", () => {
+          root.querySelector("#ns-ed-status").textContent = "Опубликована";
+          toast("Задача опубликована в банке задач");
+        });
+      }
+    }
+
+    function drawTab() {
+      if (tab === "desc") {
+        bodyEl.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="ns-field">
+              <label class="ns-label">Название</label>
+              <input id="ns-ed-title" class="ns-input" value="${esc(editorState.title)}" />
+            </div>
+            <div class="ns-grid-2">
+              <div class="ns-field">
+                <label class="ns-label">Направление</label>
+                <select id="ns-ed-track" class="ns-select" style="width:100%;height:44px;">
+                  ${["Бэкенд", "Фронтенд", "Данные и ML", "Аналитика", "QA"].map((v) => `<option ${editorState.track === v ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+              </div>
+              <div class="ns-field">
+                <label class="ns-label">Сложность</label>
+                <select id="ns-ed-diff" class="ns-select" style="width:100%;height:44px;">
+                  ${["Лёгкая", "Средняя", "Сложная"].map((v) => `<option ${editorState.diff === v ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="ns-grid-2">
+              <div class="ns-field">
+                <label class="ns-label">Время на решение</label>
+                <select id="ns-ed-time" class="ns-select" style="width:100%;height:44px;">
+                  ${["1 час", "2 часа", "3 часа", "4 часа"].map((v) => `<option ${editorState.time === v ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+              </div>
+              <div class="ns-field">
+                <label class="ns-label">Запусков тестов</label>
+                <select id="ns-ed-runs" class="ns-select" style="width:100%;height:44px;">
+                  ${["5", "10", "20", "Без ограничений"].map((v) => `<option ${editorState.runs === v ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="ns-field">
+              <label class="ns-label">Условие для кандидата</label>
+              <textarea id="ns-ed-cond" class="ns-textarea" style="min-height:110px;">${esc(editorState.cond)}</textarea>
+              <span class="ns-hint">Кандидат видит только условие</span>
+            </div>
+          </div>
+        `;
+        bodyEl.querySelector("#ns-ed-title").addEventListener("input", (e) => {
+          editorState.title = e.target.value;
+          root.querySelector("#ns-ed-h1").textContent = editorState.title || "Новая задача";
+        });
+        bodyEl.querySelector("#ns-ed-cond").addEventListener("input", (e) => { editorState.cond = e.target.value; });
+      } else if (tab === "ref") {
+        bodyEl.innerHTML = `
+          <div class="ns-card-raised">
+            <div style="font-size:13px;font-weight:600;margin-bottom:10px;font-family:'IBM Plex Mono',monospace;">orders/dedupe.py</div>
+            <pre style="margin:0;font-family:'IBM Plex Mono',monospace;font-size:12.5px;line-height:1.55;overflow-x:auto;color:var(--t-text-primary);">def deduplicate_orders(orders):
+    seen = set()
+    result = []
+    for order in orders:
+        key = (order["user_id"], order["sku"], order["created_at"][:16])
+        if key not in seen:
+            seen.add(key)
+            result.append(order)
+    return result</pre>
+          </div>
+        `;
+      } else if (tab === "path") {
+        bodyEl.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            ${editorState.steps.map((s, idx) => `
+              <div class="ns-card" style="padding:12px 14px;display:flex;align-items:center;gap:12px;">
+                <span class="ns-step-circle">${idx + 1}</span>
+                <span style="font-size:14px;">${esc(s)}</span>
+              </div>
+            `).join("")}
+            <div style="display:flex;gap:8px;margin-top:6px;">
+              <input id="ns-ed-new-step" class="ns-input" placeholder="Добавить шаг эталонного пути..." />
+              <button type="button" id="ns-ed-add-step" class="ns-btn ns-btn-outline" style="height:44px;">Добавить</button>
+            </div>
+          </div>
+        `;
+        bodyEl.querySelector("#ns-ed-add-step").addEventListener("click", () => {
+          const inp = bodyEl.querySelector("#ns-ed-new-step");
+          const val = inp.value.trim() || "Запустить автотесты и проверить не-мутацию входа";
+          editorState.steps.push(val);
+          drawTab();
+          drawReady();
+        });
+      } else {
+        bodyEl.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            ${editorState.tests.map((t) => `<div class="ns-card" style="padding:12px 14px;font-family:'IBM Plex Mono',monospace;font-size:13px;">${esc(t)}</div>`).join("")}
+            <div>
+              <button type="button" id="ns-ed-add-test" class="ns-btn ns-btn-outline">+ Добавить тест</button>
+            </div>
+          </div>
+        `;
+        bodyEl.querySelector("#ns-ed-add-test").addEventListener("click", () => {
+          editorState.tests.push(`test_extra_${editorState.tests.length + 1} — проверка граничного случая`);
+          drawTab();
+          drawReady();
+        });
+      }
+    }
+
+    root.querySelectorAll("[data-etab]").forEach((b) => {
+      b.addEventListener("click", () => {
+        tab = b.dataset.etab;
+        root.querySelectorAll("[data-etab]").forEach((x) => x.classList.toggle("active", x.dataset.etab === tab));
+        drawTab();
+      });
+    });
+    root.querySelector("#ns-ed-save").addEventListener("click", () => toast("Черновик задачи сохранён"));
+    drawTab();
+    drawReady();
+    return root;
+  }
+
+  // --- 6.1 Профиль и режимы (1:3668) ---
+  function renderProfile({ navigateTo }) {
+    const prof = getProfile();
+
+    const root = makeDashboardShell({
+      activeNav: "profile",
+      crumbs: [{ label: "Аккаунт" }, { label: "Профиль" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <h1 class="ns-page-title" style="margin-bottom:8px;">Профиль</h1>
+
+          <form id="ns-prof-form">
+            <div class="ns-prof-row">
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Личные данные</h2>
+                <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Имя видят компании, которые вас пригласили.</p>
+              </div>
+              <div class="ns-prof-box">
+                <div class="ns-grid-2">
+                  <div class="ns-field">
+                    <label class="ns-label">Имя и фамилия</label>
+                    <input id="ns-p-name" class="ns-input" value="${esc(prof.name)}" />
+                  </div>
+                  <div class="ns-field">
+                    <label class="ns-label">Почта</label>
+                    <input id="ns-p-email" type="email" class="ns-input" value="${esc(prof.email)}" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ns-prof-row">
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Письма</h2>
+                <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Когда напоминать и о чём сообщать.</p>
+              </div>
+              <div class="ns-prof-box">
+                <label class="ns-check-row"><input type="checkbox" id="ns-p-nr" ${prof.notifyResult ? "checked" : ""} /><span>Когда готов результат или отчёт</span></label>
+                <label class="ns-check-row"><input type="checkbox" id="ns-p-nd" ${prof.notifyDeadline ? "checked" : ""} /><span>За день до срока приглашения</span></label>
+              </div>
+            </div>
+
+            <div class="ns-prof-row">
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Режимы работы</h2>
+                <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Оба режима видны в меню слева.</p>
+              </div>
+              <div class="ns-prof-box">
+                <label class="ns-check-row"><input type="checkbox" id="ns-p-mp" ${prof.modePractice ? "checked" : ""} /><span>Практика: задачи, приглашения, результаты</span></label>
+                <label class="ns-check-row"><input type="checkbox" id="ns-p-mh" ${prof.modeHiring ? "checked" : ""} /><span>Найм: кандидаты, банк задач, метрики</span></label>
+                <div class="ns-grid-2" style="margin-top:4px;">
+                  <div class="ns-field">
+                    <label class="ns-label">Направление</label>
+                    <select id="ns-p-track" class="ns-select" style="width:100%;height:44px;">
+                      ${["Бэкенд", "Фронтенд", "Данные и ML", "Аналитика", "QA"].map((v) => `<option ${prof.track === v ? "selected" : ""}>${v}</option>`).join("")}
+                    </select>
+                  </div>
+                  <div class="ns-field">
+                    <label class="ns-label">Команда</label>
+                    <input id="ns-p-team" class="ns-input" value="${esc(prof.team)}" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ns-prof-row">
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Пароль</h2>
+                <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Сменится после сохранения.</p>
+              </div>
+              <div class="ns-prof-box">
+                <div class="ns-field" style="max-width:340px;">
+                  <label class="ns-label">Новый пароль</label>
+                  <input id="ns-p-pass" type="password" class="ns-input" placeholder="Не меньше 8 символов" />
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:20px;">
+              <button type="submit" class="ns-btn ns-btn-primary">Сохранить изменения</button>
+              <button type="button" id="ns-p-ai" class="ns-btn ns-btn-outline">Настройки ИИ-провайдера</button>
+            </div>
+          </form>
+        </div>
+      `
+    });
+
+    root.querySelector("#ns-p-ai").addEventListener("click", () => {
+      if (enh().openLMStudioModal) enh().openLMStudioModal();
+    });
+
+    root.querySelector("#ns-prof-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const s = getState();
+      const name = root.querySelector("#ns-p-name").value.trim() || "Алексей Волков";
+      const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "АВ";
+      s.userProfile = {
+        ...(s.userProfile || {}),
+        name,
+        initials,
+        email: root.querySelector("#ns-p-email").value.trim(),
+        team: root.querySelector("#ns-p-team").value.trim(),
+        track: root.querySelector("#ns-p-track").value,
+        notifyResult: root.querySelector("#ns-p-nr").checked,
+        notifyDeadline: root.querySelector("#ns-p-nd").checked,
+        modePractice: root.querySelector("#ns-p-mp").checked,
+        modeHiring: root.querySelector("#ns-p-mh").checked
+      };
+      if (enh().persistState) enh().persistState();
+      const av = root.querySelector(".ns-user-avatar");
+      const nm = root.querySelector(".ns-user-name");
+      if (av) av.textContent = initials;
+      if (nm) nm.textContent = name;
+      toast("Профиль сохранён");
+    });
+
+    return root;
+  }
+
+  // --- 6.2 Как считается оценка (1:3829 + 5 variants) ---
+  function renderHowScored({ screenId, navigateTo }) {
+    const sections = [
+      {
+        id: "prompt", label: "Постановка запроса", weight: "25%",
+        sub: "Насколько ясно человек объясняет задачу ИИ.",
+        why: "От запроса зависит качество всего остального. Размытая просьба даёт размытый код, и потом приходится переделывать.",
+        look: "В запросе есть контекст проекта и нужный файл. Названы ограничения. Указано, как понять, что готово.",
+        strong: "«В orders/dedupe.py убери дубликаты: совпадают user_id, sku и время до минуты. Порядок сохрани, API не меняй.»",
+        weak: "«Убери дубликаты»."
+      },
+      {
+        id: "verify", label: "Проверка ответа ИИ", weight: "25%",
+        sub: "Проверяет ли человек код от ИИ до вставки и сдачи.",
+        why: "ИИ уверенно ошибается на граничных случаях. Слепая копипаста без проверки переносит баги прямо в прод.",
+        look: "Запуск тестов или проверка примером до финальной вставки, чтение diff, проверка крайних случаев.",
+        strong: "Проверил границу минут 59→00 и не-мутацию входного списка до коммита.",
+        weak: "Вставил весь ответ ИИ без единого запуска и сразу нажал «Сдать»."
+      },
+      {
+        id: "iter", label: "Итерации и правки", weight: "20%",
+        sub: "Как человек исправляет ошибки, когда тесты падают.",
+        why: "Умение точечно диагностировать причину падения и дать ИИ конкретный фидбек экономит часы.",
+        look: "Прикрепление стектрейса или конкретного упавшего кейса вместо повторного «почини, не работает».",
+        strong: "«Тест test_minute_boundary упал: 12:00:59 и 12:01:00 склеились. Покажи, почему срез строки ошибся.»",
+        weak: "«Не работает, перепиши заново.»"
+      },
+      {
+        id: "understand", label: "Понимание решения", weight: "15%",
+        sub: "Понимает ли автор, как и почему работает сданный код.",
+        why: "Код придётся поддерживать команде. Если автор не понимает компромиссы решения, он не сможет его отлаживать.",
+        look: "Короткие, точные ответы на контрольные вопросы после сдачи своими словами.",
+        strong: "Объяснил, почему обрезка до минуты нужна для окна и какой кейс проверил вручную.",
+        weak: "«Так написал ИИ, тесты прошли.»"
+      },
+      {
+        id: "eff", label: "Эффективность", weight: "15%",
+        sub: "Чистота пути решения без лишних кругов и потерь контекста.",
+        why: "Хороший инженер быстро сходится к рабочему решению и не тратит лимит тестов впустую.",
+        look: "Последовательность шагов относительно эталонного пути, отсутствие бессмысленных повторов.",
+        strong: "3 осмысленных промпта, локальная проверка примером, 2 запуска автотестов.",
+        weak: "15 хаотичных запросов и 10 прогонов тестов без изменений в коде."
+      },
+      {
+        id: "example", label: "Пример расчёта", weight: "",
+        isExample: true,
+        sub: "Как из оценок по пяти навыкам и доли пройденных тестов получается итоговый балл."
+      }
+    ];
+
+    let activeId = screenId === "99:15142" ? "verify"
+      : screenId === "99:15274" ? "iter"
+      : screenId === "99:15406" ? "understand"
+      : screenId === "99:15538" ? "eff"
+      : screenId === "99:15670" ? "example" : "prompt";
+
+    const root = makeDashboardShell({
+      activeNav: "help",
+      crumbs: [{ label: "Справка" }, { label: "Как считается оценка" }],
+      navigateTo,
+      bodyHtml: `
+        <div class="ns-page">
+          <h1 class="ns-page-title">Как считается оценка</h1>
+          <p class="ns-page-sub" style="margin-bottom:24px;">
+            Итог от 0 до 100: две трети — навыки с весами, одна треть — доля пройденных тестов проекта. Ниже — что значит каждый навык и пример расчёта.
+          </p>
+
+          <div class="ns-split-left-nav">
+            <nav id="ns-h-nav" style="display:flex;flex-direction:column;gap:4px;"></nav>
+            <div class="ns-card" id="ns-h-card"></div>
+          </div>
+
+          <p style="margin:24px 0 0;font-size:13px;color:var(--t-text-faint);line-height:1.5;">
+            Записываются запросы к ИИ, вставки кода, запуски тестов, правки и сдача. Мы не оцениваем, пользуется ли человек ИИ, только то, как.
+          </p>
+        </div>
+      `
+    });
+
+    const navEl = root.querySelector("#ns-h-nav");
+    const cardEl = root.querySelector("#ns-h-card");
+
+    function draw() {
+      navEl.innerHTML = sections.map((s) => `
+        <button type="button" class="ns-help-item ${s.id === activeId ? "active" : ""}" data-hid="${esc(s.id)}">
+          <span>${esc(s.label)}</span>
+          ${s.weight ? `<span style="color:var(--t-text-faint);font-size:13px;">${esc(s.weight)}</span>` : ""}
+        </button>
+      `).join("");
+
+      const cur = sections.find((s) => s.id === activeId) || sections[0];
+      if (cur.isExample) {
+        cardEl.innerHTML = `
+          <h2 style="margin:0 0 6px;font-size:18px;font-weight:600;">Пример расчёта</h2>
+          <p style="margin:0 0 18px;font-size:14px;color:var(--t-text-muted);">${esc(cur.sub)}</p>
+          <div class="ns-kv-list" style="margin-top:0;">
+            <div class="ns-kv-row"><span class="ns-kv-key">Навыки (⅔)</span><span>Постановка 80 × 0.25 + Проверка 60 × 0.25 + Итерации 80 × 0.20 + Понимание 75 × 0.15 + Эффективность 80 × 0.15 = <strong>74.25</strong></span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Тесты (⅓)</span><span>Пройдено 22 из 22 автотестов → <strong>100</strong></span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Итог</span><span>74.25 × ⅔ + 100 × ⅓ = 49.5 + 33.3 = <strong>83 из 100</strong></span></div>
+          </div>
+        `;
+      } else {
+        cardEl.innerHTML = `
+          <h2 style="margin:0 0 6px;font-size:18px;font-weight:600;">${esc(cur.label)}</h2>
+          <p style="margin:0 0 18px;font-size:14px;color:var(--t-text-muted);">${esc(cur.sub)}</p>
+          <div class="ns-kv-list" style="margin-top:0;">
+            <div class="ns-kv-row"><span class="ns-kv-key">Зачем</span><span>${esc(cur.why)}</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Что смотрим</span><span>${esc(cur.look)}</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Сильно</span><span>${esc(cur.strong)}</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Слабо</span><span>${esc(cur.weak)}</span></div>
+          </div>
+        `;
+      }
+
+      navEl.querySelectorAll("[data-hid]").forEach((b) => {
+        b.addEventListener("click", () => { activeId = b.dataset.hid; draw(); });
+      });
+    }
+
+    draw();
+    return root;
+  }
+
+  // =========================================================================
+  // Register ALL Package 2 & Package 3 Screen IDs (including all variants!)
+  // =========================================================================
+  window.__NATIVE_SCREENS__ = window.__NATIVE_SCREENS__ || {};
+  const reg = (ids, fn) => ids.forEach((id) => { window.__NATIVE_SCREENS__[id] = fn; });
+
+  // Package 2: Candidate Screens
+  reg([
+    "1:1671", "65:10256", "99:10182", "99:10420", "99:10657", "99:10893",
+    "99:11129", "99:11365", "99:11637", "99:11869", "99:12101", "99:12347"
+  ], renderTasksCatalog);
+  reg(["1:1872"], renderTaskCondition);
+  reg(["1:1992", "99:6994", "99:7146"], renderMyResults);
+  reg(["114:12321"], (ctx) => renderSubmissionStatus({ ...ctx, isSent: false }));
+  reg(["1:2313", "1:2432"], renderInvitations);
+  reg(["1:3442"], renderInterviewRules);
+  reg(["1:3559"], renderPostSubmitQuestions);
+  reg(["114:12178"], (ctx) => renderSubmissionStatus({ ...ctx, isSent: true }));
+
+  // Package 3: Hiring & Account Screens
+  reg(["1:4154", "25:4133", "25:4329", "25:4523", "25:4717"], renderCandidates);
+  reg([
+    "1:4348", "1:4490", "1:4633",
+    "25:5168", "25:5226", "25:5265",
+    "25:5307", "25:5365", "25:5404",
+    "25:5446", "25:5504", "25:5543",
+    "25:5585", "25:5643", "25:5682"
+  ], renderInviteWizard);
+  reg(["1:5172"], renderTaskBank);
+  reg(["1:5360"], renderTaskEditor);
+  reg(["1:3668"], renderProfile);
+  reg(["1:3829", "99:15142", "99:15274", "99:15406", "99:15538", "99:15670"], renderHowScored);
+
+  // Also register remaining 1.1 filter variants in Package 1 for complete coverage!
+  if (window.__NATIVE_SCREENS__["1:1246"]) {
+    reg([
+      "99:12631", "99:12795", "99:12959", "99:13123", "99:13287",
+      "99:13451", "99:13611", "99:13771", "99:13931"
+    ], window.__NATIVE_SCREENS__["1:1246"]);
+  }
+})();

@@ -2451,13 +2451,24 @@ body.page-dark .corner-pill {
 }
 
 .sk-evidence-box {
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border-radius: 6px 8px 8px 6px;
   background: var(--t-bg-raised);
+  border: 1px solid var(--t-border-default);
   border-left: 3px solid var(--t-action-primary);
   font-size: 12.5px;
-  line-height: 18px;
+  line-height: 19px;
   color: var(--t-text-primary);
+}
+
+.sk-evidence-box b {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--t-text-faint);
+  margin-bottom: 3px;
 }
 
 .sk-why-box {
@@ -6812,9 +6823,11 @@ select:focus-visible {
 }
 
 .sk-detail-toggle {
-  height: 30px !important;
-  padding: 0 12px !important;
+  min-height: 30px !important;
+  height: auto !important;
+  padding: 5px 12px !important;
   border-radius: 8px !important;
+  flex-wrap: wrap;
 }
 
 /* Align 4.5 Candidate Comparison header buttons across 1-line and 2-line task titles */
