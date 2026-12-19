@@ -1473,7 +1473,7 @@
 }
 .ns-ws-pane-dialog {
   flex: 1;
-  min-width: 300px;
+  min-width: 220px;
   min-height: 0;
   display: flex;
   flex-direction: column;

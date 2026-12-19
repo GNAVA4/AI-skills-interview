@@ -4815,15 +4815,15 @@
 
       const applyPaneWidths = (lw, rw) => {
         const sheetW = sheetEl.clientWidth || window.innerWidth || 1424;
-        const minDialog = 300;
+        const minDialog = 220;
         if (lw !== null && lw !== undefined) {
           const curR = rightPanel.getBoundingClientRect().width || 400;
-          const maxL = Math.max(180, Math.min(560, sheetW - curR - minDialog - 16));
+          const maxL = Math.max(180, Math.min(640, sheetW - curR - minDialog - 16));
           condPanel.style.width = Math.max(180, Math.min(maxL, Math.round(lw))) + "px";
         }
         if (rw !== null && rw !== undefined) {
           const curL = condPanel.getBoundingClientRect().width || 300;
-          const maxR = Math.max(260, Math.min(720, sheetW - curL - minDialog - 16));
+          const maxR = Math.max(260, sheetW - curL - minDialog - 16);
           rightPanel.style.width = Math.max(260, Math.min(maxR, Math.round(rw))) + "px";
         }
       };
