@@ -56,44 +56,122 @@ DEFAULT_AI_CONFIG = {
 }
 
 
+_RUNTIME_PROVIDER_LOCK = threading.Lock()
+_RUNTIME_PROVIDER_OVERRIDE: str | None = None
+_VALID_PROVIDERS = ("neuroadapter", "lmstudio", "stub")
+
+
 def is_config_locked() -> bool:
-    """Lock config endpoints whenever LLM secrets/URL are injected via env vars."""
+    """Lock raw URL/token editing whenever LLM secrets/URL are injected via env vars."""
     flag = os.environ.get("LLM_LOCKED", "").strip().lower()
     if flag in ("1", "true", "yes", "on"):
         return True
-    return bool(os.environ.get("LLM_API_TOKEN") or os.environ.get("LLM_API_URL"))
+    return bool(
+        os.environ.get("LLM_API_TOKEN")
+        or os.environ.get("LLM_API_URL")
+        or os.environ.get("LMSTUDIO_API_URL")
+    )
 
 
-def load_ai_config() -> dict:
-    cfg = dict(DEFAULT_AI_CONFIG)
+def _read_local_config_file() -> dict:
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            cfg.update(data)
+            if isinstance(data, dict):
+                return data
         except Exception:
             pass
-    # Environment variables always take precedence over local file
-    if os.environ.get("LLM_PROVIDER"):
-        cfg["provider"] = os.environ["LLM_PROVIDER"].strip()
-    if os.environ.get("LLM_API_URL"):
-        cfg["baseUrl"] = os.environ["LLM_API_URL"].strip()
-    if os.environ.get("LLM_MODEL"):
-        cfg["model"] = os.environ["LLM_MODEL"].strip()
-    if os.environ.get("LLM_API_TOKEN"):
-        cfg["apiKey"] = os.environ["LLM_API_TOKEN"].strip()
-    if os.environ.get("LLM_NEURO_TYPE"):
-        cfg["neuroType"] = os.environ["LLM_NEURO_TYPE"].strip()
+    return {}
+
+
+def build_provider_config(provider: str | None = None) -> dict:
+    """Resolve effective server-side config for a specific provider ('neuroadapter' | 'lmstudio' | 'stub')."""
+    file_cfg = _read_local_config_file()
+    locked = is_config_locked()
+
+    if provider is None:
+        with _RUNTIME_PROVIDER_LOCK:
+            override = _RUNTIME_PROVIDER_OVERRIDE
+        active = (
+            override
+            or os.environ.get("LLM_PROVIDER", "").strip().lower()
+            or str(file_cfg.get("provider") or DEFAULT_AI_CONFIG["provider"]).strip().lower()
+        )
+    else:
+        active = str(provider).strip().lower()
+    if active not in _VALID_PROVIDERS:
+        active = "neuroadapter"
+
+    temp = float(DEFAULT_AI_CONFIG["temperature"])
     if os.environ.get("LLM_TEMPERATURE"):
         try:
-            cfg["temperature"] = float(os.environ["LLM_TEMPERATURE"])
+            temp = float(os.environ["LLM_TEMPERATURE"])
         except ValueError:
             pass
-    return cfg
+    elif isinstance(file_cfg.get("temperature"), (int, float)):
+        temp = float(file_cfg["temperature"])
+
+    if active == "lmstudio":
+        env_url = os.environ.get("LMSTUDIO_API_URL", "").strip()
+        if not env_url and os.environ.get("LLM_PROVIDER", "").strip().lower() == "lmstudio":
+            env_url = os.environ.get("LLM_API_URL", "").strip()
+        file_url = str(file_cfg.get("lmstudioBaseUrl") or (file_cfg.get("baseUrl") if file_cfg.get("provider") == "lmstudio" else "") or "").strip()
+        base_url = env_url or ("" if locked else (file_url or "http://127.0.0.1:1234/v1"))
+        model = (
+            os.environ.get("LMSTUDIO_MODEL", "").strip()
+            or (os.environ.get("LLM_MODEL", "").strip() if os.environ.get("LLM_PROVIDER", "").strip().lower() == "lmstudio" else "")
+            or str(file_cfg.get("lmstudioModel") or (file_cfg.get("model") if file_cfg.get("provider") == "lmstudio" else "") or "qwen3.6-35b-a3b").strip()
+        )
+        api_key = os.environ.get("LMSTUDIO_API_KEY", "").strip()
+        return {
+            "provider": "lmstudio",
+            "baseUrl": base_url,
+            "model": model,
+            "apiKey": api_key,
+            "neuroType": "",
+            "temperature": temp,
+        }
+
+    if active == "stub":
+        return {
+            "provider": "stub",
+            "baseUrl": "",
+            "model": "offline-stub",
+            "apiKey": "",
+            "neuroType": "",
+            "temperature": temp,
+        }
+
+    # neuroadapter (default)
+    base_url = (
+        os.environ.get("LLM_API_URL", "").strip()
+        or str(file_cfg.get("neuroBaseUrl") or (file_cfg.get("baseUrl") if file_cfg.get("provider", "neuroadapter") == "neuroadapter" else "") or DEFAULT_AI_CONFIG["baseUrl"]).strip()
+    )
+    model = (
+        os.environ.get("LLM_MODEL", "").strip()
+        or str(file_cfg.get("neuroModel") or (file_cfg.get("model") if file_cfg.get("provider", "neuroadapter") == "neuroadapter" else "") or DEFAULT_AI_CONFIG["model"]).strip()
+    )
+    api_key = os.environ.get("LLM_API_TOKEN", "").strip() or str(file_cfg.get("apiKey") or "").strip()
+    neuro_type = os.environ.get("LLM_NEURO_TYPE", "").strip() or str(file_cfg.get("neuroType") or DEFAULT_AI_CONFIG["neuroType"]).strip()
+    return {
+        "provider": "neuroadapter",
+        "baseUrl": base_url,
+        "model": model,
+        "apiKey": api_key,
+        "neuroType": neuro_type,
+        "temperature": temp,
+    }
+
+
+def load_ai_config() -> dict:
+    return build_provider_config(None)
 
 
 def sanitize_public_config(cfg: dict) -> dict:
     """Strip secrets before sending config to browser. Never expose apiKey (or baseUrl when locked)."""
     locked = is_config_locked()
+    neuro_cfg = build_provider_config("neuroadapter")
+    lm_cfg = build_provider_config("lmstudio")
     return {
         "provider": cfg.get("provider", "neuroadapter"),
         "model": cfg.get("model", "qwen3.6-35b-a3b-code"),
@@ -101,39 +179,91 @@ def sanitize_public_config(cfg: dict) -> dict:
         "temperature": cfg.get("temperature", 0.2),
         "hasApiKey": bool(cfg.get("apiKey")),
         "locked": locked,
+        "providers": {
+            "neuroadapter": {
+                "configured": bool(neuro_cfg.get("apiKey")),
+                "model": neuro_cfg.get("model") or "qwen3.6-35b-a3b-code",
+            },
+            "lmstudio": {
+                "configured": bool(lm_cfg.get("baseUrl")),
+                "model": lm_cfg.get("model") or "qwen3.6-35b-a3b",
+            },
+            "stub": {
+                "configured": True,
+                "model": "offline-stub",
+            },
+        },
     }
 
 
 def save_ai_config(cfg: dict) -> dict:
-    existing = load_ai_config()
+    existing = _read_local_config_file()
     incoming = dict(cfg or {})
     if incoming.get("apiKey") in (None, "", "lm-studio"):
         if existing.get("apiKey") and existing.get("apiKey") != "lm-studio":
             incoming["apiKey"] = existing["apiKey"]
     if not incoming.get("neuroType") and existing.get("neuroType"):
         incoming["neuroType"] = existing["neuroType"]
-    merged = {**existing, **incoming}
+    prov = str(incoming.get("provider") or existing.get("provider") or "neuroadapter").strip().lower()
+    merged = {**DEFAULT_AI_CONFIG, **existing, **incoming, "provider": prov}
+    if prov == "lmstudio":
+        if incoming.get("baseUrl"):
+            merged["lmstudioBaseUrl"] = incoming["baseUrl"]
+        if incoming.get("model"):
+            merged["lmstudioModel"] = incoming["model"]
+    elif prov == "neuroadapter":
+        if incoming.get("baseUrl"):
+            merged["neuroBaseUrl"] = incoming["baseUrl"]
+        if incoming.get("model"):
+            merged["neuroModel"] = incoming["model"]
     CONFIG_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-    return merged
+    with _RUNTIME_PROVIDER_LOCK:
+        global _RUNTIME_PROVIDER_OVERRIDE
+        _RUNTIME_PROVIDER_OVERRIDE = None
+    with _HEARTBEAT_LOCK:
+        _HEARTBEAT_CACHE["result"] = None
+        _HEARTBEAT_CACHE["ts"] = 0.0
+    return load_ai_config()
 
 
-def probe_lm_studio(base_url: str) -> dict:
-    """Backend health check to LM Studio /v1/models (no browser CORS needed)."""
-    url = (base_url or "http://127.0.0.1:1234/v1").rstrip("/") + "/models"
-    req = urllib.request.Request(url, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-            models = [m.get("id") for m in payload.get("data", []) if m.get("id")]
-            return {"ok": True, "url": url, "models": models, "provider": "lmstudio"}
-    except Exception as e:
+def probe_lm_studio(base_url: str, api_key: str = "") -> dict:
+    """Backend health check to LM Studio / OpenAI-compatible /v1/models (no browser CORS needed)."""
+    locked = is_config_locked()
+    clean_base = str(base_url or "").strip().rstrip("/")
+    if not clean_base:
         return {
             "ok": False,
-            "url": url,
             "models": [],
             "provider": "lmstudio",
-            "error": f"LM Studio не отвечает по {url} ({e.__class__.__name__}). Запустите Local Server в LM Studio.",
+            "error": "URL туннеля LM Studio (LMSTUDIO_API_URL) не задан на сервере.",
         }
+    url = clean_base + ("/models" if not clean_base.endswith("/models") else "")
+    headers = {
+        "User-Agent": "AI-Skills-Interview/1.0",
+        "ngrok-skip-browser-warning": "true",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            models = [m.get("id") for m in payload.get("data", []) if isinstance(m, dict) and m.get("id")]
+            res = {"ok": True, "models": models, "provider": "lmstudio"}
+            if not locked:
+                res["url"] = url
+            return res
+    except Exception as e:
+        target_label = "туннелю LM Studio" if locked else url
+        res = {
+            "ok": False,
+            "models": [],
+            "provider": "lmstudio",
+            "error": f"LM Studio не отвечает по {target_label} ({e.__class__.__name__}). Проверьте Local Server и туннель.",
+        }
+        if not locked:
+            res["url"] = url
+        return res
 
 
 _HEARTBEAT_LOCK = threading.Lock()
@@ -248,7 +378,7 @@ def get_llm_heartbeat(cfg: dict, force: bool = False) -> dict:
     if provider == "neuroadapter":
         probe = probe_neuroadapter_models(cfg)
     elif provider == "lmstudio":
-        probe = probe_lm_studio(cfg.get("baseUrl") or "")
+        probe = probe_lm_studio(cfg.get("baseUrl") or "", cfg.get("apiKey") or "")
         probe.pop("url", None)
     else:
         probe = {"ok": True, "provider": provider, "model": model, "models": []}
@@ -687,24 +817,47 @@ class AppHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/ai/config":
             if is_config_locked():
-                return self._send_json({"ok": False, "error": "Конфигурация ИИ зафиксирована на сервере"}, 403)
+                prov = str(body.get("provider") or "").strip().lower()
+                if prov not in _VALID_PROVIDERS:
+                    return self._send_json({"ok": False, "error": "Неизвестный провайдер ИИ"}, 400)
+                target_cfg = build_provider_config(prov)
+                if prov == "lmstudio" and not target_cfg.get("baseUrl"):
+                    return self._send_json(
+                        {"ok": False, "error": "URL туннеля LM Studio (LMSTUDIO_API_URL) не задан на сервере."},
+                        400,
+                    )
+                with _RUNTIME_PROVIDER_LOCK:
+                    global _RUNTIME_PROVIDER_OVERRIDE
+                    _RUNTIME_PROVIDER_OVERRIDE = prov
+                with _HEARTBEAT_LOCK:
+                    _HEARTBEAT_CACHE["result"] = None
+                    _HEARTBEAT_CACHE["ts"] = 0.0
+                return self._send_json({"ok": True, "config": sanitize_public_config(load_ai_config())})
             saved = save_ai_config(body)
             return self._send_json({"ok": True, "config": sanitize_public_config(saved)})
 
         if path == "/api/ai/test-connection":
             cfg = load_ai_config()
-            if is_config_locked():
-                return self._send_json({"ok": True, "locked": True, "provider": cfg.get("provider"), "models": [cfg.get("model", "")]})
             prov = str(body.get("provider") or cfg.get("provider") or "neuroadapter").strip().lower()
+            if prov not in _VALID_PROVIDERS:
+                prov = "neuroadapter"
+            if prov == "stub":
+                return self._send_json({"ok": True, "provider": "stub", "models": ["offline-stub"]})
+            if is_config_locked():
+                target_cfg = build_provider_config(prov)
+                if prov == "neuroadapter":
+                    return self._send_json(probe_neuroadapter(target_cfg))
+                return self._send_json(probe_lm_studio(target_cfg.get("baseUrl") or "", target_cfg.get("apiKey") or ""))
+            base_cfg = build_provider_config(prov)
             merged_probe = {
-                **cfg,
+                **base_cfg,
                 "provider": prov,
-                "baseUrl": body.get("baseUrl") or cfg.get("baseUrl"),
-                "model": body.get("model") or cfg.get("model"),
+                "baseUrl": body.get("baseUrl") or base_cfg.get("baseUrl"),
+                "model": body.get("model") or base_cfg.get("model"),
             }
             if prov == "neuroadapter":
                 return self._send_json(probe_neuroadapter(merged_probe))
-            return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or ""))
+            return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or "", merged_probe.get("apiKey") or ""))
 
         if path == "/api/workspace/run-tests":
             task_id = normalize_task_id(body.get("taskId"))

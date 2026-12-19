@@ -50,25 +50,35 @@
   }
 
   async function saveConfig(cfg) {
-    cachedConfig = { ...DEFAULT_CONFIG, ...cfg };
-    try {
-      localStorage.setItem("proto_ai_cfg_v2", JSON.stringify(cachedConfig));
-    } catch (_) {}
+    const nextLocal = { ...DEFAULT_CONFIG, ...cfg };
     if (isHttp) {
       try {
+        const payload = cachedConfig.locked ? { provider: nextLocal.provider } : nextLocal;
         const res = await fetch("/api/ai/config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(cachedConfig)
+          body: JSON.stringify(payload)
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.config) cachedConfig = data.config;
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok !== false) {
+          if (data.config) cachedConfig = { ...DEFAULT_CONFIG, ...data.config };
+          else cachedConfig = nextLocal;
           backendOnline = true;
+          try {
+            localStorage.setItem("proto_ai_cfg_v2", JSON.stringify(cachedConfig));
+          } catch (_) {}
+          return { ok: true, config: cachedConfig };
         }
-      } catch (_) {}
+        return { ok: false, error: data.error || `Ошибка сохранения настроек (HTTP ${res.status})` };
+      } catch (e) {
+        return { ok: false, error: `Сервер недоступен (${e && e.message ? e.message : "network error"})` };
+      }
     }
-    return cachedConfig;
+    cachedConfig = nextLocal;
+    try {
+      localStorage.setItem("proto_ai_cfg_v2", JSON.stringify(cachedConfig));
+    } catch (_) {}
+    return { ok: true, config: cachedConfig };
   }
 
   async function testLMStudioConnection(baseUrl, provider, model) {
@@ -78,14 +88,15 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            baseUrl: baseUrl || cachedConfig.baseUrl,
+            baseUrl: cachedConfig.locked ? "" : (baseUrl || cachedConfig.baseUrl),
             provider: provider || cachedConfig.provider,
-            model: model || cachedConfig.model
+            model: cachedConfig.locked ? "" : (model || cachedConfig.model)
           })
         });
-        if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && typeof data === "object") {
           backendOnline = true;
-          return await res.json();
+          return data;
         }
       } catch (_) {}
     }

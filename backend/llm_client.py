@@ -45,7 +45,12 @@ def build_llm_request(cfg: dict[str, Any], payload: dict[str, Any]) -> urllib.re
         # NeuroAdapter uses standard OpenAI stream/non-stream without stream_options
         body.pop("stream_options", None)
 
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "AI-Skills-Interview/1.0",
+    }
+    if provider == "lmstudio":
+        headers["ngrok-skip-browser-warning"] = "true"
     api_key = str(cfg.get("apiKey") or "").strip()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

@@ -859,14 +859,30 @@
   function openLMStudioModal(onSaved) {
     const cfg = AI.loadConfig();
     const isLocked = Boolean(cfg.locked);
-    const disAttr = isLocked ? "disabled" : "";
+    const inputDisAttr = isLocked ? "disabled" : "";
+    const provMeta = cfg.providers || {
+      neuroadapter: { configured: Boolean(cfg.hasApiKey), model: "qwen3.6-35b-a3b-code" },
+      lmstudio: { configured: !isLocked, model: "qwen3.6-35b-a3b" },
+      stub: { configured: true, model: "offline-stub" }
+    };
+    const lmSubtitle = isLocked
+      ? (provMeta.lmstudio && provMeta.lmstudio.configured ? "Туннель · настроен" : "Туннель · не задан")
+      : "Локально · без CORS";
+    const initialUrlVal = isLocked
+      ? (cfg.provider === "stub"
+          ? "Не требуется"
+          : (provMeta[cfg.provider] && provMeta[cfg.provider].configured
+              ? "Зафиксирован на сервере"
+              : (cfg.provider === "lmstudio" ? "Не задан (LMSTUDIO_API_URL)" : "Не задан (LLM_API_TOKEN)")))
+      : (cfg.baseUrl || "");
+
     openRichModal(`
       <div class="rm-card" style="width:580px;" onclick="event.stopPropagation()">
         <div class="rm-head">
           <div>
             <span class="rm-group-pill">Подключение ИИ · NeuroAdapter / OpenAI-compatible API</span>
             <h3 class="rm-title">Настройка модели ИИ (NeuroAdapter · LM Studio)</h3>
-            <p class="rm-short">По умолчанию подключена кафедральная нейросеть NeuroAdapter. Можно переключить на локальный LM Studio или демо-заглушку.</p>
+            <p class="rm-short">Можно переключаться между кафедральной нейросетью NeuroAdapter, LM Studio (через туннель или локально) и офлайн-заглушкой.</p>
           </div>
           <button class="rm-close" data-rm-close>✕</button>
         </div>
@@ -875,21 +891,21 @@
             <div class="rm-sec-label">Источник ответов (на бэкенде server.py)</div>
             <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px;">
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="neuroadapter" ${cfg.provider === "neuroadapter" ? "checked" : ""} ${disAttr} />
+                <input type="radio" name="ai-prov" value="neuroadapter" ${cfg.provider === "neuroadapter" ? "checked" : ""} />
                 <div>
                   <div style="font-size:13px;font-weight:600;">NeuroAdapter</div>
                   <div style="font-size:11.5px;color:var(--t-text-muted);">Кафедра · по умолчанию</div>
                 </div>
               </label>
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} ${disAttr} />
+                <input type="radio" name="ai-prov" value="lmstudio" ${cfg.provider === "lmstudio" ? "checked" : ""} />
                 <div>
                   <div style="font-size:13px;font-weight:600;">LM Studio</div>
-                  <div style="font-size:11.5px;color:var(--t-text-muted);">Локально · без CORS</div>
+                  <div style="font-size:11.5px;color:var(--t-text-muted);">${lmSubtitle}</div>
                 </div>
               </label>
               <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:9px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);cursor:pointer;">
-                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" && cfg.provider !== "neuroadapter" ? "checked" : ""} ${disAttr} />
+                <input type="radio" name="ai-prov" value="stub" ${cfg.provider !== "lmstudio" && cfg.provider !== "neuroadapter" ? "checked" : ""} />
                 <div>
                   <div style="font-size:13px;font-weight:600;">Заглушка</div>
                   <div style="font-size:11.5px;color:var(--t-text-muted);">Офлайн-режим</div>
@@ -900,30 +916,30 @@
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <div>
-              <div class="rm-sec-label">API URL (для server.py)</div>
-              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.baseUrl || (isLocked ? "Зафиксирован на сервере" : ""))}" placeholder="https://vegastage.ru/neuroadapter/api/generate" ${disAttr} />
+              <div class="rm-sec-label">API URL (на сервере)</div>
+              <input id="lm-url" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(initialUrlVal)}" placeholder="https://vegastage.ru/neuroadapter/api/generate" ${inputDisAttr} />
             </div>
             <div>
               <div class="rm-sec-label">ID модели</div>
-              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6-35b-a3b-code" ${disAttr} />
+              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6-35b-a3b-code" ${inputDisAttr} />
             </div>
           </div>
 
           <div id="lm-status-box" style="padding:10px 12px;border-radius:8px;background:var(--t-bg-raised);border:1px solid var(--t-border-rule);font-size:12.5px;color:var(--t-text-muted);line-height:18px;">
             ${
               isLocked
-                ? "Конфигурация кафедрального <b>NeuroAdapter</b> зафиксирована на сервере через переменные окружения — переключение в браузере отключено."
+                ? "URL и ключи хранятся на сервере (<code>LLM_API_URL</code> / <code>LMSTUDIO_API_URL</code>). Вы можете переключать активный источник и проверять его доступность."
                 : "Запросы идут через бэкенд <code>server.py</code> (<code>/api/ai/chat</code>, <code>/api/ai/evaluate</code>, <code>/api/workspace/run-tests</code>) — CORS в браузере не требуется."
             }
           </div>
 
           <div style="display:flex;gap:8px;">
-            <button class="rb-btn-outline" id="lm-test-btn">Проверить подключение</button>
+            <button type="button" class="rb-btn-outline" id="lm-test-btn">Проверить подключение</button>
           </div>
         </div>
         <div class="rm-foot" style="gap:8px;">
-          <button class="rb-btn-outline" data-rm-close>Отмена</button>
-          <button class="rm-btn-primary" id="lm-save-btn" ${disAttr}>Сохранить настройки</button>
+          <button type="button" class="rb-btn-outline" data-rm-close>Отмена</button>
+          <button type="button" class="rm-btn-primary" id="lm-save-btn">Сохранить настройки</button>
         </div>
       </div>
     `);
@@ -938,6 +954,17 @@
     bd.querySelectorAll('input[name="ai-prov"]').forEach((radio) => {
       radio.addEventListener("change", () => {
         const v = radio.value;
+        if (isLocked) {
+          const meta = provMeta[v] || {};
+          urlInp.value =
+            v === "stub"
+              ? "Не требуется"
+              : (meta.configured
+                  ? "Зафиксирован на сервере"
+                  : (v === "lmstudio" ? "Не задан (LMSTUDIO_API_URL)" : "Не задан (LLM_API_TOKEN)"));
+          modelInp.value = meta.model || (v === "lmstudio" ? "qwen3.6-35b-a3b" : v === "stub" ? "offline-stub" : "qwen3.6-35b-a3b-code");
+          return;
+        }
         const curUrl = urlInp.value.trim();
         const curModel = modelInp.value.trim();
         if (v === "neuroadapter") {
@@ -952,33 +979,48 @@
 
     bd.querySelector("#lm-test-btn").addEventListener("click", async () => {
       const selectedProv = bd.querySelector('input[name="ai-prov"]:checked')?.value || cfg.provider || "neuroadapter";
-      statusBox.textContent = "Проверяем подключение (" + selectedProv + ")…";
+      const label = selectedProv === "neuroadapter" ? "NeuroAdapter" : selectedProv === "lmstudio" ? "LM Studio" : "Заглушка";
+      statusBox.textContent = `Проверяем подключение (${label})…`;
       const res = await AI.testLMStudioConnection(urlInp.value, selectedProv, modelInp.value);
       if (res.ok) {
-        if (res.models && res.models.length) modelInp.value = res.models[0];
-        const provName = (res.provider || selectedProv) === "neuroadapter" ? "NeuroAdapter" : "LM Studio";
-        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ ${provName} подключён</span> Модели: <code>${escapeHtml((res.models || []).join(", ") || modelInp.value || "default")}</code>`;
+        if (!isLocked && res.models && res.models.length) modelInp.value = res.models[0];
+        const provName = (res.provider || selectedProv) === "neuroadapter"
+          ? "NeuroAdapter"
+          : (res.provider || selectedProv) === "stub"
+            ? "Офлайн-заглушка"
+            : "LM Studio";
+        const extra = res.modelStatus ? ` (${escapeHtml(res.modelStatus)})` : "";
+        const modelsTxt = res.models && res.models.length
+          ? res.models.slice(0, 6).join(", ") + (res.models.length > 6 ? ` (+${res.models.length - 6})` : "")
+          : (modelInp.value || "default");
+        statusBox.innerHTML = `<span style="color:var(--t-status-positive);font-weight:600;">✓ ${provName} подключён${extra}</span> · Модели: <code>${escapeHtml(modelsTxt)}</code>`;
       } else {
-        statusBox.innerHTML = `<span style="color:var(--t-status-warning);font-weight:600;">⚠ ${escapeHtml(res.error)}</span>`;
+        statusBox.innerHTML = `<span style="color:var(--t-status-negative);font-weight:600;">✕ ${escapeHtml(res.error || "Нет ответа от провайдера")}</span>`;
       }
     });
 
     bd.querySelector("#lm-save-btn").addEventListener("click", async () => {
-      if (isLocked) return;
       const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "neuroadapter";
-      const nextCfg = {
-        ...cfg,
-        provider: prov,
-        baseUrl: urlInp.value.trim() || (prov === "neuroadapter" ? NEURO_DEF_URL : LM_DEF_URL),
-        model: modelInp.value.trim() || (prov === "neuroadapter" ? "qwen3.6-35b-a3b-code" : "qwen3.6-35b-a3b")
-      };
-      await AI.saveConfig(nextCfg);
+      const nextCfg = isLocked
+        ? { ...cfg, provider: prov }
+        : {
+            ...cfg,
+            provider: prov,
+            baseUrl: urlInp.value.trim() || (prov === "neuroadapter" ? NEURO_DEF_URL : LM_DEF_URL),
+            model: modelInp.value.trim() || (prov === "neuroadapter" ? "qwen3.6-35b-a3b-code" : "qwen3.6-35b-a3b")
+          };
+      const saved = await AI.saveConfig(nextCfg);
+      if (saved && saved.ok === false) {
+        statusBox.innerHTML = `<span style="color:var(--t-status-negative);font-weight:600;">✕ ${escapeHtml(saved.error || "Не удалось сохранить настройки")}</span>`;
+        return;
+      }
+      const effectiveModel = (saved && saved.config && saved.config.model) || nextCfg.model;
       closeRichModal();
       showToast(
         prov === "neuroadapter"
-          ? `ИИ: NeuroAdapter (${nextCfg.model})`
+          ? `ИИ: NeuroAdapter (${effectiveModel})`
           : prov === "lmstudio"
-            ? `ИИ: LM Studio (${nextCfg.model})`
+            ? `ИИ: LM Studio (${effectiveModel})`
             : "ИИ: Офлайн-заглушка (демо)"
       );
       if (onSaved) onSaved();
