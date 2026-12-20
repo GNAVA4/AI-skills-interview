@@ -5845,6 +5845,14 @@
     }
 
     function render() {
+      const prevCardEl = modalEl.querySelector(".es-modal-card");
+      const prevListEl = modalEl.querySelector(".es-list");
+      const prevOverlayEl = document.getElementById("overlay-layer");
+      const savedCardScroll = prevCardEl ? prevCardEl.scrollTop : 0;
+      const savedListScroll = prevListEl ? prevListEl.scrollTop : 0;
+      const savedOverlayScroll = prevOverlayEl ? prevOverlayEl.scrollTop : 0;
+      const savedWinScroll = window.scrollY || 0;
+
       const { sumW, skillPct, total } = calcManualTotals();
       const delta = total - origScore;
       const deltaStr = delta === 0 ? "без изменений" : (delta > 0 ? `+${delta}` : `${delta}`);
@@ -6006,6 +6014,14 @@
           ${bodyHtml}
         </div>
       `;
+
+      const nextCardEl = modalEl.querySelector(".es-modal-card");
+      const nextListEl = modalEl.querySelector(".es-list");
+      const nextOverlayEl = document.getElementById("overlay-layer");
+      if (nextCardEl && savedCardScroll) nextCardEl.scrollTop = savedCardScroll;
+      if (nextListEl && savedListScroll) nextListEl.scrollTop = savedListScroll;
+      if (nextOverlayEl && savedOverlayScroll) nextOverlayEl.scrollTop = savedOverlayScroll;
+      if (savedWinScroll && window.scrollY !== savedWinScroll) window.scrollTo(0, savedWinScroll);
 
       modalEl.querySelectorAll("[data-es-close]").forEach((btn) => {
         btn.addEventListener("click", (e) => {
@@ -6846,7 +6862,7 @@
         .map(
           (q, idx) => `
           <div style="margin-top:14px;">
-            <label style="display:block;font-size:13.5px;font-weight:600;color:var(--t-text-primary);margin-bottom:6px;">
+            <label class="cq-question-label" style="display:block;font-size:13.5px;font-weight:600;color:var(--t-text-primary);margin-bottom:6px;user-select:none;-webkit-user-select:none;-moz-user-select:none;">
               ${idx + 1}. ${escapeHtml(q.question)}
             </label>
             <textarea class="ws-composer-ta" data-cq-id="${escapeHtml(q.id)}" rows="3" style="width:100%;box-sizing:border-box;border:1px solid var(--t-border-rule);border-radius:8px;padding:8px 10px;background:var(--t-bg-raised);color:var(--t-text-primary);font-size:13px;" placeholder="Коротко своими словами (1–3 предложения)…"></textarea>
@@ -6894,6 +6910,12 @@
         }
       }
       window.addEventListener("keydown", onKeyDown);
+      bd.querySelectorAll(".cq-question-label").forEach((lbl) => {
+        lbl.addEventListener("copy", (e) => e.preventDefault());
+        lbl.addEventListener("cut", (e) => e.preventDefault());
+        lbl.addEventListener("contextmenu", (e) => e.preventDefault());
+        lbl.addEventListener("selectstart", (e) => e.preventDefault());
+      });
       bd.addEventListener("click", (e) => { if (e.target === bd) cleanup(null); });
       bd.querySelector("#cq-submit").addEventListener("click", () => collect(false));
       bd.querySelector("#cq-skip").addEventListener("click", () => collect(true));

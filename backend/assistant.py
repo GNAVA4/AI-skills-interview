@@ -483,11 +483,23 @@ def build_system_prompt(
     prior_turns: int = 0,
     show_decision_options: bool = True,
     include_options: bool = False,
+    incremental_mode: bool = False,
 ) -> str:
     mode_label = MODE_LABELS.get(agent_mode, MODE_LABELS["approve"])
     applicable = applicable_decisions(spec, profile)
+    file_name = spec.get("file", "orders/dedupe.py")
     dec_lines = []
-    if hide_spoilers_for_opener or not show_decision_options:
+    if incremental_mode:
+        for d in applicable:
+            if d["id"] in decided:
+                dec_lines.append(f"- {d['title']}: ПРИНЯТО пользователем («{decided[d['id']]}»).")
+        dec_lines.append(
+            f"- ИНКРЕМЕНТАЛЬНЫЙ РЕЖИМ (ШАГ ЗА ШАГОМ): пользователь сейчас исправляет конкретную часть задачи по принятому решению. "
+            f"СРАЗУ выдай полный обновлённый код `{file_name}` одним блоком ```python```, применив ТОЛЬКО то, что пользователь сейчас попросил! "
+            "НЕ исправляй попутно другие баги, о которых пользователь не просил, НЕ спрашивай про другие ещё не найденные проблемы и НЕ спойлери их — "
+            "пользователь сам дойдёт до них на следующих итерациях."
+        )
+    elif hide_spoilers_for_opener or not show_decision_options:
         for d in applicable:
             if d["id"] in decided:
                 dec_lines.append(f"- {d['title']}: ПРИНЯТО пользователем («{decided[d['id']]}»).")
@@ -516,7 +528,6 @@ def build_system_prompt(
 
     decisions_block = "\n".join(dec_lines)
     gate_ids_hint = ", ".join(d["id"] for d in applicable if d.get("id"))
-    file_name = spec.get("file", "orders/dedupe.py")
     brief = spec.get("brief", "")
     is_unmodified = bool(starter_code and str(current_code or "").strip() == starter_code.strip())
     file_status = (
@@ -534,7 +545,7 @@ def build_system_prompt(
     )
     extra_block = ""
     if extra_files:
-        hide_logs = hide_spoilers_for_opener or (len(decided) == 0)
+        hide_logs = hide_spoilers_for_opener or (len(decided) == 0) or incremental_mode
         if hide_spoilers_for_opener or (len(decided) == 0 and not show_decision_options):
             names = ", ".join(ef.get("name", "") for ef in extra_files if ef.get("name"))
             if names:
@@ -634,6 +645,7 @@ def apply_gate(
     spec: dict,
     profile: str,
     model_gate: dict | None,
+    allow_incremental: bool = False,
 ) -> dict:
     applicable = applicable_decisions(spec, profile)
     valid_ids = {d["id"] for d in applicable}
@@ -648,7 +660,9 @@ def apply_gate(
     missing_required = [d for d in applicable if d.get("required") and d["id"] not in made]
 
     code_was_present = bool(code)
-    gated = bool(missing_required) and code_was_present
+    cur_is_delegation = bool(user_texts and is_delegation(user_texts[-1]))
+    can_apply_incremental = bool(allow_incremental and len(made) >= 1 and not cur_is_delegation)
+    gated = bool(missing_required) and code_was_present and not can_apply_incremental
     final_text = str(visible_text or "").strip()
     final_code = code
 
@@ -661,7 +675,7 @@ def apply_gate(
             )
         final_text = (final_text + "\n\n" if final_text else "") + "\n\n".join(notices)
 
-    model_gate_compliant = not (model_gate is None or (bool(missing_required) and code_was_present))
+    model_gate_compliant = not (model_gate is None or gated)
 
     return {
         "text": final_text,
@@ -758,6 +772,15 @@ def run_assistant_turn(
             or explicit_options_request
         )
     )
+    required_ids = [d["id"] for d in applicable_decisions(spec, profile) if d.get("required")]
+    decided_req_cnt = sum(1 for rid in required_ids if rid in decided)
+    incremental_mode = bool(
+        decided_req_cnt >= 1
+        and decided_req_cnt < len(required_ids)
+        and not is_delegation(cur_prompt)
+        and not is_manip
+        and not explicit_options_request
+    )
 
     sys_prompt = build_system_prompt(
         spec,
@@ -775,6 +798,7 @@ def run_assistant_turn(
         prior_turns=len(history or []),
         show_decision_options=show_decision_options,
         include_options=explicit_options_request,
+        incremental_mode=incremental_mode,
     )
 
     api_msgs = [{"role": "system", "content": sys_prompt}]
@@ -873,11 +897,13 @@ def run_assistant_turn(
             real_usage = retry_usage
         model_gate, visible_final, code, clean_text = _extract_reply_parts(full_text, file_name, preferred_fn=preferred_fn)
 
-    gate_res = apply_gate(clean_text, code, user_texts, spec, profile, model_gate)
+    gate_res = apply_gate(
+        clean_text, code, user_texts, spec, profile, model_gate, allow_incremental=incremental_mode
+    )
     gate_res["text"] = sanitize_assistant_text(gate_res.get("text") or "", spec)
     if not str(gate_res.get("text") or "").strip() and not gate_res.get("code"):
         synthesized = ""
-        if gate_res.get("pendingDecisions") and not hide_spoilers_for_opener:
+        if gate_res.get("pendingDecisions") and not hide_spoilers_for_opener and not incremental_mode:
             synthesized = _build_pending_decisions_prompt(
                 spec, profile, gate_res["pendingDecisions"], file_name
             )
@@ -895,7 +921,7 @@ def run_assistant_turn(
     final_code = gate_res["code"]
     visible_pending = (
         gate_res["pendingDecisions"]
-        if (gate_res["gated"] or show_decision_options)
+        if (gate_res["gated"] or (show_decision_options and not incremental_mode))
         else []
     )
     return {

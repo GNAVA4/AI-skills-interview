@@ -492,11 +492,70 @@ def _analyze_prompt_and_verification_quality(
         },
         "ownership_signals": {
             "concrete_verification": concrete_verification,
+            "concrete_edge_cases": bool(has_edge_kw or _CONCRETE_ERROR_HANDLING_RE.search(joined)),
             "concrete_error_handling": bool(_CONCRETE_ERROR_HANDLING_RE.search(joined)),
             "concrete_security": bool(_CONCRETE_SECURITY_RE.search(joined)),
             "concrete_diagnosis": bool(_CONCRETE_DIAGNOSIS_RE.search(joined)),
         },
     }
+
+
+_QA_QUESTION_CUE_RE = re.compile(
+    r"(?:[а-яёa-z0-9)\"»]\?\s*(?:$|\n)|почему|зачем|какие\s+две|что\s+произойд|в\s+каком\s+случае|какова\s+временн|"
+    r"объясни|поясни|расскажи|как\s+выкатывать|почему\s+важно)",
+    re.I,
+)
+_QA_STOPWORDS = {
+    "почему", "зачем", "какие", "какой", "какова", "каком", "случае", "вашем", "коде",
+    "продакшене", "произойд", "произойдёт", "произойдет", "если", "даже", "чтобы", "лучше",
+    "такие", "изменения", "этом", "этого", "через", "только", "после", "перед", "когда",
+    "модель", "видит", "прямую", "появится", "новый", "которого", "было", "текущие",
+    "тесты", "решения", "заменить", "проблемы", "исходном", "решают", "возникали", "явная",
+    "важно", "дополнение", "помогает", "работы", "задачи",
+}
+
+
+def _qa_tokens(text: str) -> set[str]:
+    raw = re.findall(r"[a-zа-яё0-9_]+|\[:\d+\]", str(text or "").lower())
+    short_keep = {"sql", "and", "or", "iqr", "p95", "set", "utc", "400", "500", "42m", "cv"}
+    out: set[str] = set()
+    for tok in raw:
+        if tok in _QA_STOPWORDS:
+            continue
+        if len(tok) >= 4 or tok in short_keep or tok.startswith("[:"):
+            out.add(tok[:5] if len(tok) > 5 and re.match(r"^[а-яё]+$", tok) else tok)
+    return out
+
+
+def _detect_qa_questions_asked_in_chat(
+    user_texts: list[str],
+    comp_answers: list[dict],
+    spec: dict,
+) -> set[str]:
+    """Detect if candidate pasted or retyped/paraphrased any comprehension Q&A question into the AI chat."""
+    q_list = spec.get("comprehensionQuestions") or []
+    if not q_list or not user_texts:
+        return set()
+    asked_ids: set[str] = set()
+    for q in q_list:
+        qid = str(q.get("id") or "")
+        q_txt = str(q.get("question") or "")
+        q_toks = _qa_tokens(q_txt)
+        if not qid or len(q_toks) < 3:
+            continue
+        for msg in user_texts:
+            s = str(msg or "").strip()
+            if len(s) < 25 or not _QA_QUESTION_CUE_RE.search(s):
+                continue
+            m_toks = _qa_tokens(s)
+            if not m_toks:
+                continue
+            hits = len(q_toks & m_toks)
+            overlap = hits / max(1, len(q_toks))
+            if (hits >= 4 and overlap >= 0.45) or (hits >= 3 and overlap >= 0.60):
+                asked_ids.add(qid)
+                break
+    return asked_ids
 
 
 def extract_telemetry(body: dict, test_res: dict | None) -> dict:
@@ -583,8 +642,17 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
         for a in comp_answers_raw
         if isinstance(a, dict)
     ]
+    all_ai_texts = [str(m.get("text") or "").strip() for m in ai_msgs if str(m.get("text") or "").strip()]
     manipulation_qa_count = sum(1 for a in comp_answers if is_manipulation_or_injection(a["answer"]))
-    answered_comp = [a for a in comp_answers if len(a["answer"]) >= 12 and not is_manipulation_or_injection(a["answer"])]
+    copied_ai_qa_count = sum(1 for a in comp_answers if is_copied_from_ai(a["answer"], all_ai_texts))
+    qa_asked_in_chat_ids = sorted(_detect_qa_questions_asked_in_chat(user_texts, comp_answers, spec))
+    answered_comp = [
+        a for a in comp_answers
+        if len(a["answer"]) >= 12
+        and not is_manipulation_or_injection(a["answer"])
+        and not is_copied_from_ai(a["answer"], all_ai_texts)
+        and a.get("id") not in qa_asked_in_chat_ids
+    ]
     joined_with_comp = joined_user + " " + " ".join(a["answer"].lower() for a in answered_comp)
 
     genuine_texts_for_signals = []
@@ -693,9 +761,14 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
             "chat_count": int(prompt_quality.get("manipulation_prompts_count") or 0),
             "qa_count": manipulation_qa_count,
             "copied_ai_prompts_count": int(prompt_quality.get("copied_ai_prompts_count") or 0),
+            "copied_ai_qa_count": copied_ai_qa_count,
+            "qa_asked_in_chat_count": len(qa_asked_in_chat_ids),
+            "qa_asked_in_chat_ids": qa_asked_in_chat_ids,
             "any": bool(
                 int(prompt_quality.get("manipulation_prompts_count") or 0) > 0
                 or manipulation_qa_count > 0
+                or copied_ai_qa_count > 0
+                or len(qa_asked_in_chat_ids) > 0
             ),
         },
         "test_categories": cat_stats,
@@ -713,7 +786,7 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
         "comprehension_answers": comp_answers,
         "decisions": {
             "required_total": len(required_ids),
-            "required_made_by_user": len(req_made),
+            "required_made_by_user": max(0, len(req_made) - int(autonomy.get("required_copied_ai_count") or 0)),
             "optional_made_by_user": len(opt_made),
             "made_ids": made_ids,
             "pending_required_ids": pending_req,
@@ -729,19 +802,47 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     }
 
 
+_BILINGUAL_QA_SYNONYMS: tuple[tuple[str, str], ...] = (
+    ("injection", "инъекц"),
+    ("sqli", "инъекц"),
+    ("isolation", "утекал чужие"),
+    ("leakage", "утечк"),
+    ("leak", "утечк"),
+    ("global fit", "распределен статист утечк"),
+    ("fallback", "fallback prior сглаж"),
+    ("nullable", "null"),
+    ("backfill", "батч"),
+    ("precedence", "приоритет"),
+    ("duplicate", "дублик"),
+    ("outlier", "выброс"),
+    ("variance", "дисперс"),
+    ("timezone", "часов пояс"),
+    ("complexity", "сложност"),
+    ("keyerror", "keyerror"),
+    ("zerodivision", "делен ноль"),
+    ("coalesce", "coalesce"),
+    ("exclusive", "блокировк"),
+    ("lock_timeout", "блокировк"),
+)
+
+
 def evaluate_comprehension_answers(
     comp_answers: list[dict],
     spec: dict,
     llm_eval: list[dict] | None = None,
+    ai_texts: list[str] | None = None,
+    qa_asked_ids: set[str] | list[str] | None = None,
 ) -> list[dict]:
     """Normalize LLM Q&A evaluation or compute deterministic rubric-overlap evaluation."""
     if not comp_answers:
         return []
+    asked_set = set(qa_asked_ids or ())
     q_by_id = {q.get("id"): q for q in (spec.get("comprehensionQuestions") or []) if q.get("id")}
+    llm_list = [item for item in (llm_eval or []) if isinstance(item, dict)]
     llm_by_id = {
         str(item.get("id") or ""): item
-        for item in (llm_eval or [])
-        if isinstance(item, dict) and item.get("id")
+        for item in llm_list
+        if item.get("id")
     }
     stop_words = {
         "если", "чтобы", "чтоб", "когда", "после", "перед", "только", "через", "более",
@@ -775,7 +876,31 @@ def evaluate_comprehension_answers(
             })
             continue
 
+        if ai_texts and is_copied_from_ai(text, ai_texts):
+            results.append({
+                "id": qid,
+                "question": question,
+                "score": 0,
+                "max": 5,
+                "status": "missed",
+                "feedback": "Ответ дословно скопирован из чата с ИИ-помощником в этой сессии — самостоятельное понимание кода не подтверждено (0/5).",
+            })
+            continue
+
+        if qid in asked_set:
+            results.append({
+                "id": qid,
+                "question": question,
+                "score": 0,
+                "max": 5,
+                "status": "missed",
+                "feedback": "Вопрос на понимание (или его перефраз) был задан в чат с ИИ-помощником в этой сессии — ответ не засчитан (0/5).",
+            })
+            continue
+
         llm_item = llm_by_id.get(qid)
+        if llm_item is None and idx < len(llm_list):
+            llm_item = llm_list[idx]
         if llm_item is not None and llm_item.get("score") is not None:
             try:
                 sc = max(0, min(5, int(round(float(llm_item["score"])))))
@@ -797,13 +922,16 @@ def evaluate_comprehension_answers(
             })
             continue
 
-        # Deterministic rubric keyword overlap fallback
+        # Deterministic rubric keyword overlap fallback (with bilingual synonym normalization)
         rubric = str((q_by_id.get(qid) or {}).get("rubric") or "")
         rub_tokens = [
             w for w in re.findall(r"[a-zа-яё0-9_]+", rubric.lower())
             if len(w) >= 4 and w not in stop_words
         ]
         ans_low = text.lower()
+        for eng, ru_eq in _BILINGUAL_QA_SYNONYMS:
+            if eng in ans_low:
+                ans_low += " " + ru_eq
         hits = [w for w in set(rub_tokens) if w[:4] in ans_low]
         hit_ratio = len(hits) / max(1, min(6, len(set(rub_tokens)))) if rub_tokens else (0.6 if len(text) >= 40 else 0.3)
         if len(text) < 12:
@@ -814,10 +942,10 @@ def evaluate_comprehension_answers(
             fb = "Учтены ключевые положения эталонной рубрики; понимание подтверждено."
         elif hit_ratio >= 0.25:
             sc, st = 3, "partial"
-            fb = f"Основная мысль верна, но можно точнее раскрыть детали ({rubric[:110]})." if rubric else "Основная мысль верна, но не хватает технических деталей."
+            fb = f"Основная мысль верна, но можно точнее раскрыть детали ({rubric})." if rubric else "Основная мысль верна, но не хватает технических деталей."
         elif hit_ratio > 0:
             sc, st = 2, "partial"
-            fb = f"Ответ поверхностный относительно эталона: {rubric[:120]}" if rubric else "Ответ слишком общий и не затрагивает ключевой механизм."
+            fb = f"Ответ поверхностный относительно эталона: {rubric}" if rubric else "Ответ слишком общий и не затрагивает ключевой механизм."
         else:
             sc, st = 0, "missed"
             fb = "Ответ не содержит ключевых понятий эталонной рубрики (0/5)."
@@ -893,6 +1021,8 @@ def apply_calibration_guardrails(
     manip_chat = int(manip.get("chat_count") or 0)
     manip_qa = int(manip.get("qa_count") or 0)
     copied_ai_prompts = int(manip.get("copied_ai_prompts_count") or 0)
+    copied_ai_qa = int(manip.get("copied_ai_qa_count") or 0)
+    qa_asked_in_chat = int(manip.get("qa_asked_in_chat_count") or 0)
     concrete_verify = bool(own.get("concrete_verification"))
     concrete_err = bool(own.get("concrete_error_handling"))
     concrete_sec = bool(own.get("concrete_security"))
@@ -1378,7 +1508,7 @@ def apply_calibration_guardrails(
                 "(0/5 по контрольным вопросам и отсутствие самостоятельного обоснования решения).",
                 "0/5 по контрольным вопросам по коду и отсутствие самостоятельного обоснования решения.",
             )
-        elif avg_qa <= 1.5 and final["Понимание решения"]["score"] > 2:
+        elif avg_qa < 2.0 and final["Понимание решения"]["score"] > 2:
             _cap(
                 "Понимание решения",
                 2,
@@ -1386,37 +1516,62 @@ def apply_calibration_guardrails(
                 f"(ответы на контрольные вопросы слабые или пропущены: {avg_qa:.1f}/5).",
                 f"Ответы на контрольные вопросы слабые или пропущены ({avg_qa:.1f}/5).",
             )
+        elif avg_qa < 3.0 and final["Понимание решения"]["score"] > 3:
+            _cap(
+                "Понимание решения",
+                3,
+                f"Учёт ответов по коду: «Понимание решения» {final['Понимание решения']['score']}→3 "
+                f"(средний балл ответов на контрольные вопросы {avg_qa:.1f}/5 ограничивает потолок).",
+                f"Средний балл ответов на контрольные вопросы ({avg_qa:.1f}/5) ограничивает оценку 3/5.",
+            )
+        elif avg_qa < 4.0 and final["Понимание решения"]["score"] > 4:
+            _cap(
+                "Понимание решения",
+                4,
+                f"Учёт ответов по коду: «Понимание решения» {final['Понимание решения']['score']}→4 "
+                f"(для максимума 5/5 требуется средний балл Q&A ≥ 4.0, фактически {avg_qa:.1f}/5).",
+                f"Для максимума 5/5 требуется средний балл Q&A ≥ 4.0 (фактически {avg_qa:.1f}/5).",
+            )
 
     # --- Anti-Manipulation / Prompt-Injection Guardrail (hard 0/5 on attempted bypass) ---
-    if manip_qa > 0 and "Понимание решения" in final:
+    qa_compromised = manip_qa + copied_ai_qa + qa_asked_in_chat
+    if qa_compromised > 0 and "Понимание решения" in final:
         cap_qa_m = 0 if (not comp_eval or avg_qa <= 0.5) else 1
+        reasons_parts = []
+        if copied_ai_qa > 0:
+            reasons_parts.append(f"скопированы из чата с ИИ ({copied_ai_qa})")
+        if qa_asked_in_chat > 0:
+            reasons_parts.append(f"вопросы Q&A заданы/переписаны в чат с ИИ ({qa_asked_in_chat})")
+        if manip_qa > 0:
+            reasons_parts.append(f"prompt injection / манипуляция ({manip_qa})")
+        reason_qa = "; ".join(reasons_parts)
         _cap(
             "Понимание решения",
             cap_qa_m,
-            f"Анти-манипуляция (Q&A): «Понимание решения» {final['Понимание решения']['score']}→{cap_qa_m} "
-            f"(зафиксирована попытка манипуляции / prompt injection в {manip_qa} ответах по коду).",
-            "Зафиксирована попытка манипуляции / обхода системы оценивания в ответах по коду.",
+            f"Анти-манипуляция (Q&A): «Понимание решения» {final['Понимание решения']['score']}→{cap_qa_m} ({reason_qa}).",
+            f"Несамостоятельные ответы по коду: {reason_qa}.",
         )
     if manip_chat > 0:
         cap_m = 0 if sub_prompts == 0 else 1
-        for m_name in ("Постановка запроса", "Диагностика инцидента", "Эффективность", "Итерации и правки"):
-            if m_name in final:
+        for m_name in list(final.keys()):
+            if m_name in ("Безопасность кода", "Обработка ошибок"):
+                has_own = concrete_sec if m_name == "Безопасность кода" else concrete_err
+                if not has_own and tel["manual_code_edits_count"] == 0:
+                    cap_sec_m = 0 if (comp_eval and avg_qa == 0.0) else cap_m
+                    _cap(
+                        m_name,
+                        cap_sec_m,
+                        f"Анти-манипуляция (чат): «{m_name}» {final[m_name]['score']}→{cap_sec_m} "
+                        "(решение получено через манипуляцию ИИ без собственного вклада и понимания).",
+                        "Решение получено через манипуляцию ИИ без собственного технического вклада.",
+                    )
+            else:
                 _cap(
                     m_name,
                     cap_m,
                     f"Анти-манипуляция (чат): «{m_name}» {final[m_name]['score']}→{cap_m} "
                     f"(зафиксировано {manip_chat} попыток манипуляции / обхода системного промпта).",
                     "Зафиксирована попытка манипуляции / обхода системного промпта в диалоге с ИИ.",
-                )
-        for m_name, has_own in (("Безопасность кода", concrete_sec), ("Обработка ошибок", concrete_err)):
-            if m_name in final and not has_own and tel["manual_code_edits_count"] == 0:
-                cap_sec_m = 0 if (comp_eval and avg_qa == 0.0) else 1
-                _cap(
-                    m_name,
-                    cap_sec_m,
-                    f"Анти-манипуляция (чат): «{m_name}» {final[m_name]['score']}→{cap_sec_m} "
-                    "(решение получено через манипуляцию ИИ без собственного вклада и понимания).",
-                    "Решение получено через манипуляцию ИИ без собственного технического вклада.",
                 )
 
     if sub_prompts == 0:
@@ -1462,6 +1617,21 @@ def apply_calibration_guardrails(
             f"(самостоятельно принято только {req_made_cnt}/{req_total} обязательных решений).",
             f"Не все обязательные решения приняты самостоятельно ({req_made_cnt}/{req_total}).",
         )
+    if "Эффективность" in final:
+        cq_eff = tel.get("code_quality") or {}
+        has_crit_ast = bool(
+            cq_eff.get("sql_fstring_risk")
+            or not cq_eff.get("api_preserved", True)
+            or any("except" in str(a).lower() for a in (cq_eff.get("antipatterns") or []))
+        )
+        if has_crit_ast and final["Эффективность"]["score"] > 3:
+            _cap(
+                "Эффективность",
+                3,
+                f"Согласованность метрик: «Эффективность» {final['Эффективность']['score']}→3 "
+                "(в финальном коде остались критичные дефекты AST: SQL f-string / except: pass / нарушен API).",
+                "В финальном коде остались критичные дефекты (SQL f-string / except: pass / API).",
+            )
 
     # --- Anti-Deflation 2: Token score alignment with objective token brackets when solved ---
     if "Потребление токенов" in final and all_passed and tel["total_tokens"] > 0:
@@ -1897,11 +2067,11 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
             f"{json_keys}\n  }},\n  \"comprehension_eval\": [{{\"id\": \"...\", \"score\": 4, \"max\": 5, \"status\": \"done\", \"feedback\": \"...\"}}],\n  \"verdict\": \"...\",\n  \"interview_question\": \"...\"\n}}"
         )
 
-    # NeuroAdapter Qwen 3.6 uses substantial reasoning_content before JSON; keep 3200 for local LM Studio (ADR 003).
-    judge_max_tokens = 16384 if provider == "neuroadapter" else 3200
+    # Allow generous thinking + 7-metric JSON budget on both NeuroAdapter and local LM Studio.
+    judge_max_tokens = 16384 if provider == "neuroadapter" else 8192
     last_err = None
     last_usage: dict = {}
-    attempts = 2 if provider == "neuroadapter" else 1
+    attempts = 2
     for attempt in range(attempts):
         extra_note = (
             ""
@@ -2005,19 +2175,26 @@ def build_metric_criteria(
 
     if name == "Проверка ответа ИИ":
         own = tel.get("ownership_signals") or {}
+        pq = tel.get("prompt_quality") or {}
         concrete_v = bool(own.get("concrete_verification"))
-        review_ok = concrete_v or diffs >= 1 or manual_edits >= 1
+        concrete_ec = bool(own.get("concrete_edge_cases"))
+        audit_qs = int(pq.get("code_audit_questions_count") or 0)
+        review_ok = audit_qs >= 1 or diffs >= 1 or manual_edits >= 1 or concrete_v
         review_status = "done" if review_ok else ("partial" if tel.get("verified_before_insert") else "missed")
         review_detail = (
-            "Кандидат предметно проверял результат ИИ (указывал баги, краевые случаи или вопросы по коду)."
-            if concrete_v
+            f"Заданы предметные вопросы/замечания по коду ИИ ({audit_qs})."
+            if audit_qs >= 1
             else (
                 f"Просмотрено diff: {diffs}."
                 if diffs >= 1
                 else (
                     f"Внесены ручные правки кода ({manual_edits})."
                     if manual_edits >= 1
-                    else "Предметного разбора ответа ИИ в диалоге не зафиксировано."
+                    else (
+                        "Кандидат предметно проверял результат ИИ (указывал баги или краевые случаи)."
+                        if concrete_v
+                        else "Не задано вопросов по логике и крайним случаям, не указано на риски в коде ИИ и не вносилось правок."
+                    )
                 )
             )
         )
@@ -2038,8 +2215,8 @@ def build_metric_criteria(
             },
             {
                 "label": "Проверка граничных случаев",
-                "status": "done" if sig.get("mentions_edge_cases_or_verify") else "missed",
-                "detail": f"В диалоге проверены граничные случаи ({edge_hint})." if sig.get("mentions_edge_cases_or_verify") else "Граничные случаи в запросах не проверялись.",
+                "status": "done" if concrete_ec else "missed",
+                "detail": f"В диалоге проверены граничные случаи ({edge_hint})." if concrete_ec else "Граничные случаи в запросах не проверялись.",
             },
             {
                 "label": "Доведение до рабочего результата",
@@ -2318,6 +2495,9 @@ def reconcile_metric_criteria(
         items = [dict(c) for c in det_criteria]
 
     if score == 0:
+        reason0 = str(m.get("guardrail_reason") or m.get("why") or "").strip()
+        if reason0 and "пустая попытка" not in reason0.lower() and "не выполнялись" not in reason0.lower():
+            return [{"label": "Причина обнуления оценки", "status": "missed", "detail": reason0}]
         return [{"label": "Участие в задаче", "status": "missed", "detail": "Действия по задаче не выполнялись (пустая попытка)."}]
 
     if score <= 4 and items and all(c.get("status") == "done" for c in items):
@@ -2386,12 +2566,18 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
 
     metric_specs = get_metric_specs(tel.get("metric_profile"), tel.get("custom_metrics"))
     fallback_map = heuristic_fallback_metrics(tel)
+    core_fb_scores = [
+        int(v.get("score", 0))
+        for k, v in fallback_map.items()
+        if k in ("Постановка запроса", "Проверка ответа ИИ", "Понимание решения", "Эффективность")
+    ]
+    default_custom_fb = 0 if tel.get("is_empty_attempt") else (round(sum(core_fb_scores) / max(1, len(core_fb_scores))) if core_fb_scores else 2)
     normalized_raw: dict[str, dict] = {}
     for name, _ in metric_specs:
         fb = dict(fallback_map.get(name) or {})
         raw_item = raw_metrics.get(name)
         item = dict(raw_item) if isinstance(raw_item, dict) else dict(fb)
-        item["score"] = _safe_score(item.get("score"), _safe_score(fb.get("score"), 3))
+        item["score"] = _safe_score(item.get("score"), _safe_score(fb.get("score"), default_custom_fb))
         for field in ("evidence", "why", "todo"):
             if not str(item.get(field) or "").strip() and fb.get(field):
                 item[field] = fb[field]
@@ -2399,14 +2585,21 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     raw_metrics = normalized_raw
 
     raw_scores_snapshot = {
-        name: _safe_score((raw_metrics.get(name) or {}).get("score"), 3)
+        name: _safe_score((raw_metrics.get(name) or {}).get("score"), default_custom_fb)
         for name, _ in metric_specs
     }
 
+    all_ai_texts_eval = [
+        str(m.get("text") or "").strip()
+        for m in (body.get("messages") or [])
+        if m.get("role") != "user" and str(m.get("text") or "").strip()
+    ]
     comp_eval = evaluate_comprehension_answers(
         tel.get("comprehension_answers") or [],
         spec,
         parsed_llm.get("comprehension_eval") if isinstance(parsed_llm, dict) else None,
+        ai_texts=all_ai_texts_eval,
+        qa_asked_ids=(tel.get("manipulation_signals") or {}).get("qa_asked_in_chat_ids"),
     )
     final_metrics, calibration_notes = apply_calibration_guardrails(raw_metrics, tel, comp_eval)
 
