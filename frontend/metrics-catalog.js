@@ -1294,6 +1294,164 @@ window.__METRICS_CATALOG__ = {
         "Подсказка 3. Замените случайный сплит и R² на временную walk-forward валидацию (train_max_date < val_min_date) с WAPE и асимметричным бизнес-лоссом, добавьте cold-start по категории и округление до min_order_qty."
       ]
     },
+    tieredHintsByTask: {
+      orders_dedupe: [
+        {
+          id: "od_l1",
+          level: 1,
+          title: "Наводка · куда смотреть",
+          penalty: 4,
+          impact: "−4 б. к итогу · Эффективность ≤ 4/5",
+          text: "Посмотрите, как формируется ключ дедупликации в `orders/dedupe.py` — сейчас сравнивается полная строка `created_at` с точностью до секунд."
+        },
+        {
+          id: "od_l2",
+          level: 2,
+          title: "Точечная · по багу в коде",
+          penalty: 10,
+          impact: "−10 б. к итогу · Эффективность / Граничные случаи ≤ 3/5",
+          text: "Нормализуйте `created_at` до минуты (`[:16]` или через `datetime.fromisoformat`), проверяйте `None`/пустой список и границу `12:04:59Z` vs `12:05:00Z`."
+        },
+        {
+          id: "od_l3",
+          level: 3,
+          title: "Архитектурная · схема решения",
+          penalty: 22,
+          impact: "−22 б. к итогу · Постановка / Эффективность ≤ 2/5",
+          text: "Вынесите нормализацию ключа `(user_id, sku, created_at[:16])` в хелпер `_order_key`, итерируйтесь один раз за O(n) с `seen = set()`, добавляя первый заказ в новый список без мутации входного `orders`."
+        }
+      ],
+      django_prod_500: [
+        {
+          id: "dj_l1",
+          level: 1,
+          title: "Наводка · куда смотреть",
+          penalty: 4,
+          impact: "−4 б. к итогу · Эффективность ≤ 4/5",
+          text: "Откройте `logs/postgres_prod.log`, `logs/django_app.log` и `billing/migrations/0014_add_status_reason.py` — там видны все 3 причины продакшен-сбоя."
+        },
+        {
+          id: "dj_l2",
+          level: 2,
+          title: "Точечная · по багу в коде",
+          penalty: 10,
+          impact: "−10 б. к итогу · Диагностика / Ошибки / Эффективность ≤ 3/5",
+          text: "В `billing/views.py`: 1) `WHERE` использует f-строки (SQLi и падение на `O'Reilly`) и `AND ... OR is_archived = 0` без скобок; 2) `SUM()` на пустом тенанте возвращает `None` + `ZeroDivisionError`."
+        },
+        {
+          id: "dj_l3",
+          level: 3,
+          title: "Архитектурная · схема решения",
+          penalty: 22,
+          impact: "−22 б. к итогу · Постановка / Диагностика / Эффективность ≤ 2/5",
+          text: "1) Проверяйте наличие `status_reason` через `get_table_columns(conn, 'billing_invoice')` (условно выбирая `status_reason` или `NULL`); 2) перепишите все запросы на параметризацию `?` с `\" AND \".join(where)` и явным `is_archived = 0`; 3) валидируйте пустой `tenant_id` → 400, используйте `COALESCE(SUM(amount_cents), 0)` и проверку `invoice_count > 0`."
+        }
+      ],
+      wallet_concurrency: [
+        {
+          id: "wc_l1",
+          level: 1,
+          title: "Наводка · куда смотреть",
+          penalty: 4,
+          impact: "−4 б. к итогу · Эффективность ≤ 4/5",
+          text: "Откройте `logs/wallet_prod.log` и `wallet/models.py`: обратите внимание на `DeadlockError`, `NegativeBalanceAlert`, `DuplicateChargeAlert` и методы `transaction.atomic()` / `select_for_update()`."
+        },
+        {
+          id: "wc_l2",
+          level: 2,
+          title: "Точечная · по багу в коде",
+          penalty: 10,
+          impact: "−10 б. к итогу · Диагностика / Ошибки / Эффективность ≤ 3/5",
+          text: "В `wallet/operations.py`: списания идут без `select_for_update()`, при `transfer` кошельки блокируются в разном порядке (`A→B` vs `B→A`), `float` даёт дрейф, а `except: pass` оставляет `Transaction` в `pending`."
+        },
+        {
+          id: "wc_l3",
+          level: 3,
+          title: "Архитектурная · схема решения",
+          penalty: 22,
+          impact: "−22 б. к итогу · Постановка / Диагностика / Эффективность ≤ 2/5",
+          text: "1) Валидируйте `Decimal` (>0, не NaN/Inf, не self-transfer) до транзакции; 2) оборачивайте всё в `transaction.atomic()` + `select_for_update()` с сортировкой `sorted([user_id, target_user_id])` для `transfer`; 3) проверяйте `IdempotencyRecord` по fingerprint (replay или `409 Conflict`); 4) пишите `LedgerEntry` и реализуйте `hold/capture/release` через `held_amount` и `available_balance = balance - held_amount`."
+        }
+      ],
+      ml_leakage_cv: [
+        {
+          id: "ml_l1",
+          level: 1,
+          title: "Наводка · куда смотреть",
+          penalty: 4,
+          impact: "−4 б. к итогу · Эффективность ≤ 4/5",
+          text: "Проверьте в `ml/validation.py` список признаков, порядок `fit` скейлера/кодировщика и способ разбиения на фолды."
+        },
+        {
+          id: "ml_l2",
+          level: 2,
+          title: "Точечная · по багу в коде",
+          penalty: 10,
+          impact: "−10 б. к итогу · Работа с данными / Граничные случаи / Эффективность ≤ 3/5",
+          text: "Признак `post_churn_refund` утекает из будущего, `StandardScaler` и Target Encoding обучаются глобально до сплита, а разбиение случайное вместо временного."
+        },
+        {
+          id: "ml_l3",
+          level: 3,
+          title: "Архитектурная · схема решения",
+          penalty: 22,
+          impact: "−22 б. к итогу · Постановка / Работа с данными / Эффективность ≤ 2/5",
+          text: "Удалите `post_churn_refund`, отсортируйте записи по `event_date`, сделайте expanding-window CV (`train_max_date < val_min_date`), обучайте mean/std и target encoding строго внутри `train_rows` с fallback на глобальный prior train для новых `plan` и защитой от `std == 0`."
+        }
+      ],
+      demand_forecast: [
+        {
+          id: "df_l1",
+          level: 1,
+          title: "Наводка · куда смотреть",
+          penalty: 4,
+          impact: "−4 б. к итогу · Эффективность ≤ 4/5",
+          text: "Изучите `logs/inventory_audit.log` и `analytics/features.py`: там зафиксированы причины пустых полок, пост-промо перепрогноза и разрыва между `R² = 0.92` и продакшен-WAPE."
+        },
+        {
+          id: "df_l2",
+          level: 2,
+          title: "Точечная · по багу в коде",
+          penalty: 10,
+          impact: "−10 б. к итогу · Работа с данными / Граничные случаи / Эффективность ≤ 3/5",
+          text: "В `analytics/demand_forecast.py`: 1) нули в дни `is_stockout`/`stock_on_hand==0` занижают средний спрос; 2) 14-дневное среднее захватывает промо-пики; 3) `random.shuffle` и `R²` скрывают утечку и асимметрию потерь."
+        },
+        {
+          id: "df_l3",
+          level: 3,
+          title: "Архитектурная · схема решения",
+          penalty: 22,
+          impact: "−22 б. к итогу · Постановка / Работа с данными / Эффективность ≤ 2/5",
+          text: "1) Исключайте/импутируйте stockout-дни; 2) разделите чистый non-promo baseline (медиана) и множитель `promo_lift` + пост-промо спад (`days_since_last_promo`); 3) замените random split и `R²` на temporal walk-forward CV (`train_max_date < val_min_date`) с `compute_wape` и `compute_asymmetric_loss` (`unit_margin` vs хранение); 4) добавьте иерархический cold-start (`store+sku → sku → category → global`), `round_to_moq` и не мутируйте `stores_df`."
+        }
+      ],
+      data_cleaning: [
+        {
+          id: "dc_l1",
+          level: 1,
+          title: "Наводка · куда смотреть",
+          penalty: 4,
+          impact: "−4 б. к итогу · Эффективность ≤ 4/5",
+          text: "Проверьте порядок этапов очистки в `analytics/cleaner.py` и инвариант `rows_in == rows_out + dropped_total`."
+        },
+        {
+          id: "dc_l2",
+          level: 2,
+          title: "Точечная · по багу в коде",
+          penalty: 10,
+          impact: "−10 б. к итогу · Работа с данными / Граничные случаи / Эффективность ≤ 3/5",
+          text: "Парсинг сумм должен обрабатывать пробелы/NBSP, запятые и валюты (`₽`, `$`, `RUB`), даты — отсеивать несуществующие (`2026-02-30`) и `> as_of_date`, а выбросы IQR считаются после дедупликации."
+        },
+        {
+          id: "dc_l3",
+          level: 3,
+          title: "Архитектурная · схема решения",
+          penalty: 22,
+          impact: "−22 б. к итогу · Постановка / Работа с данными / Эффективность ≤ 2/5",
+          text: "Реализуйте пайплайн строго в порядке: валидация `tx_id`/`amount`/`tx_date` (без мутации входа) → дедупликация по `tx_id` → фильтрация верхних выбросов `Q3 + 1.5*IQR` (при `len >= 4`) → агрегаты `count/revenue/mean/median/p95` по нормализованному `segment` и точный `dq_report`."
+        }
+      ]
+    },
     files: [
       {
         name: "orders/dedupe.py",

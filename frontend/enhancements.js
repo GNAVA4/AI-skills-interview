@@ -127,6 +127,8 @@
           wsLog: state.wsLog || [],
           wsRuns: state.wsRuns || 0,
           wsTokens: state.wsTokens || { input: 0, output: 0 },
+          wsHintsTaken: Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken : [],
+          wsStuckDismissed: Boolean(state.wsStuckDismissed),
           wsLastTestResult: state.wsLastTestResult || null,
           wsLastEvaluation: state.wsLastEvaluation || null
         };
@@ -141,6 +143,8 @@
       state.wsLog = saved ? (saved.wsLog || []) : [];
       state.wsRuns = saved ? (saved.wsRuns || 0) : 0;
       state.wsTokens = saved ? (saved.wsTokens || { input: 0, output: 0 }) : { input: 0, output: 0 };
+      state.wsHintsTaken = saved && Array.isArray(saved.wsHintsTaken) ? saved.wsHintsTaken : [];
+      state.wsStuckDismissed = saved ? Boolean(saved.wsStuckDismissed) : false;
       state.wsLastTestResult = saved ? (saved.wsLastTestResult || null) : null;
       state.wsLastEvaluation = saved ? (saved.wsLastEvaluation || null) : null;
       // Prevent switching from interview back to training from restoring a stale task
@@ -286,6 +290,8 @@
     wsRuns: 0,
     wsTokens: { input: 0, output: 0 },
     wsHintIdx: 1,
+    wsHintsTaken: [],
+    wsStuckDismissed: false,
     wsActiveTab: "tests",
     wsActiveFile: 0,
     wsOpenFolders: {},
@@ -1110,6 +1116,8 @@
           runs: state.wsRuns,
           tokens: state.wsTokens,
           hintIdx: state.wsHintIdx,
+          sessionMode: state.wsSessionMode === "interview" ? "interview" : "training",
+          hintsTaken: state.wsSessionMode === "interview" ? [] : (Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken : []),
           agentMode: state.wsAgentMode,
           verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
           manualReviewed: state.wsManualReviewed,
@@ -3488,6 +3496,118 @@
     };
     document.addEventListener("visibilitychange", heartbeatVisHandler);
 
+    // Adaptive Tiered Hints (L1/L2/L3) — STRICTLY training mode only (disabled in interview mode!)
+    function getTaskTieredHints() {
+      const tid = state.wsTaskId || "orders_dedupe";
+      return (CAT.workspace && CAT.workspace.tieredHintsByTask && CAT.workspace.tieredHintsByTask[tid])
+        || (CAT.workspace && CAT.workspace.tieredHintsByTask && CAT.workspace.tieredHintsByTask.orders_dedupe)
+        || [];
+    }
+
+    function isCandidateStuck() {
+      if (isInterview || state.wsStuckDismissed) return false;
+      const taken = Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken : [];
+      const allHints = getTaskTieredHints();
+      if (taken.length >= allHints.length) return false;
+      const msgs = Array.isArray(state.wsMessages) ? state.wsMessages : [];
+      let trailingGated = 0;
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === "user") continue;
+        if (msgs[i].gated) trailingGated++;
+        else break;
+      }
+      if (trailingGated >= 2) return true;
+      const lastT = state.wsLastTestResult;
+      if ((state.wsRuns || 0) >= 2 && lastT && !lastT.allPassed && msgs.filter((m) => m.role === "user").length >= 2) {
+        return true;
+      }
+      return false;
+    }
+
+    function openTieredHintModal() {
+      if (isInterview) return;
+      const allHints = getTaskTieredHints();
+      if (!Array.isArray(state.wsHintsTaken)) state.wsHintsTaken = [];
+      const takenIds = new Set(state.wsHintsTaken.map((h) => h.id));
+      const totalPen = Math.min(45, state.wsHintsTaken.reduce((acc, h) => acc + (Number(h.penalty) || 0), 0));
+
+      const overlay = document.createElement("div");
+      overlay.className = "cq-modal-backdrop";
+      overlay.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.56);display:flex;align-items:center;justify-content:center;padding:16px;";
+      const cardsHtml = allHints.map((h) => {
+        const opened = takenIds.has(h.id);
+        const lvlColor = h.level === 1 ? "#2563eb" : h.level === 2 ? "#d97706" : "#dc2626";
+        return `
+          <div style="border:1px solid var(--t-border-default);border-radius:10px;padding:12px 14px;background:var(--t-bg-raised);display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:${lvlColor}18;color:${lvlColor};">L${h.level}</span>
+                <strong style="font-size:13.5px;color:var(--t-text-primary);">${escapeHtml(h.title)}</strong>
+              </div>
+              <span style="font-size:12px;color:var(--t-text-muted);">${escapeHtml(h.impact)}</span>
+            </div>
+            ${opened
+              ? `<div style="font-size:13px;line-height:1.5;color:var(--t-text-primary);background:var(--t-bg-sheet);padding:10px 12px;border-radius:8px;border:1px solid var(--t-border-rule);">${fmtChatText(h.text)}</div>`
+              : `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                  <span style="font-size:12.5px;color:var(--t-text-muted);">Подсказка скрыта. При открытии штраф зафиксируется в отчёте.</span>
+                  <button type="button" class="ws-cc-pill" data-unlock-hint="${escapeHtml(h.id)}" style="border-color:${lvlColor};color:${lvlColor};font-weight:600;white-space:nowrap;">Открыть за −${h.penalty} б.</button>
+                </div>`
+            }
+          </div>`;
+      }).join("");
+
+      overlay.innerHTML = `
+        <div role="dialog" aria-modal="true" style="width:100%;max-width:580px;max-height:85vh;overflow:auto;background:var(--t-bg-sheet);border:1px solid var(--t-border-default);border-radius:14px;padding:20px 22px;box-shadow:0 20px 50px rgba(0,0,0,0.28);display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <div>
+              <h3 style="margin:0;font-size:17px;font-weight:600;color:var(--t-text-primary);">Адаптивные подсказки (тренировка)</h3>
+              <div style="font-size:12.5px;color:var(--t-text-muted);margin-top:3px;">
+                Выберите уровень помощи. Чем сильнее подсказка, тем выше штраф — в режиме собеседования подсказки отключены.
+                ${totalPen > 0 ? ` <strong>Текущий штраф: −${totalPen} б.</strong>` : ""}
+              </div>
+            </div>
+            <button type="button" data-close-hint-modal style="border:none;background:transparent;color:var(--t-text-muted);font-size:20px;cursor:pointer;padding:4px 8px;">×</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;">${cardsHtml}</div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" data-close-hint-modal class="ws-cc-pill" style="padding:6px 14px;">Закрыть</button>
+          </div>
+        </div>
+      `;
+      const closeModal = () => overlay.remove();
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) closeModal();
+      });
+      overlay.querySelectorAll("[data-close-hint-modal]").forEach((b) => b.addEventListener("click", closeModal));
+      overlay.querySelectorAll("[data-unlock-hint]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const hid = btn.getAttribute("data-unlock-hint");
+          const h = allHints.find((x) => x.id === hid);
+          if (!h) return;
+          if (!state.wsHintsTaken.some((x) => x.id === h.id)) {
+            state.wsHintsTaken.push({ id: h.id, level: h.level, title: h.title, text: h.text, penalty: h.penalty });
+            state.wsMessages.push({
+              time: nowHHMM(),
+              role: "ai",
+              text: h.text,
+              badge: { kind: "warn", text: `💡 Подсказка L${h.level} (${h.title} · −${h.penalty} б.)` },
+              source: "Адаптивная подсказка"
+            });
+            persistState();
+            renderChat();
+            renderComposer();
+            if (typeof refreshCondPanel === "function") refreshCondPanel();
+            showToast(`Открыта подсказка L${h.level} (−${h.penalty} б.)`);
+          }
+          closeModal();
+          openTieredHintModal();
+        });
+      });
+      document.body.appendChild(overlay);
+    }
+
+    let refreshCondPanel = null;
+
     // 4a. Clean Chat Header + Claude/Codex-style Composer Box at bottom of Chat!
     function fmtTokensTotal() {
       const t = state.wsTokens || { input: 2610, output: 1230 };
@@ -3571,10 +3691,28 @@
       const ringOffset = ringC * (1 - ctx.pct / 100);
       const ringStateCls = ctx.pct >= 90 ? "is-crit" : ctx.pct >= 70 ? "is-warn" : "";
 
+      const stuckBannerHtml = !isInterview && isCandidateStuck()
+        ? `<div id="ws-stuck-banner" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;margin-bottom:8px;border-radius:10px;border:1px solid #f59e0b66;background:#f59e0b14;font-size:12.5px;color:var(--t-text-primary);flex-wrap:wrap;">
+            <span>Кажется, задача застопорилась. Взять уровневую подсказку? <span style="color:var(--t-text-muted);">(L1 −4, L2 −10, L3 −22 б.)</span></span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="ws-cc-pill" id="ws-stuck-open-hint" style="border-color:#d97706;color:#b45309;font-weight:600;">Выбрать подсказку</button>
+              <button type="button" class="ws-cc-pill" id="ws-stuck-dismiss">Разберусь сам</button>
+            </div>
+          </div>`
+        : "";
+      const takenCnt = !isInterview && Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken.length : 0;
+      const hintBtnHtml = !isInterview
+        ? `<button type="button" class="ws-cc-pill" id="ws-tiered-hint-btn" title="Адаптивные подсказки (только в тренировке; влияют на балл)">
+            <span>💡</span>
+            <span>${takenCnt > 0 ? `Подсказки (${takenCnt})` : "Подсказка"}</span>
+          </button>`
+        : "";
+
       inputArea.innerHTML = "";
       const shell = document.createElement("div");
       shell.className = "ws-composer-shell";
       shell.innerHTML = `
+        ${stuckBannerHtml}
         <div class="ws-composer-card">
           <textarea class="ws-composer-ta" rows="3" placeholder="Что нужно сделать в проекте… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
           <div class="ws-composer-foot">
@@ -3600,6 +3738,7 @@
                 <span>${isLive ? escapeHtml(cfg.model) + " · " + provTag : "Qwen 3.6 · заглушка"}</span>
                 <span style="opacity:0.6;">▾</span>
               </button>
+              ${hintBtnHtml}
             </div>
             <div class="ws-composer-right">
               <div class="ws-ctx-wrap">
@@ -3659,6 +3798,29 @@
       ta.addEventListener("input", syncTaHeight);
       const menu = shell.querySelector("#ws-mode-menu");
       const trigger = shell.querySelector("#ws-mode-trigger");
+      const hintBtn = shell.querySelector("#ws-tiered-hint-btn");
+      if (hintBtn) {
+        hintBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openTieredHintModal();
+        });
+      }
+      const stuckOpenBtn = shell.querySelector("#ws-stuck-open-hint");
+      if (stuckOpenBtn) {
+        stuckOpenBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openTieredHintModal();
+        });
+      }
+      const stuckDismissBtn = shell.querySelector("#ws-stuck-dismiss");
+      if (stuckDismissBtn) {
+        stuckDismissBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.wsStuckDismissed = true;
+          persistState();
+          renderComposer();
+        });
+      }
 
       trigger.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -4702,14 +4864,24 @@
               </details>`
             : "";
 
-          const hintsSectionHtml = guidedStep
+          const takenHints = !isInterview && Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken : [];
+          const tieredTakenHtml = takenHints
+            .map(
+              (h) => `
+              <div class="ws-hint-card">
+                <span class="ws-hint-badge">L${h.level} · −${h.penalty} б.</span>
+                <div class="ws-hint-text">${escapeHtml(h.text)}</div>
+              </div>`
+            )
+            .join("");
+          const hintsSectionHtml = !isInterview
             ? `<div class="ws-hints-section">
-                ${hintsHtml}
-                <button class="ws-hint-btn" id="ws-open-hint-btn" ${left === 0 ? "disabled" : ""}>
-                  ${left > 0 ? `Открыть подсказку · осталось ${left}` : "✓ Все 3 подсказки открыты"}
+                ${tieredTakenHtml}
+                <button type="button" class="ws-hint-btn" id="ws-open-hint-btn">
+                  ${takenHints.length > 0 ? `Подсказки (открыто ${takenHints.length}/3)` : "💡 Запросить подсказку (L1–L3)"}
                 </button>
               </div>
-              <div class="ws-hint-foot">Подсказки в обучении помогают пошагово разобрать подход к задаче.</div>`
+              <div class="ws-hint-foot">В тренировке подсказки открываются по желанию и снижают балл по уровню (L1 −4, L2 −10, L3 −22 б.). В собеседовании отключены.</div>`
             : "";
 
           const taskMeta = state.wsTaskMeta && state.wsTaskMeta.taskId === curTaskId ? state.wsTaskMeta : null;
@@ -4747,24 +4919,22 @@
             });
           }
           const btn = bodyCond.querySelector("#ws-open-hint-btn");
-          if (btn && left > 0) {
+          if (btn && !isInterview) {
             btn.addEventListener("click", (e) => {
               e.stopPropagation();
-              state.wsHintIdx = shownCount + 1;
-              state.wsDirty = true;
-              persistState();
-              renderConditionAndHints();
-              condPanel.scrollTo({ top: condPanel.scrollHeight, behavior: "smooth" });
-              showToast(`Открыта подсказка ${state.wsHintIdx} из ${total}`);
+              openTieredHintModal();
             });
           }
+          refreshCondPanel = renderConditionAndHints;
         };
 
         const wsTitleEl = Array.from(root.querySelectorAll(".ws-topbar .ft")).find((t) =>
           t.textContent.includes("Сервис заказов: дедупликация") ||
           t.textContent.includes("Утечка признаков") ||
           t.textContent.includes("Очистка датасета") ||
-          t.textContent.includes("Прод упал с 500")
+          t.textContent.includes("Прод упал с 500") ||
+          t.textContent.includes("Гонки и утечки") ||
+          t.textContent.includes("Прогноз спроса")
         );
         function syncWorkspaceTopbarTitle(customTitle) {
           if (wsTitleEl) {
@@ -5734,12 +5904,13 @@
     const cw = typeof report.codeWeight === "number" ? report.codeWeight : 5;
     const sw = typeof report.skillWeightPct === "number" ? report.skillWeightPct : 100 - cw;
     const pen = typeof report.codePenalty === "number" ? report.codePenalty : 0;
+    const hintPen = typeof report.hintPenalty === "number" ? report.hintPenalty : 0;
     const skillPart = fmtNum((skillPct * sw) / 100);
     const testPart =
       typeof report.codePts === "number"
         ? fmtNum(report.codePts)
         : fmtNum((testPct * cw) / 100);
-    const score = typeof report.score === "number" ? report.score : Math.max(0, Math.min(100, Math.round((skillPct * sw) / 100 + (testPct * cw) / 100) - pen));
+    const score = typeof report.score === "number" ? report.score : Math.max(0, Math.min(100, Math.round((skillPct * sw) / 100 + (testPct * cw) / 100) - pen - hintPen));
 
     modalEl.style.cssText = "position:relative;left:auto;top:auto;width:auto;height:auto;background:transparent;border:none;box-shadow:none;";
     modalEl.innerHTML = `
@@ -5774,7 +5945,7 @@
           </tbody>
         </table>
         <div class="sc-formula">
-          <span>${skillPct} × ${sw}% + ${testPct} × ${cw}%${pen > 0 ? ` − ${pen} (штраф)` : ""} = ${skillPart} + ${testPart}${pen > 0 ? ` − ${pen}` : ""}</span>
+          <span>${skillPct} × ${sw}% + ${testPct} × ${cw}%${pen > 0 ? ` − ${pen} (штраф)` : ""}${hintPen > 0 ? ` − ${hintPen} (подсказки)` : ""} = ${skillPart} + ${testPart}${pen > 0 ? ` − ${pen}` : ""}${hintPen > 0 ? ` − ${hintPen}` : ""}</span>
           <span class="sc-formula-total">= ${score}</span>
         </div>
         <p class="sc-note">Баллы навыка = оценка ÷ 5 × вес. Навыки дают ${sw}% итога, поведение кода и тесты — ${cw}%.</p>
@@ -5804,6 +5975,8 @@
         runs: state.wsRuns || 0,
         tokens: state.wsTokens || { input: 0, output: 0 },
         hintIdx: state.wsHintIdx || 1,
+        sessionMode: "training",
+        hintsTaken: Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken : [],
         agentMode: state.wsAgentMode || "approve",
         verifiedBeforeInsert: Boolean(state.wsVerifiedBeforeInsert),
         manualReviewed: Boolean(state.wsManualReviewed),
@@ -7020,6 +7193,8 @@
           runs: state.wsRuns,
           tokens: state.wsTokens,
           hintIdx: state.wsHintIdx,
+          sessionMode: state.wsSessionMode === "interview" ? "interview" : "training",
+          hintsTaken: state.wsSessionMode === "interview" ? [] : (Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken : []),
           agentMode: state.wsAgentMode,
           verifiedBeforeInsert: state.wsVerifiedBeforeInsert,
           manualReviewed: state.wsManualReviewed,
@@ -7798,7 +7973,7 @@
           <p class="td-guest-login">Уже есть аккаунт? <button type="button" data-td-nav="1:1424">Войти</button></p>
           <div class="td-facts">
             <div class="td-fact"><span class="td-fact-k">Таймер</span><span class="td-fact-v">Нет</span></div>
-            <div class="td-fact"><span class="td-fact-k">Подсказки</span><span class="td-fact-v">3, без штрафа</span></div>
+            <div class="td-fact"><span class="td-fact-k">Подсказки</span><span class="td-fact-v">Адаптивные (L1–L3)</span></div>
             <div class="td-fact"><span class="td-fact-k">Сложность</span><span class="td-fact-v">${escapeHtml((task && task.difficulty) || info.difficulty || "Средняя")}</span></div>
           </div>
         </div>`
@@ -7813,7 +7988,7 @@
           <p class="td-hint-note">С наставником: подсказки по шагам - запрос, проверка ответа ИИ и тесты в чате.</p>
           <div class="td-facts">
             <div class="td-fact"><span class="td-fact-k">Таймер</span><span class="td-fact-v">Нет</span></div>
-            <div class="td-fact"><span class="td-fact-k">Подсказки</span><span class="td-fact-v">3, без штрафа</span></div>
+            <div class="td-fact"><span class="td-fact-k">Подсказки</span><span class="td-fact-v">Адаптивные (L1–L3)</span></div>
             <div class="td-fact"><span class="td-fact-k">Сложность</span><span class="td-fact-v">${escapeHtml((task && task.difficulty) || info.difficulty || "Средняя")}</span></div>
           </div>
         </div>`;

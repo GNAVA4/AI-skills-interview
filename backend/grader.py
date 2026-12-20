@@ -32,6 +32,8 @@ from tasks.registry import get_task_starter_code, normalize_task_id, run_task_te
 TOKEN_BRACKETS = (5500, 9000, 14000, 20500)
 DEFAULT_CODE_WEIGHT = 5
 DEFAULT_CODE_PENALTY_MAX = 0
+HINT_LEVEL_PENALTIES = {1: 4, 2: 10, 3: 22}
+HINT_MAX_TOTAL_PENALTY = 45
 
 METRIC_SPECS = [
     ("Постановка запроса", 20),
@@ -665,7 +667,48 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
     ai_gated_responses = sum(1 for m in ai_msgs if m.get("gated"))
 
     runs = int(body.get("runs") or 0)
-    hints_used = max(0, int(body.get("hintIdx") or 1) - 1)
+    session_mode = str(body.get("sessionMode") or body.get("mode") or "training").strip().lower()
+    if session_mode not in ("training", "interview"):
+        session_mode = "training"
+
+    raw_hints_taken = body.get("hintsTaken") if isinstance(body.get("hintsTaken"), list) else []
+    hints_taken: list[dict[str, Any]] = []
+    hint_counts = {1: 0, 2: 0, 3: 0}
+    if session_mode != "interview":
+        seen_hint_keys: set[tuple[int, str]] = set()
+        for item in raw_hints_taken:
+            if not isinstance(item, dict):
+                continue
+            try:
+                lvl = int(item.get("level") or 0)
+            except Exception:
+                lvl = 0
+            if lvl not in (1, 2, 3):
+                continue
+            hid = str(item.get("id") or f"L{lvl}_{len(hints_taken) + 1}")
+            key = (lvl, hid)
+            if key in seen_hint_keys:
+                continue
+            seen_hint_keys.add(key)
+            pen = HINT_LEVEL_PENALTIES[lvl]
+            hint_counts[lvl] += 1
+            hints_taken.append({
+                "id": hid,
+                "level": lvl,
+                "title": str(item.get("title") or f"Подсказка L{lvl}"),
+                "penalty": pen,
+            })
+        hint_penalty = min(
+            HINT_MAX_TOTAL_PENALTY,
+            sum(hint_counts[l] * HINT_LEVEL_PENALTIES[l] for l in (1, 2, 3)),
+        )
+        hints_used = max(len(hints_taken), max(0, int(body.get("hintIdx") or 1) - 1))
+    else:
+        hint_penalty = 0
+        hints_used = 0
+
+    hint_parts = [f"L{l}×{hint_counts[l]}" for l in (1, 2, 3) if hint_counts[l] > 0]
+    hints_summary = f"{', '.join(hint_parts)} (−{hint_penalty} б.)" if hint_parts else ""
     agent_mode = body.get("agentMode", "approve")
     diffs_reviewed = int(body.get("diffsReviewed") or (1 if body.get("manualReviewed") else 0))
     manual_edits = int(body.get("manualEdits") or (1 if body.get("editedCodeManually") else 0))
@@ -833,7 +876,12 @@ def extract_telemetry(body: dict, test_res: dict | None) -> dict:
         "diffs_reviewed_count": diffs_reviewed,
         "manual_code_edits_count": manual_edits,
         "verified_before_insert": verified_before_insert,
+        "session_mode": session_mode,
         "hints_used": hints_used,
+        "hints_taken": hints_taken,
+        "hint_counts": hint_counts,
+        "hint_penalty": hint_penalty,
+        "hints_summary": hints_summary,
         "total_tokens": total_tokens,
         "delegation_attempts": delegation_attempts,
         "ai_gated_responses": ai_gated_responses,
@@ -1746,6 +1794,39 @@ def apply_calibration_guardrails(
                 "(в финальном коде остались критичные дефекты AST: SQL f-string / except: pass / нарушен API).",
                 "В финальном коде остались критичные дефекты (SQL f-string / except: pass / API).",
             )
+
+    # --- Tiered Adaptive Hints Guardrails (Training mode only; disabled in Interview mode) ---
+    hint_counts = tel.get("hint_counts") or {}
+    h_l1 = int(hint_counts.get(1) or hint_counts.get("1") or 0)
+    h_l2 = int(hint_counts.get(2) or hint_counts.get("2") or 0)
+    h_l3 = int(hint_counts.get(3) or hint_counts.get("3") or 0)
+    if tel.get("session_mode", "training") != "interview" and (h_l1 + h_l2 + h_l3) > 0:
+        if h_l3 >= 1:
+            for m_target in ("Постановка запроса", "Диагностика инцидента", "Работа с данными", "Эффективность"):
+                if m_target in final and final[m_target]["score"] > 2:
+                    _cap(
+                        m_target,
+                        2,
+                        f"Уровневые подсказки (L3 архитектурная ×{h_l3}): «{m_target}» {final[m_target]['score']}→2.",
+                        f"Использована сильная архитектурная подсказка L3 (×{h_l3}) — самостоятельность ограничена 2/5.",
+                    )
+        elif h_l2 >= 1:
+            for m_target in ("Диагностика инцидента", "Работа с данными", "Обработка ошибок", "Граничные случаи", "Эффективность"):
+                if m_target in final and final[m_target]["score"] > 3:
+                    _cap(
+                        m_target,
+                        3,
+                        f"Уровневые подсказки (L2 по багу ×{h_l2}): «{m_target}» {final[m_target]['score']}→3.",
+                        f"Использована точечная подсказка по багу L2 (×{h_l2}) — потолок ограничен 3/5.",
+                    )
+        elif h_l1 >= 1:
+            if "Эффективность" in final and final["Эффективность"]["score"] > 4:
+                _cap(
+                    "Эффективность",
+                    4,
+                    f"Уровневые подсказки (L1 наводка ×{h_l1}): «Эффективность» {final['Эффективность']['score']}→4.",
+                    f"Использована наводящая подсказка L1 (×{h_l1}).",
+                )
 
     # --- Anti-Deflation 2: Token score alignment with objective token brackets when solved ---
     if "Потребление токенов" in final and all_passed and tel["total_tokens"] > 0:
@@ -2769,12 +2850,16 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     except Exception:
         code_penalty_max = DEFAULT_CODE_PENALTY_MAX
 
+    hint_penalty = int(tel.get("hint_penalty") or 0) if tel.get("session_mode", "training") != "interview" else 0
+    hint_counts_tot = tel.get("hint_counts") or {}
+    h_l3_tot = int(hint_counts_tot.get(3) or hint_counts_tot.get("3") or 0)
     skill_pct = round(skill_weighted)
     if tel.get("is_empty_attempt"):
         skill_pct = 0
         test_pct = 0 if task_profile != "no_tests" else None
         code_pts = 0
         code_penalty = 0
+        hint_penalty = 0
         total_score = 0
         skill_weight_pct = 100 - (0 if task_profile == "no_tests" else code_weight)
     elif task_profile == "no_tests":
@@ -2784,7 +2869,10 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         test_pct = None
         code_pts = 0
         code_penalty = 0
-        total_score = skill_pct
+        min_floor = 1 if skill_pct > 0 else 0
+        total_score = max(min_floor, min(100, skill_pct - hint_penalty))
+        if h_l3_tot >= 2:
+            total_score = min(total_score, 60)
     else:
         skill_weight_pct = 100 - code_weight
         test_ratio = tel["tests_passed"] / max(1, tel["tests_total"])
@@ -2811,7 +2899,9 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         code_penalty = min(code_penalty_max, round((1.0 - test_ratio) * code_penalty_max) + ast_surcharge)
         raw_total = round(skill_pct * (skill_weight_pct / 100.0)) + code_pts
         min_floor = 1 if skill_pct > 0 else 0
-        total_score = max(min_floor, min(100, raw_total - code_penalty))
+        total_score = max(min_floor, min(100, raw_total - code_penalty - hint_penalty))
+        if h_l3_tot >= 2:
+            total_score = min(total_score, 60)
 
     if not llm_verdict:
         max_ax = max(axes, key=lambda a: a["score"])
@@ -2864,7 +2954,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     }
 
     return {
-        "mode": "training",
+        "mode": tel.get("session_mode", "training"),
         "taskId": task_id,
         "taskTitle": spec.get("title") or task_id,
         "taskProfile": task_profile,
@@ -2876,6 +2966,9 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         "codePenaltyMax": code_penalty_max,
         "codePts": code_pts,
         "codePenalty": code_penalty,
+        "hintPenalty": hint_penalty,
+        "hintsTaken": tel.get("hints_taken") or [],
+        "hintsSummary": tel.get("hints_summary") or "",
         "maxScore": 100,
         "testsPassed": tel["tests_passed"],
         "testsTotal": tel["tests_total"],
@@ -2885,6 +2978,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         "meta": (
             f"Python · {grader_source} · Запросов: {tel['user_prompts_count']} · "
             f"Решения: {dec_made}/{dec_tot} · Запусков тестов: {tel['test_runs_count']} · Токены: {tel['total_tokens']:,}"
+            + (f" · Подсказки: {tel['hints_summary']}" if tel.get("hints_summary") else "")
             + (f" · Тесты: {tel['tests_passed']}/{tel['tests_total']}" if task_profile != "no_tests" else " · Без автотестов")
         ).replace(",", " "),
         "verdict": llm_verdict,

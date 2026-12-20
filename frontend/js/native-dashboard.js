@@ -462,16 +462,12 @@
             <aside class="ns-card">
               <h2 style="margin:0 0 8px;font-size:16px;font-weight:600;">Решить задачу</h2>
               <p style="margin:0 0 18px;font-size:13.5px;color:var(--t-text-muted);line-height:1.5;">
-                Без таймера. Можно решать самостоятельно или с пошаговым наставником.
+                Без таймера. Если задача застопорится, в тренировке можно открыть уровневую подсказку (L1–L3 со штрафом к баллу).
               </p>
               <button type="button" class="ns-btn ns-btn-primary ns-btn-block" data-go="1:3955">Начать задачу</button>
-              <button type="button" class="ns-btn ns-btn-block" style="margin-top:10px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);color:var(--t-text-primary);" data-go="113:11214">Начать с наставником</button>
-              <p style="margin:12px 0 0;font-size:12.5px;color:var(--t-text-faint);line-height:1.45;">
-                С наставником: подсказки по шагам — запрос, проверка ответа ИИ и тесты в чате.
-              </p>
               <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--t-border-rule);display:flex;flex-direction:column;gap:10px;font-size:13.5px;">
                 <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Таймер</span><strong>Нет</strong></div>
-                <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Подсказки</span><strong>3, без штрафа</strong></div>
+                <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Подсказки</span><strong>Адаптивные (L1–L3)</strong></div>
                 <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Сложность</span><strong>${esc(t.diff)}</strong></div>
               </div>
             </aside>
