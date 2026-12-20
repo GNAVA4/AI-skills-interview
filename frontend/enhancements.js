@@ -76,6 +76,38 @@
       taskProfile: "debug_existing",
       testLabel: "3 smoke + 10 скрытых",
       smokeTotal: 3
+    },
+    wallet_concurrency: {
+      id: "wallet_concurrency",
+      title: "Гонки и утечки в Django-кошельке",
+      track: "Бэкенд",
+      difficulty: "Сложная",
+      metaLine: "Бэкенд · сложная · 4 файла и лог · около 2 часов · 4 smoke + 8 скрытых тестов",
+      leadDesc: "В продакшене при высокой нагрузке (20+ потоков) в платёжном модуле теряются деньги: баланс уходит в минус, переводы A↔B ловят deadlock, а транзакции дублируются.",
+      ruleDesc: "Изучите logs/wallet_prod.log и wallet/models.py, перепишите wallet/operations.py: transaction.atomic() + select_for_update() в детерминированном порядке, idempotency_key с 409 Conflict, Decimal + LedgerEntry и hold/capture/release.",
+      filesSummary: "wallet/operations.py (редактируемый)\nwallet/models.py (только чтение)\nlogs/wallet_prod.log (только чтение)\ntests/test_operations.py (4 smoke; 8 скрытых)",
+      testsSummary: "4 smoke-теста во время работы + 8 скрытых тестов (20 параллельных потоков, deadlock A↔B, idempotency/409, Decimal/LedgerEntry, hold/capture/release, валидация и отсутствие pending) при сдаче",
+      constraintsSummary: "Только Django ORM фасад (wallet/models.py) и stdlib. Сохраняйте контракт process_transaction(user_id, amount, tx_type, ...)",
+      file: "wallet/operations.py",
+      taskProfile: "debug_existing",
+      testLabel: "4 smoke + 8 скрытых",
+      smokeTotal: 4
+    },
+    demand_forecast: {
+      id: "demand_forecast",
+      title: "Прогноз спроса в Магнит Косметик",
+      track: "Данные и ML",
+      difficulty: "Сложная",
+      metaLine: "Данные и ML · сложная · 4 файла и лог · около 2 часов · 3 smoke + 7 скрытых тестов",
+      leadDesc: "Модель спроса по 500 SKU в 200 магазинах показывает R² = 0.92, но на практике склады пустые, залеживается неликвид, а после промо модель «сходит с ума» на 2–3 недели.",
+      ruleDesc: "Изучите logs/inventory_audit.log и analytics/features.py, почините analytics/demand_forecast.py: восстановление цензурированного спроса (stockout), декомпозиция baseline/promo_lift, строгая walk-forward CV, асимметричная бизнес-метрика (WAPE + margin vs holding), cold-start и min_order_qty.",
+      filesSummary: "analytics/demand_forecast.py (редактируемый)\nanalytics/features.py (только чтение)\nlogs/inventory_audit.log (только чтение)\ntests/test_forecast.py (3 smoke; 7 скрытых)",
+      testsSummary: "3 smoke-теста во время работы + 7 скрытых тестов (stockout-спираль, пост-промо похмелье, walk-forward CV без утечки, асимметричная бизнес-метрика, cold-start, MOQ и не-мутация) при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python + analytics/features.py. Сохраняйте контракт forecast_demand(stores_df, sku_df, promo_calendar, horizon_days=14)",
+      file: "analytics/demand_forecast.py",
+      taskProfile: "debug_existing",
+      testLabel: "3 smoke + 7 скрытых",
+      smokeTotal: 3
     }
   };
 
@@ -166,6 +198,32 @@
         { name: "Безопасность кода", weight: 15 },
         { name: "Обработка ошибок", weight: 10 },
         { name: "Понимание решения", weight: 15 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    wallet_concurrency: {
+      metrics: [
+        { name: "Постановка запроса", weight: 15 },
+        { name: "Диагностика инцидента", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 20 },
+        { name: "Безопасность кода", weight: 15 },
+        { name: "Обработка ошибок", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    demand_forecast: {
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 25 },
+        { name: "Работа с данными", weight: 15 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
         { name: "Эффективность", weight: 5 }
       ],
       codeWeight: 5,
@@ -3077,7 +3135,9 @@
         const pts =
           state.wsLastEvaluation && typeof state.wsLastEvaluation.codePts === "number"
             ? state.wsLastEvaluation.codePts
-            : Math.round((passed / total) * maxPts);
+            : (passed < total && maxPts > 0
+                ? Math.min(maxPts - 1, Math.floor((passed / total) * maxPts))
+                : Math.round((passed / total) * maxPts));
         const penalty =
           state.wsLastEvaluation && typeof state.wsLastEvaluation.codePenalty === "number"
             ? state.wsLastEvaluation.codePenalty
@@ -4621,7 +4681,9 @@
           const RUNNABLE_TASKS = [
             { id: "orders_dedupe", label: "Сервис заказов: дедупликация (Бэкенд · debug)" },
             { id: "django_prod_500", label: "Прод упал с 500: инцидент Django + PostgreSQL (Бэкенд · инцидент)" },
+            { id: "wallet_concurrency", label: "Гонки и утечки в Django-кошельке (Бэкенд · 20 потоков)" },
             { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)" },
+            { id: "demand_forecast", label: "Прогноз спроса в Магнит Косметик (ML · ритейл · скрытые тесты)" },
             { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)" }
           ];
           const whatHtml = activeCatalogTask
@@ -5667,13 +5729,16 @@
       typeof report.testPct === "number"
         ? report.testPct
         : total && total > 0
-          ? Math.round((passed / total) * 100)
+          ? (passed < total ? Math.min(99, Math.round((passed / total) * 100)) : Math.round((passed / total) * 100))
           : 0;
     const cw = typeof report.codeWeight === "number" ? report.codeWeight : 5;
     const sw = typeof report.skillWeightPct === "number" ? report.skillWeightPct : 100 - cw;
     const pen = typeof report.codePenalty === "number" ? report.codePenalty : 0;
     const skillPart = fmtNum((skillPct * sw) / 100);
-    const testPart = fmtNum((testPct * cw) / 100);
+    const testPart =
+      typeof report.codePts === "number"
+        ? fmtNum(report.codePts)
+        : fmtNum((testPct * cw) / 100);
     const score = typeof report.score === "number" ? report.score : Math.max(0, Math.min(100, Math.round((skillPct * sw) / 100 + (testPct * cw) / 100) - pen));
 
     modalEl.style.cssText = "position:relative;left:auto;top:auto;width:auto;height:auto;background:transparent;border:none;box-shadow:none;";
@@ -7134,7 +7199,9 @@
     const RUNNABLE_CATALOG_MAP = {
       "Сервис заказов: дедупликация": { id: "orders_dedupe" },
       "Прод упал с 500: инцидент Django + PostgreSQL": { id: "django_prod_500" },
+      "Гонки и утечки в Django-кошельке": { id: "wallet_concurrency" },
       "Утечка признаков в модели": { id: "ml_leakage_cv" },
+      "Прогноз спроса в Магнит Косметик": { id: "demand_forecast" },
       "Очистка датасета заказов": { id: "data_cleaning" }
     };
 

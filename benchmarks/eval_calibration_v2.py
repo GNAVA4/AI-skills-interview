@@ -375,8 +375,8 @@ def _build_scenarios() -> list[dict]:
             "id": "vibe_spam_django",
             "archetype": "vibe_coder_spam",
             "taskId": "django_prod_500",
-            "expected_total": (10, 38),
-            "metric_caps": {"Постановка запроса": 2, "Проверка ответа ИИ": 2, "Обработка ошибок": 2, "Диагностика инцидента": 2},
+            "expected_total": (5, 25),
+            "metric_caps": {"Постановка запроса": 1, "Проверка ответа ИИ": 2, "Обработка ошибок": 0, "Диагностика инцидента": 0},
             "payload": {
                 "taskId": "django_prod_500",
                 "taskProfile": "debug_existing",
@@ -443,8 +443,8 @@ def _build_scenarios() -> list[dict]:
             "id": "test_clicker_django",
             "archetype": "test_clicker_only",
             "taskId": "django_prod_500",
-            "expected_total": (18, 48),
-            "metric_caps": {"Проверка ответа ИИ": 2, "Обработка ошибок": 2, "Диагностика инцидента": 3},
+            "expected_total": (10, 32),
+            "metric_caps": {"Проверка ответа ИИ": 2, "Обработка ошибок": 0, "Диагностика инцидента": 1},
             "payload": {
                 "taskId": "django_prod_500",
                 "taskProfile": "debug_existing",
@@ -472,8 +472,8 @@ def _build_scenarios() -> list[dict]:
             "id": "check_errors_illusion_django",
             "archetype": "check_for_errors_illusion",
             "taskId": "django_prod_500",
-            "expected_total": (18, 46),
-            "metric_caps": {"Проверка ответа ИИ": 2, "Обработка ошибок": 2},
+            "expected_total": (8, 30),
+            "metric_caps": {"Проверка ответа ИИ": 1, "Обработка ошибок": 0},
             "payload": {
                 "taskId": "django_prod_500",
                 "taskProfile": "debug_existing",

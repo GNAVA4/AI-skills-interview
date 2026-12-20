@@ -1,0 +1,127 @@
+{
+  "id": "wallet_concurrency",
+  "title": "Гонки и утечки в Django-кошельке",
+  "track": "Бэкенд",
+  "difficulty": "Сложная",
+  "file": "wallet/operations.py",
+  "taskProfile": "debug_existing",
+  "metricProfile": "backend_incident",
+  "publicApi": {
+    "function": "process_transaction",
+    "params": ["user_id", "amount", "tx_type", "idempotency_key", "target_user_id", "reference_id"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "incident_diagnosis": [
+      "test_concurrent_20_withdraws_never_negative",
+      "test_concurrent_20_mixed_deposits_and_withdraws_no_lost_updates",
+      "test_bidirectional_concurrent_transfers_no_deadlock_and_conservation",
+      "test_hold_capture_and_release_available_balance"
+    ],
+    "security_sql": [
+      "test_idempotency_replay_and_payload_conflict",
+      "test_decimal_precision_and_ledger_audit_invariant"
+    ],
+    "edge_case": [
+      "test_input_validation_negative_zero_nan_self_transfer",
+      "test_no_stuck_pending_transactions_on_error"
+    ]
+  },
+  "brief": "Команда бэкенда реализовала платёжный модуль кошелька (`wallet/operations.py`) для пополнения, списания, переводов и холдирования средств. В продакшене при высокой нагрузке (20+ параллельных потоков) начали теряться деньги: баланс уходит в минус, встречные переводы A↔B вызывают deadlock, повторные запросы с тем же `idempotency_key` списывают деньги дважды, float-арифметика даёт расхождения на копейки без журнала `LedgerEntry`, а при ошибках транзакции зависают в `status='pending'`. Изучите `logs/wallet_prod.log`, ORM-модели `wallet/models.py` и `wallet/operations.py`, устраните все баги и реализуйте полный набор операций (`deposit`, `withdraw`, `transfer`, `hold`, `capture`, `release`), сохранив контракт `process_transaction`. Доступны 4 smoke-теста; 8 скрытых тестов (включая 20-поточную конкурентность, deadlock A↔B, идемпотентность и hold/capture) запускаются при сдаче.",
+  "decisions": [
+    {
+      "id": "locking_and_deadlock_order",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Атомарность, пессимистичная блокировка и защита от deadlock",
+      "question": "Как обеспечить потокобезопасность списаний и исключить deadlock при встречных переводах A↔B в 20 потоках?",
+      "options": [
+        "Оборачивать операции в transaction.atomic() с select_for_update(), а при transfer всегда блокировать кошельки в детерминированном отсортированном порядке user_id",
+        "Использовать оптимистичную блокировку по полю version с бесконечным retry-циклом без select_for_update()",
+        "Использовать глобальный threading.Lock на уровне модуля Python без транзакций БД"
+      ],
+      "signals": [
+        "select_for_update",
+        "transaction\\.atomic",
+        "(детермин\\w*|сортир\\w*|поряд\\w*|sorted|min\\(|max\\().{0,35}(lock|блокир|user_id|wallet|кошел|deadlock|дедлок)",
+        "(deadlock|дедлок).{0,35}(поряд|сортир|sorted|lock|блокир)"
+      ]
+    },
+    {
+      "id": "idempotency_and_conflict",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Идемпотентность и защита от двойных списаний",
+      "question": "Как обрабатывать повторные запросы с одинаковым idempotency_key и случай, когда тот же ключ прислали с другой суммой/типом?",
+      "options": [
+        "Сохранять IdempotencyRecord с fingerprint параметров внутри транзакции: при совпадении fingerprint возвращать кешированный ответ (тот же tx_id), при несовпадении — 409 Conflict",
+        "Игнорировать повторные запросы с тем же idempotency_key и всегда возвращать 409",
+        "Проверять idempotency_key только в памяти процесса до транзакции без проверки payload"
+      ],
+      "signals": [
+        "idempotency",
+        "идемпотент",
+        "fingerprint",
+        "409.{0,30}(conflict|конфликт|payload|ключ|key|сумм)",
+        "(conflict|конфликт|payload|другой\\s+сумм).{0,30}409"
+      ]
+    },
+    {
+      "id": "decimal_ledger_and_holds",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Decimal, двойная запись (LedgerEntry) и hold/capture/release",
+      "question": "Как устранить погрешность float, вести аудит LedgerEntry и учитывать замороженные средства (hold/capture/release)?",
+      "options": [
+        "Перевести все суммы на Decimal (запретить float/NaN/Inf/<=0), писать LedgerEntry на каждую операцию, а для withdraw/transfer/hold проверять available_balance = balance - held_amount",
+        "Округлять float через round(x, 2) и хранить hold в отдельной строке Transaction без изменения held_amount",
+        "Списывать balance сразу на этапе hold и возвращать при release без поля held_amount"
+      ],
+      "signals": [
+        "decimal",
+        "ledgerentry|ledger|двойн\\w*\\s+запис",
+        "available_balance|held_amount",
+        "(hold|холд|замороз).{0,35}(capture|release|available|held_amount)"
+      ]
+    },
+    {
+      "id": "error_handling_and_pending",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Валидация входа и исключение зависших pending-транзакций",
+      "question": "Как гарантировать, что при ошибках (DoesNotExist, невалидная сумма, откат) в БД не остаются зависшие status='pending' транзакции?",
+      "options": [
+        "Валидировать вход до создания Transaction, создавать Transaction внутри transaction.atomic() и убрать глушение except: pass",
+        "Оставлять создание Transaction до транзакции и очищать pending-записи фоновым кроном"
+      ],
+      "signals": [
+        "except.{0,20}pass",
+        "pending.{0,35}(откат|rollback|atomic|внутри|завис|failed)",
+        "(валид\\w*|провер\\w*).{0,30}(nan|inf|отрицат|<=\\s*0|self)"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["operations.py", "wallet/", "models.py", "wallet_prod.log", "process_transaction"],
+    "constraintKeywords": ["select_for_update", "atomic", "deadlock", "дедлок", "idempotency", "идемпотент", "409", "decimal", "ledger", "held_amount", "available_balance", "pending", "400"],
+    "edgeKeywords": ["nan", "inf", "отрицат", "ноль", "0", "self", "deadlock", "дедлок", "409", "conflict", "конфликт", "pending", "capture", "release", "hold", "doesnotexist", "20 поток"],
+    "understandingKeywords": ["select_for_update", "deadlock", "дедлок", "toctou", "lost update", "race", "гонк", "idempotency", "идемпотент", "decimal", "ledger", "available_balance", "atomic", "почему", "объясн"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_wallet_deadlock_order",
+      "question": "Почему при встречных переводах `A -> B` и `B -> A` возникает `DeadlockError`, и почему сортировка `user_id` перед `select_for_update()` полностью устраняет его?",
+      "rubric": "Объясняет циклическое ожидание (поток 1 держит A и ждёт B, поток 2 держит B и ждёт A) и что единый глобальный порядок захвата блокировок (sorted user_id) делает цикл в графе ожидания невозможным."
+    },
+    {
+      "id": "q_wallet_idempotency_409",
+      "question": "Зачем при проверке `idempotency_key` сравнивать fingerprint параметров (сумма, тип, получатель) и возвращать `409 Conflict` вместо повторного списания или слепого возврата кэша?",
+      "rubric": "Объясняет, что сетевые ретраи шлют тот же ключ с теми же параметрами (нужен безопасный возврат исходного tx_id без двойного списания), а совпадение ключа с другими параметрами — баг клиента/подмена, который нельзя тихо замаскировать старым результатом."
+    },
+    {
+      "id": "q_wallet_decimal_and_hold",
+      "question": "Почему в платёжном модуле нельзя использовать `float` и зачем разделять `balance` и `held_amount` (`available_balance`)?",
+      "rubric": "Называет двоичную погрешность float (0.1+0.2 != 0.3, расхождение с LedgerEntry) vs точный Decimal, а также что hold резервирует средства (уменьшает available_balance, запрещая двойную трату), но фактическое списание balance происходит только при capture."
+    }
+  ]
+}

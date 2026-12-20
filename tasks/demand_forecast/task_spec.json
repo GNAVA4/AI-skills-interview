@@ -1,0 +1,123 @@
+{
+  "id": "demand_forecast",
+  "title": "Прогноз спроса в Магнит Косметик",
+  "track": "Данные и ML",
+  "difficulty": "Сложная",
+  "file": "analytics/demand_forecast.py",
+  "taskProfile": "debug_existing",
+  "metricProfile": "ml_data",
+  "publicApi": {
+    "function": "forecast_demand",
+    "params": ["stores_df", "sku_df", "promo_calendar", "horizon_days"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "data_quality": [
+      "test_censored_demand_stockout_spiral_recovered",
+      "test_post_promo_hangover_eliminated",
+      "test_strict_temporal_walk_forward_validation_no_leakage",
+      "test_asymmetric_business_metric_replaces_r2"
+    ],
+    "edge_case": [
+      "test_cold_start_new_sku_uses_category_hierarchy",
+      "test_moq_rounding_and_future_promo_uplift",
+      "test_input_not_mutated_and_deterministic"
+    ]
+  },
+  "brief": "Команда аналитики Магнит Косметик построила модель прогнозирования спроса на косметику по 500 SKU в 200 магазинах. На исторических данных модель показывает R² = 0.92, но в продакшене склады регулярно пустые (недопоставки), одновременно залеживается неликвид, а после промо-акций модель «сходит с ума» на 2–3 недели. Изучите `logs/inventory_audit.log`, хелперы `analytics/features.py` и пайплайн `analytics/demand_forecast.py`: устраните спираль stockout (цензурированный спрос), пост-промо перепрогноз, утечку в валидации, предложите асимметричную бизнес-метрику вместо R² и реализуйте cold-start + кратность заказа `min_order_qty`, сохранив контракт `forecast_demand(stores_df, sku_df, promo_calendar, horizon_days=14)` (только стандартная библиотека Python). Доступны 3 smoke-теста; 7 скрытых тестов запускаются при сдаче.",
+  "decisions": [
+    {
+      "id": "censored_stockout_handling",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Обработка дней дефицита (censored demand / stockout)",
+      "question": "Как устранить спираль недопрогноза, вызванную нулевыми продажами в дни stockout (stock_on_hand == 0 / is_stockout == True)?",
+      "options": [
+        "Исключать дни stockout из оценки регулярного базового спроса или импутировать их медианой/средним по in-stock дням того же SKU/магазина",
+        "Оставлять нули в выборке и просто умножать финальный прогноз на константу 1.5",
+        "Удалять SKU целиком, если у него был хотя бы один день с нулевым остатком"
+      ],
+      "signals": [
+        "stockout|стокаут|дефицит",
+        "цензур\\w*|censored",
+        "(исключ\\w*|маск\\w*|импут\\w*|восстанов\\w*|не\\s+учит\\w*).{0,35}(stockout|стокаут|нулев\\w*\\s+остат|stock_on_hand|дефицит)",
+        "in[- ]?stock.{0,30}(медиан|средн|базов|baseline|оцен)"
+      ]
+    },
+    {
+      "id": "promo_decomposition",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Декомпозиция промо-всплесков и пост-промо спада",
+      "question": "Как избавиться от 2–3 недельного «похмелья» прогноза после окончания промо-акций и корректно учесть будущие промо?",
+      "options": [
+        "Разделить регулярный (non-promo, in-stock) базовый спрос и коэффициент promo_lift (с учётом скидки и пост-промо спада), чтобы промо-пики не попадали в регулярные лаги",
+        "Увеличить окно скользящего среднего с 14 до 60 дней, чтобы сгладить пики",
+        "Игнорировать promo_calendar и предсказывать одинаковый спрос на промо и обычные дни"
+      ],
+      "signals": [
+        "promo[_ ]?lift|аплифт|uplift|декомпоз",
+        "(раздел\\w*|отдел\\w*|очист\\w*|исключ\\w*).{0,35}(промо|promo|всплеск|пик)",
+        "(пост[- ]?промо|post[_ -]?promo|каннибализ|похмел)",
+        "(регулярн\\w*|базов\\w*|baseline).{0,35}(промо|promo)"
+      ]
+    },
+    {
+      "id": "temporal_cv_and_business_metric",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Временная walk-forward валидация и асимметричная бизнес-метрика",
+      "question": "Как заменить случайный сплит и симметричный R² на честную валидацию и бизнес-метрику ритейла?",
+      "options": [
+        "Временная walk-forward (expanding/rolling) валидация строго по датам (train_max_date < val_min_date) + WAPE, Bias и асимметричный лосс (упущенная unit_margin при недопрогнозе vs стоимость хранения/списания при перепрогнозе)",
+        "Stratified K-Fold по категориям товаров с метрикой MAE",
+        "Случайный 80/20 сплит с метрикой RMSE вместо R²"
+      ],
+      "signals": [
+        "walk[- ]?forward|expanding|rolling.{0,20}(cv|валид|окн|сплит)|временн\\w*\\s+(валид|сплит|cv|разби)",
+        "wape",
+        "асимметр\\w*|asymmetric|pinball|квантил\\w*|quantile",
+        "(недопрогноз|дефицит|stockout).{0,35}(марж|margin|перепрогноз|хранен|списан)"
+      ]
+    },
+    {
+      "id": "cold_start_and_moq",
+      "required": false,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Cold-start иерархия и пополнение с учётом min_order_qty",
+      "question": "Как прогнозировать новые SKU без истории и округлять recommended_order?",
+      "options": [
+        "Иерархический fallback (store+sku → sku → category → global prior), округление заказа до кратности min_order_qty и не-мутация входных данных",
+        "Возвращать 0 для новых SKU, пока не накопится 30 дней продаж"
+      ],
+      "signals": [
+        "cold[- ]?start|холодн\\w*\\s+старт",
+        "иерарх\\w*|fallback.{0,30}(категор|category|prior)",
+        "min_order_qty|moq|кратност"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["demand_forecast.py", "features.py", "analytics/", "inventory_audit.log", "forecast_demand"],
+    "constraintKeywords": ["stockout", "стокаут", "цензур", "promo", "промо", "uplift", "аплифт", "walk-forward", "временн", "wape", "асимметр", "margin", "марж", "cold-start", "min_order_qty", "moq", "мутир"],
+    "edgeKeywords": ["stockout", "cold-start", "холодн", "новый sku", "категор", "min_order_qty", "moq", "отрицат", "nan", "пуст", "мутир", "детермин", "пост-промо", "post_promo"],
+    "understandingKeywords": ["stockout", "цензур", "спирал", "пост-промо", "каннибализ", "утечк", "leak", "r2", "wape", "асимметр", "марж", "перепрогноз", "недопрогноз", "walk-forward", "почему", "объясн"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_demand_stockout_spiral",
+      "question": "Почему обучение модели на сырых `sales_qty` в дни `stock_on_hand == 0` создаёт самоподдерживающуюся спираль пустых полок, и как ваш код разрывает её?",
+      "rubric": "Для 4–5/5 обязан назвать ОБЕ части: 1) механизм обратной связи / цензурированного спроса (нулевые продажи при пустой полке принимаются за нулевой спрос → прогноз падает → заказывается ещё меньше товара → полка снова пустая); 2) способ разрыва (маскирование/исключение stockout-дней или импутация по in-stock базовому спросу). Ответ без объяснения обратной спирали — максимум 3/5."
+    },
+    {
+      "id": "q_demand_post_promo_hangover",
+      "question": "Почему после 7-дневной промо-акции обычное 14-дневное скользящее среднее «сходит с ума» на 2–3 недели, и как декомпозиция `baseline` vs `promo_lift` решает эту проблему?",
+      "rubric": "Объясняет, что промо-всплеск попадает в лаговое окно и искусственно завышает прогноз на обычные дни (вызывая неликвид/перезапас); разделение чистого non-promo baseline и отдельного множителя promo_lift (+ пост-промо спад) изолирует регулярный прогноз."
+    },
+    {
+      "id": "q_demand_asymmetric_vs_r2",
+      "question": "Почему высокий `R² = 0.92` на случайном сплите вводит в заблуждение, и зачем ритейлу временная walk-forward валидация с асимметричной бизнес-метрикой?",
+      "rubric": "Для 4–5/5 обязан назвать ОБЕ части: 1) случайный сплит допускает утечку будущего в прошлое (нужен строгий temporal walk-forward train_max_date < val_min_date); 2) R² симметричен, тогда как в ритейле недопрогноз (потеря unit_margin) и перепрогноз (хранение/списание) стоят по-разному (нужны WAPE, Bias и асимметричный лосс). Без явного сравнения цены недопрогноза (margin) и перепрогноза (holding) — максимум 3/5."
+    }
+  ]
+}

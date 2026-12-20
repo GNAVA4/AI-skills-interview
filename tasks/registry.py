@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from tasks.data_cleaning.runner import run_real_tests as run_data_cleaning_tests
+from tasks.demand_forecast.runner import run_real_tests as run_demand_forecast_tests
 from tasks.django_prod_500.runner import run_real_tests as run_django_prod_500_tests
 from tasks.ml_leakage_cv.runner import run_real_tests as run_ml_leakage_tests
 from tasks.orders_dedupe.runner import run_real_tests as run_orders_dedupe_tests
+from tasks.wallet_concurrency.runner import run_real_tests as run_wallet_concurrency_tests
 
 TASKS_DIR = Path(__file__).resolve().parent
 DEFAULT_TASK_ID = "orders_dedupe"
@@ -102,6 +104,34 @@ _TASK_DEFINITIONS: dict[str, dict[str, Any]] = {
         "difficulty": "Сложная",
         "supports_hidden": True,
         "runner": run_django_prod_500_tests,
+    },
+    "wallet_concurrency": {
+        "dir": TASKS_DIR / "wallet_concurrency",
+        "starter_rel": "wallet/operations.py",
+        "test_rel": "tests/test_operations.py",
+        "extra_files": [
+            "wallet/models.py",
+            "logs/wallet_prod.log",
+        ],
+        "title": "Гонки и утечки в Django-кошельке",
+        "track": "Бэкенд",
+        "difficulty": "Сложная",
+        "supports_hidden": True,
+        "runner": run_wallet_concurrency_tests,
+    },
+    "demand_forecast": {
+        "dir": TASKS_DIR / "demand_forecast",
+        "starter_rel": "analytics/demand_forecast.py",
+        "test_rel": "tests/test_forecast.py",
+        "extra_files": [
+            "analytics/features.py",
+            "logs/inventory_audit.log",
+        ],
+        "title": "Прогноз спроса в Магнит Косметик",
+        "track": "Данные и ML",
+        "difficulty": "Сложная",
+        "supports_hidden": True,
+        "runner": run_demand_forecast_tests,
     },
 }
 

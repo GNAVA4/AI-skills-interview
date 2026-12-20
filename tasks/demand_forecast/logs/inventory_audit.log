@@ -1,0 +1,5 @@
+2026-12-18 09:10:02 WARN  inventory.audit StockoutSpiral: store=S-101 sku=SKU-LIPSTICK-01 stock_on_hand=0 for 9 of last 14 days; model trained on raw sales_qty=0 -> predicted_demand dropped from 18.0 to 5.4 (lost margin 420 RUB/unit)
+2026-12-18 09:12:41 ERROR inventory.audit PostPromoHangover: store=S-102 sku=SKU-SHAMPOO-07 promo(35% off) ended 2026-12-01; rolling 14d mean still inflated by promo spike (68 vs regular 20) -> overforecast +190% for 2 weeks, write-off risk
+2026-12-18 09:15:19 WARN  ml.validation MetricMismatch: offline random K-Fold reported R^2=0.92 (future dates leaked into train), while production 14d walk-forward WAPE=0.48, bias=-0.27, fill_rate=0.71
+2026-12-18 09:18:04 ERROR inventory.replenishment ColdStartZero: new SKU-SERUM-99 (category='skincare', min_order_qty=6) received predicted_demand=0.0 across all stores despite category median=11.5/day
+2026-12-18 09:19:55 WARN  inventory.replenishment AsymmetricRisk: symmetric R^2 treats 1 unit underforecast (lost margin 350 RUB) equal to 1 unit overforecast (holding cost 35 RUB) -> chronic empty shelves on high-margin cosmetics

@@ -1,0 +1,6 @@
+2026-12-19 14:02:11,104 ERROR wallet.operations NegativeBalanceAlert: user_id=u_402 balance=-140.00 after 20 concurrent withdraw(10.00) requests (initial=100.00, expected_min=0.00)
+2026-12-19 14:02:14,519 ERROR wallet.models DeadlockError: thread 14021 waiting on wallet 'u_202' held by thread 14019 (concurrent transfer u_101->u_202 vs u_202->u_101)
+2026-12-19 14:03:02,881 WARN  wallet.operations DuplicateChargeAlert: idempotency_key='pay_8812' processed twice (tx_91a0, tx_91a1); user_id=u_402 charged 50.00 twice
+2026-12-19 14:04:19,003 ERROR wallet.audit DecimalDriftWarning: user_id=u_515 balance=0.30000000000000004 != expected 0.30; LedgerEntry count=0 (audit trail missing)
+2026-12-19 14:05:44,712 ERROR wallet.operations StuckPendingTx: 14 transactions remained in status='pending' after unhandled exception (silent except: pass swallowed DeadlockError/DoesNotExist)
+2026-12-19 14:06:12,330 WARN  wallet.operations HoldMismatch: hold/capture/release operations not implemented; available_balance ignores held_amount

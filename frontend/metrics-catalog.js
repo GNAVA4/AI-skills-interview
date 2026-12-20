@@ -1282,6 +1282,16 @@ window.__METRICS_CATALOG__ = {
         "Подсказка 1. Откройте logs/postgres_prod.log и logs/django_app.log: миграция 0014_add_status_reason.py не применилась из-за lock_timeout, поэтому колонки status_reason в проде ещё нет.",
         "Подсказка 2. Посмотрите на WHERE в billing/views.py: из-за f-строк возникает SQL-инъекция и падение на O'Reilly, а из-за `AND status = ... OR is_archived = 0` без скобок утекают чужие счета.",
         "Подсказка 3. Проверьте пустого тенанта и пустой tenant_id: SUM(amount_cents) даёт None (нужен COALESCE), average_amount при count == 0 даёт ZeroDivisionError, а пустой tenant_id должен возвращать status_code 400."
+      ],
+      wallet_concurrency: [
+        "Подсказка 1. Откройте logs/wallet_prod.log и wallet/models.py: оборачивайте операции в transaction.atomic() и блокируйте кошельки через Wallet.objects.select_for_update().get(...), а при transfer всегда сортируйте user_id перед блокировкой.",
+        "Подсказка 2. Добавьте проверку idempotency_key через IdempotencyRecord с fingerprint параметров: совпадение возвращает исходный ответ (тот же tx_id), а расхождение — status_code 409.",
+        "Подсказка 3. Переведите расчёты на Decimal, пишите LedgerEntry, реализуйте hold/capture/release через held_amount и available_balance, валидируйте NaN/Inf/<=0 и уберите except: pass."
+      ],
+      demand_forecast: [
+        "Подсказка 1. Откройте logs/inventory_audit.log: исключите или импутируйте дни stockout (is_stockout / stock_on_hand == 0), чтобы нули при пустых полках не занижали базовый спрос.",
+        "Подсказка 2. Разделите регулярный non-promo baseline и множитель promo_lift (плюс пост-промо спад), чтобы промо-пики не ломали прогноз на 2–3 недели после акции.",
+        "Подсказка 3. Замените случайный сплит и R² на временную walk-forward валидацию (train_max_date < val_min_date) с WAPE и асимметричным бизнес-лоссом, добавьте cold-start по категории и округление до min_order_qty."
       ]
     },
     files: [

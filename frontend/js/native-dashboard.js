@@ -139,6 +139,46 @@
         "Устранение <strong>SQL-инъекции и утечки между тенантами</strong>",
         "Безопасную обработку <strong>NULL и совместимость со схемой БД</strong>"
       ]
+    },
+    {
+      id: "wallet_concurrency",
+      title: "Гонки и утечки в Django-кошельке",
+      track: "Бэкенд",
+      meta: "Бэкенд · 4 файла · 4 smoke + 8 скрытых",
+      bankMeta: "Бэкенд · 4 файла · 4 smoke + 8 скрытых",
+      diff: "Сложная",
+      condMeta: "Бэкенд · сложная · 4 файла · около 2 часов · 4 smoke + 8 скрытых",
+      summary: "При высокой нагрузке в платёжном модуле теряются деньги, баланс уходит в минус, а встречные переводы ловят deadlock.",
+      desc: "Устраните TOCTOU race conditions, deadlock при A↔B переводах, двойные списания (idempotency_key + 409), float-дрейф без LedgerEntry, hold/capture/release и зависшие pending-транзакции.",
+      files: "wallet/operations.py (редактируемый)\nwallet/models.py (только чтение)\nlogs/wallet_prod.log\ntests/test_operations.py",
+      tests: "4 smoke-теста + 8 скрытых тестов (20 параллельных потоков, deadlock A↔B, idempotency/409, Decimal/Ledger, hold/capture)",
+      constraints: "Только Django ORM фасад (wallet/models.py) и stdlib. Контракт process_transaction менять нельзя.",
+      tags: ["Django", "Concurrency", "Deadlock", "Idempotency"],
+      checks: [
+        "Потокобезопасность <strong>select_for_update + порядок блокировки</strong> (20 потоков без deadlock)",
+        "Идемпотентность <strong>idempotency_key с защитой 409 Conflict</strong>",
+        "Точность <strong>Decimal + LedgerEntry и hold/capture/release</strong>"
+      ]
+    },
+    {
+      id: "demand_forecast",
+      title: "Прогноз спроса в Магнит Косметик",
+      track: "Данные и ML",
+      meta: "Данные и ML · 4 файла · 3 smoke + 7 скрытых",
+      bankMeta: "Данные и ML · 4 файла · 3 smoke + 7 скрытых",
+      diff: "Сложная",
+      condMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 3 smoke + 7 скрытых",
+      summary: "Модель прогноза спроса показывает R² = 0.92, но склады пустые, залеживается неликвид, а после промо модель «сходит с ума».",
+      desc: "Устраните спираль stockout (censored demand), пост-промо перепрогноз, утечку в случайной валидации, замените R² на асимметричную бизнес-метрику и добавьте cold-start + MOQ.",
+      files: "analytics/demand_forecast.py (редактируемый)\nanalytics/features.py (только чтение)\nlogs/inventory_audit.log\ntests/test_forecast.py",
+      tests: "3 smoke-теста + 7 скрытых тестов (stockout, пост-промо, walk-forward CV, асимметричный бизнес-лосс, cold-start, MOQ)",
+      constraints: "Только стандартная библиотека Python. Контракт forecast_demand(stores_df, sku_df, promo_calendar, horizon_days=14) менять нельзя.",
+      tags: ["Time Series", "Retail ML", "Censored Demand", "Business Metrics"],
+      checks: [
+        "Восстановление <strong>цензурированного спроса при stockout</strong>",
+        "Декомпозицию <strong>baseline vs promo_lift и пост-промо спад</strong>",
+        "Строгую <strong>walk-forward валидацию и асимметричную бизнес-метрику</strong> вместо R²"
+      ]
     }
   ];
 
@@ -916,8 +956,10 @@
   function renderInviteWizard({ screenId, navigateTo }) {
     const wizardTasks = [
       { id: "dedupe", rubricTaskId: "orders_dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · средняя · 2 файла · 1 час · 12 тестов", shortMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов", checks: TASK_LIST[1].checks },
-      { id: "django", rubricTaskId: "django_prod_500", title: "Django Prod 500: диагностика и SQLi", track: "Бэкенд", meta: "Бэкенд · сложная · 5 файлов · 1,5 часа · 13 тестов", shortMeta: "Бэкенд · сложная · 5 файлов · около 1,5 часов · 13 автотестов", checks: TASK_LIST[0].checks },
+      { id: "django", rubricTaskId: "django_prod_500", title: "Django Prod 500: диагностика и SQLi", track: "Бэкенд", meta: "Бэкенд · сложная · 5 файлов · 1,5 часа · 13 тестов", shortMeta: "Бэкенд · сложная · 5 файлов · около 1,5 часов · 13 автотестов", checks: TASK_LIST[3].checks },
+      { id: "wallet", rubricTaskId: "wallet_concurrency", title: "Гонки и утечки в Django-кошельке", track: "Бэкенд", meta: "Бэкенд · сложная · 4 файла · 2 часа · 12 тестов", shortMeta: "Бэкенд · сложная · 4 файла · около 2 часов · 12 автотестов", checks: TASK_LIST[4].checks },
       { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 12 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 12 автотестов", checks: TASK_LIST[2].checks },
+      { id: "demand", rubricTaskId: "demand_forecast", title: "Прогноз спроса в Магнит Косметик", track: "Данные и ML", meta: "Данные и ML · сложная · 4 файла · 2 часа · 10 тестов", shortMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 10 автотестов", checks: TASK_LIST[5].checks },
       { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[3].checks },
       { id: "cart", rubricTaskId: "orders_dedupe", title: "Баг в корзине магазина", track: "Фронтенд", meta: "Фронтенд · средняя · 5 файлов · 2 часа", shortMeta: "Фронтенд · средняя · 5 файлов · 2 часа", checks: ["Воспроизведение <strong>race condition при обновлении количества</strong>", "Устранение <strong>рассинхронизации итоговой суммы и скидок</strong>", "Написание <strong>регрессионных тестов на крайние случаи</strong>"] },
       { id: "csv", rubricTaskId: "data_cleaning", title: "Выгрузка отчёта в CSV", track: "Аналитика", meta: "Аналитика · лёгкая · 4 файла · 1,5 часа", shortMeta: "Аналитика · лёгкая · 4 файла · 1,5 часа", checks: ["Корректное <strong>экранирование кавычек и UTF-8 BOM</strong>", "Потоковую выгрузку <strong>без переполнения памяти</strong>", "Проверку <strong>итоговых агрегатов и форматов дат</strong>"] },
