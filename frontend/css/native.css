@@ -92,7 +92,7 @@
   gap: 6px;
   height: 40px;
   padding: 0 18px;
-  border-radius: 8px;
+  border-radius: var(--t-radius-ctrl, 8px);
   font-size: 14px;
   font-weight: 500;
   line-height: 1;
@@ -162,7 +162,7 @@
   width: 100%;
   height: 44px;
   padding: 0 14px;
-  border-radius: 8px;
+  border-radius: var(--t-radius-ctrl, 8px);
   border: 1px solid var(--t-border-control);
   background: var(--t-bg-sheet);
   color: var(--t-text-primary);
@@ -278,7 +278,7 @@
 .ns-oauth-btn {
   width: 44px;
   height: 44px;
-  border-radius: 10px;
+  border-radius: var(--t-radius-ctrl, 8px);
   border: 1px solid var(--t-border-default);
   background: var(--t-bg-sheet);
   display: inline-flex;
@@ -311,7 +311,7 @@
   align-items: flex-start;
   gap: 12px;
   padding: 16px;
-  border-radius: 10px;
+  border-radius: var(--t-radius-card, 12px);
   border: 1.5px solid var(--t-border-default);
   background: var(--t-bg-sheet);
   cursor: pointer;
@@ -405,7 +405,7 @@
 }
 .ns-pill-search svg {
   position: absolute;
-  left: 13px;
+  left: 12px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--t-text-faint);
@@ -414,22 +414,52 @@
 .ns-pill-search input {
   width: 100%;
   height: 40px;
-  padding: 0 14px 0 36px;
-  border-radius: 999px;
+  padding: 0 12px 0 36px;
+  border-radius: var(--t-radius-ctrl, 8px);
   border: 1px solid var(--t-border-control);
   background: var(--t-bg-sheet);
   color: var(--t-text-primary);
+  font-family: inherit;
   font-size: 13.5px;
+  line-height: 1.2;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.ns-pill-search input::placeholder { color: var(--t-text-faint); }
+.ns-pill-search input:focus {
+  outline: none;
+  border-color: var(--t-focus-ring);
+  box-shadow: 0 0 0 3px rgba(27, 108, 128, 0.16);
 }
 .ns-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
   height: 40px;
-  padding: 0 14px;
-  border-radius: 10px;
+  padding: 0 36px 0 12px;
+  border-radius: var(--t-radius-ctrl, 8px);
   border: 1px solid var(--t-border-control);
-  background: var(--t-bg-sheet);
+  background-color: var(--t-bg-sheet);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16' fill='none' stroke='%235d5f60' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.25L8 10.25L12 6.25'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 14px 14px;
   color: var(--t-text-primary);
+  font-family: inherit;
   font-size: 13.5px;
+  line-height: 1.2;
   cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+}
+.ns-select:hover {
+  border-color: var(--t-text-muted);
+}
+.ns-select:focus {
+  outline: none;
+  border-color: var(--t-focus-ring);
+  box-shadow: 0 0 0 3px rgba(27, 108, 128, 0.16);
+}
+#stage.theme-dark .ns-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16' fill='none' stroke='%239da4b0' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.25L8 10.25L12 6.25'/%3E%3C/svg%3E");
 }
 .ns-table-head {
   display: flex;
@@ -562,7 +592,7 @@
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: var(--t-radius-ctrl, 8px);
   border: none;
   background: transparent;
   color: var(--t-text-muted);
@@ -1021,7 +1051,7 @@
   width: 100%;
   min-height: 92px;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--t-radius-ctrl, 8px);
   border: 1px solid var(--t-border-control);
   background: var(--t-bg-sheet);
   color: var(--t-text-primary);
@@ -1054,7 +1084,7 @@
   align-items: flex-start;
   gap: 12px;
   padding: 14px 16px;
-  border-radius: 10px;
+  border-radius: var(--t-radius-card, 12px);
   border: 1px solid var(--t-border-default);
   background: var(--t-bg-sheet);
   cursor: pointer;
@@ -1219,14 +1249,14 @@
 }
 
 .ns-report-card {
-  border-radius: 14px;
+  border-radius: var(--t-radius-card, 12px);
   border: 1px solid var(--t-border-default);
   background: var(--t-bg-sheet);
   padding: 22px 24px;
 }
 
 .ns-path-card {
-  border-radius: 14px;
+  border-radius: var(--t-radius-card, 12px);
   border: 1px solid var(--t-border-default);
   background: var(--t-bg-sheet);
   padding: 18px 22px;

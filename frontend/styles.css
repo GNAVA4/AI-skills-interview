@@ -43,6 +43,10 @@
   --t-score-mid: #b4690e;
   --t-score-bad: #c4242a;
   --t-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --t-radius-sm: 6px;
+  --t-radius-ctrl: 8px;
+  --t-radius-card: 12px;
+  --t-radius-pill: 999px;
 }
 
 #stage.theme-dark {
@@ -1431,13 +1435,19 @@ summary:focus-visible,
 }
 
 .ws-composer-card:focus-within {
-  border-color: var(--t-focus-ring);
-  outline: 1px solid var(--t-focus-ring);
+  border-color: var(--t-border-control);
+  outline: none;
 }
 
 #stage.theme-dark .ws-composer-card:focus-within {
-  border-color: var(--t-focus-ring);
-  outline: 1px solid var(--t-focus-ring);
+  border-color: var(--t-border-control);
+  outline: none;
+}
+
+.ws-composer-ta:focus,
+.ws-composer-ta:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .ws-composer-ta {
@@ -1491,22 +1501,36 @@ summary:focus-visible,
 .ws-cc-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
+  gap: 6px;
+  height: 30px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--t-radius-ctrl);
   border: 1px solid var(--t-border-default);
   background: var(--t-bg-raised);
   color: var(--t-text-primary);
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   max-width: 290px;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.ws-cc-pill .ws-cc-ico,
+.ws-cc-pill .ws-cc-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ws-cc-pill .ws-cc-chev {
+  color: var(--t-text-muted);
+  margin-left: 1px;
 }
 
 #stage.theme-dark .ws-cc-pill {
@@ -2830,7 +2854,7 @@ body.page-dark .corner-pill {
 
 .ws-hint-card {
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--t-radius-card);
   background: var(--t-bg-raised);
   border: 1px solid var(--t-border-default);
   border-left: 3px solid var(--t-action-primary);
@@ -2854,20 +2878,21 @@ body.page-dark .corner-pill {
 .ws-hint-btn {
   width: 100%;
   height: 38px;
-  padding: 0 12px;
-  border-radius: 9px;
+  padding: 0 14px;
+  border-radius: var(--t-radius-ctrl);
   border: 1px dashed var(--t-action-primary);
   background: var(--t-pill-info-bg);
   color: var(--t-pill-info-ink);
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  transition: filter 0.12s;
+  gap: 7px;
+  transition: filter 0.12s, background-color 0.12s;
 }
 
 .ws-hint-btn:hover:not(:disabled) {

@@ -3590,7 +3590,7 @@
               time: nowHHMM(),
               role: "ai",
               text: h.text,
-              badge: { kind: "warn", text: `💡 Подсказка L${h.level} (${h.title} · −${h.penalty} б.)` },
+              badge: { kind: "warn", text: `Подсказка L${h.level} (${h.title} · −${h.penalty} б.)` },
               source: "Адаптивная подсказка"
             });
             persistState();
@@ -3641,7 +3641,9 @@
     const MODE_ICONS = {
       manual: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.5.5.5-2.5 7.5-7.5z"/></svg>',
       approve: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75L13.25 4v3.75c0 3.1-2.2 5.4-5.25 6.5-3.05-1.1-5.25-3.4-5.25-6.5V4L8 1.75z"/><path d="M5.75 8l1.5 1.5 3-3"/></svg>',
-      auto: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.75L3.5 9h4l-.5 5.25L12.5 7h-4L9 1.75z"/></svg>'
+      auto: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.75L3.5 9h4l-.5 5.25L12.5 7h-4L9 1.75z"/></svg>',
+      hint: '<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 13.75h3.6M6.5 11.5h3c0-1.1.75-1.8 1.45-2.6a4.25 4.25 0 1 0-5.9 0c.7.8 1.45 1.5 1.45 2.6z"/></svg>',
+      chevronDown: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>'
     };
     const MODE_META = {
       manual: { icon: MODE_ICONS.manual, label: "Ручной", desc: "ИИ предлагает код, вы сами вставляете его в файл" },
@@ -3700,21 +3702,13 @@
             </div>
           </div>`
         : "";
-      const takenCnt = !isInterview && Array.isArray(state.wsHintsTaken) ? state.wsHintsTaken.length : 0;
-      const hintBtnHtml = !isInterview
-        ? `<button type="button" class="ws-cc-pill" id="ws-tiered-hint-btn" title="Адаптивные подсказки (только в тренировке; влияют на балл)">
-            <span>💡</span>
-            <span>${takenCnt > 0 ? `Подсказки (${takenCnt})` : "Подсказка"}</span>
-          </button>`
-        : "";
-
       inputArea.innerHTML = "";
       const shell = document.createElement("div");
       shell.className = "ws-composer-shell";
       shell.innerHTML = `
         ${stuckBannerHtml}
         <div class="ws-composer-card">
-          <textarea class="ws-composer-ta" rows="3" placeholder="Что нужно сделать в проекте… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+          <textarea class="ws-composer-ta" rows="3" placeholder="Что нужно сделать в проекте…"></textarea>
           <div class="ws-composer-foot">
             <div class="ws-composer-left">
               <div class="ws-mode-menu" id="ws-mode-menu">
@@ -3729,16 +3723,15 @@
                   .join("")}
               </div>
               <button class="ws-cc-pill" id="ws-mode-trigger" title="Режим работы ИИ-агента">
-                <span>${curM.icon}</span>
+                <span class="ws-cc-ico">${curM.icon}</span>
                 <span>${curM.label}</span>
-                <span style="opacity:0.6;">▾</span>
+                <span class="ws-cc-chev">${MODE_ICONS.chevronDown}</span>
               </button>
               <button class="ws-cc-pill" id="ws-lm-btn" title="Подключение к ИИ через бэкенд server.py">
                 <span class="ws-api-dot ${!llmAlive ? "offline" : isLive ? "live" : ""}"></span>
                 <span>${isLive ? escapeHtml(cfg.model) + " · " + provTag : "Qwen 3.6 · заглушка"}</span>
-                <span style="opacity:0.6;">▾</span>
+                <span class="ws-cc-chev">${MODE_ICONS.chevronDown}</span>
               </button>
-              ${hintBtnHtml}
             </div>
             <div class="ws-composer-right">
               <div class="ws-ctx-wrap">
@@ -3798,13 +3791,6 @@
       ta.addEventListener("input", syncTaHeight);
       const menu = shell.querySelector("#ws-mode-menu");
       const trigger = shell.querySelector("#ws-mode-trigger");
-      const hintBtn = shell.querySelector("#ws-tiered-hint-btn");
-      if (hintBtn) {
-        hintBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          openTieredHintModal();
-        });
-      }
       const stuckOpenBtn = shell.querySelector("#ws-stuck-open-hint");
       if (stuckOpenBtn) {
         stuckOpenBtn.addEventListener("click", (e) => {
@@ -3987,7 +3973,7 @@
     }
 
     async function runTestsSuite(fromAgent) {
-      showToast("⏳ Запуск реальных Python-тестов...");
+      showToast("Запуск реальных Python-тестов…");
       const ev = AI.runTestsBackend
         ? await AI.runTestsBackend(state.wsCode, state.wsTaskId || "orders_dedupe")
         : AI.evaluateDedupeCode(state.wsCode);
@@ -4415,7 +4401,7 @@
             const titles = pendingDecs.map((d) => d.title).filter(Boolean);
             aiMsg.badge = {
               kind: "warn",
-              text: "⏸ Ждёт вашего решения: " + titles.join(", ")
+              text: "Ждёт вашего решения: " + titles.join(", ")
             };
           }
 
@@ -4878,7 +4864,8 @@
             ? `<div class="ws-hints-section">
                 ${tieredTakenHtml}
                 <button type="button" class="ws-hint-btn" id="ws-open-hint-btn">
-                  ${takenHints.length > 0 ? `Подсказки (открыто ${takenHints.length}/3)` : "💡 Запросить подсказку (L1–L3)"}
+                  ${MODE_ICONS.hint}
+                  <span>${takenHints.length > 0 ? `Подсказки (открыто ${takenHints.length}/3)` : "Запросить подсказку (L1–L3)"}</span>
                 </button>
               </div>
               <div class="ws-hint-foot">В тренировке подсказки открываются по желанию и снижают балл по уровню (L1 −4, L2 −10, L3 −22 б.). В собеседовании отключены.</div>`
@@ -4894,7 +4881,7 @@
           const switcherHtml = !guidedStep
             ? `<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
                 <label for="ws-task-select" style="font-size:12px;font-weight:500;color:var(--t-text-muted);">Активная задача</label>
-                <select id="ws-task-select" style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--t-border-rule);background:var(--t-bg-raised);color:var(--t-text-primary);font-size:12.5px;font-family:inherit;cursor:pointer;">
+                <select id="ws-task-select" class="ns-select" style="width:100%;height:34px;font-size:12.5px;">
                   ${RUNNABLE_TASKS.map((t) => `<option value="${t.id}" ${t.id === curTaskId ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
                 </select>
               </div>`
