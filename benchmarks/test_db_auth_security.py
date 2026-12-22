@@ -887,13 +887,41 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         }, cookie=olga_cookie)
         self.assertEqual(st, 409)
 
-        # 6. Team lead can reopen decision (unlocks is_locked=0)
+        # 5b. Once team lead accepted evaluation (accepted_hire), candidate Ivan CAN see their score & report (without team comments!)
+        st, ivan_mine_pub, _ = self._req("GET", "/api/attempts/mine", cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        ivan_att_row = next((a for a in ivan_mine_pub["attempts"] if a["id"] == att_id), None)
+        self.assertIsNotNone(ivan_att_row)
+        self.assertTrue(ivan_att_row["resultPublished"])
+        self.assertEqual(ivan_att_row["score"], overridden_score)
+
+        st, ivan_inv_pub, _ = self._req("GET", "/api/invitations/mine", cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        ivan_done_inv = next((x for x in ivan_inv_pub["done"] if x["id"] == inv_id), None)
+        self.assertIsNotNone(ivan_done_inv)
+        self.assertTrue(ivan_done_inv["resultPublished"])
+        self.assertEqual(ivan_done_inv["score"], overridden_score)
+
+        st, ivan_det_pub, _ = self._req("GET", f"/api/attempts/{att_id}", cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertFalse(ivan_det_pub.get("restricted", False))
+        self.assertTrue(ivan_det_pub.get("resultPublished"))
+        self.assertEqual(ivan_det_pub["attempt"]["score"], overridden_score)
+        self.assertIn("evaluation", ivan_det_pub)
+        self.assertNotIn("comments", ivan_det_pub)  # Internal team comments stay private!
+
+        # 6. Team lead can reopen decision (unlocks is_locked=0) -> score hidden from candidate again until re-accepted
         st, reopen_res, _ = self._req("POST", f"/api/invitations/{inv_id}/decision", {
             "decision": "reopen",
         }, cookie=olga_cookie)
         self.assertEqual(st, 200)
         self.assertFalse(reopen_res["isLocked"])
         self.assertEqual(reopen_res["status"], "submitted")
+
+        st, ivan_det_reopened, _ = self._req("GET", f"/api/attempts/{att_id}", cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(ivan_det_reopened.get("restricted"))
+        self.assertIsNone(ivan_det_reopened["attempt"]["score"])
 
     def test_10_qa_fixes_open_invite_code_nonadmin_probe_and_dedupe_drafts(self):
         # 1. Non-admin CAN run read-only /api/ai/test-connection (returns 200), while /api/ai/config remains 403

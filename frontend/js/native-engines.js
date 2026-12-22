@@ -933,13 +933,16 @@
           pct: `Итог: ${att.score ?? report.score ?? 0}/100 · тесты ${att.testsPassed ?? 0}/${att.testsTotal ?? 0} · распределение →`
         };
       } else {
+        const isPubInt = att.mode === "interview";
+        const teamLbl = dbData.teamName ? `команда «${dbData.teamName}»` : "";
         const subParts = [
           tMeta.title || att.taskTitle || att.taskId,
-          att.mode === "interview" ? "собеседование" : "тренировка",
+          isPubInt ? (teamLbl || "собеседование") : "тренировка",
+          isPubInt ? "оценка принята командой" : "",
           dateStr ? `сдано ${dateStr}` : ""
         ].filter(Boolean);
         cm = {
-          name: "Разбор попытки",
+          name: isPubInt ? "Оценка собеседования" : "Разбор попытки",
           sub: subParts.join(" · "),
           pct: `Итог: ${att.score ?? report.score ?? 0}/100 · тесты ${att.testsPassed ?? 0}/${att.testsTotal ?? 0} · распределение →`
         };
@@ -952,6 +955,7 @@
       };
     }
 
+    const isCandidatePublishedInterview = Boolean(!is43 && dbData && dbData.attempt && dbData.attempt.mode === "interview");
     const siblings = (is43 && dbData && Array.isArray(dbData.siblingAttempts)) ? dbData.siblingAttempts : [];
     const taskHistory = (!is43 && dbData && Array.isArray(dbData.taskHistory)) ? dbData.taskHistory : null;
     const reportTaskId = (dbData && dbData.attempt && dbData.attempt.taskId)
@@ -1183,14 +1187,19 @@
                 <p class="ns-page-sub">${esc(cm.sub)}</p>
                 <button type="button" id="ns-rep-dist" class="ns-link-back" style="margin:6px 0 0;font-size:13.5px;text-decoration:underline;">${esc(cm.pct)}</button>
               </div>
-              ${!is43 ? `
+              ${!is43 ? (isCandidatePublishedInterview ? `
+                <div class="ns-head-actions">
+                  <span class="ns-pill ns-pill-positive" style="height:32px;display:inline-flex;align-items:center;padding:0 12px;">✓ Принято командой</span>
+                  <button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Потренироваться</button>
+                </div>
+              ` : `
                 <div class="ns-head-actions">
                   <button type="button" id="ns-rep-history" class="ns-btn ns-btn-outline" style="display:inline-flex;align-items:center;gap:6px;">
                     ${HISTORY_ICON}<span>История решений${reportHistoryCount != null ? ` (${reportHistoryCount})` : ""}</span>
                   </button>
                   <button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button>
                 </div>
-              ` : siblingDropdownHtml}
+              `) : siblingDropdownHtml}
             </div>
 
             <div class="ns-utabs" data-nm="Вкладки" style="margin-bottom:0;">
@@ -1209,7 +1218,7 @@
                         <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Навыки</div>
                         ${is43 && typeof report.origScore === "number" && report.origScore !== report.score ? `<span class="ns-pill ns-pill-info">${report.aiRecalculated ? `Пересчитано ИИ (было ${report.origScore})` : `Скорректировано командой (было ${report.origScore})`}</span>` : ""}
                       </div>
-                      <button type="button" id="ns-rep-edit-metrics" class="rb-btn-outline" style="font-size:12.5px;padding:6px 12px;">Настроить метрики (ИИ)</button>
+                      ${isCandidatePublishedInterview ? "" : `<button type="button" id="ns-rep-edit-metrics" class="rb-btn-outline" style="font-size:12.5px;padding:6px 12px;">Настроить метрики (ИИ)</button>`}
                     </div>
                     ${is43 && report.overrideReason ? `<div style="font-size:12.5px;color:var(--t-text-muted);background:var(--t-bg-raised);padding:8px 12px;border-radius:8px;margin-bottom:6px;">${report.aiRecalculated ? "ИИ-пересчёт" : "Причина корректировки"}: ${esc(report.overrideReason)}</div>` : ""}
                     <div data-nm="Список">${axesRowsHtml}</div>

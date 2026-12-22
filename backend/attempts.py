@@ -1214,8 +1214,9 @@ def list_my_attempts(
                 continue
             seen_in_progress_tasks.add(tid)
         if is_int:
+            is_published = inv_st == "accepted_hire"
             pill = (
-                "Принято командой" if inv_st == "accepted_hire"
+                "Принято командой" if is_published
                 else "Рассмотрено" if inv_st == "rejected"
                 else "В процессе" if r["status"] in ("in_progress", "comprehension")
                 else "На проверке у команды"
@@ -1231,7 +1232,11 @@ def list_my_attempts(
                 "teamName": r.get("team_name") or "Команда",
                 "vacancy": r.get("inv_vacancy") or "",
                 "pill": pill,
-                "score": None,  # Privacy: team-only for interviews
+                "resultPublished": is_published,
+                "score": r.get("score") if is_published else None,
+                "testsPassed": r.get("tests_passed") if is_published else None,
+                "testsTotal": r.get("tests_total") if is_published else None,
+                "verdictShort": (r.get("verdict_short") or "") if is_published else "",
                 "createdAt": r.get("created_at"),
                 "submittedAt": r.get("submitted_at"),
             })
@@ -1334,8 +1339,13 @@ def get_attempt_detail(
     inv = db.fetchone("SELECT * FROM invitations WHERE id = ?", (att["invitation_id"],)) if att.get("invitation_id") else None
     tmap = _task_meta_map()
 
-    # Candidate viewing their own submitted/graded interview: hide team-only evaluation & comments!
-    if att["mode"] == "interview" and is_owner and not is_team_reviewer:
+    # Candidate viewing their own submitted/graded interview:
+    # Hide evaluation until team lead explicitly accepts the evaluation (`accepted_hire`).
+    # Once `accepted_hire`, candidate sees their own evaluation/code (NEVER internal team comments!).
+    is_published_interview_for_candidate = bool(
+        att["mode"] == "interview" and is_owner and not is_team_reviewer and inv and inv.get("status") == "accepted_hire"
+    )
+    if att["mode"] == "interview" and is_owner and not is_team_reviewer and not is_published_interview_for_candidate:
         if att["status"] in ("in_progress", "comprehension"):
             hydrated = _hydrate_active_attempt(db, att, inv)
             return 200, {"ok": True, "viewerRole": "candidate", **hydrated}
@@ -1398,7 +1408,8 @@ def get_attempt_detail(
 
     result: dict[str, Any] = {
         "ok": True,
-        "viewerRole": "team" if is_team_reviewer else "owner",
+        "viewerRole": "team" if is_team_reviewer else ("candidate" if is_published_interview_for_candidate else "owner"),
+        "resultPublished": is_published_interview_for_candidate,
         "teamRole": team_role,
         "attempt": _serialize_attempt_summary(att, inv, tmap),
         "taskMeta": {
@@ -1422,6 +1433,11 @@ def get_attempt_detail(
         "evaluation": evaluation,
         "metricScores": metric_scores,
     }
+
+    if is_published_interview_for_candidate:
+        team_row = db.fetchone("SELECT name FROM teams WHERE id = ?", (att["team_id"],)) if att.get("team_id") else None
+        result["teamName"] = (team_row or {}).get("name") or "Команда"
+        result["invitationStatus"] = inv["status"] if inv else "accepted_hire"
 
     if is_owner and att.get("mode") != "interview":
         result["taskHistory"] = _load_user_task_history(

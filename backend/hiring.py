@@ -320,7 +320,8 @@ def _serialize_my_invitation(row: dict[str, Any], task_map: dict[str, dict[str, 
         "attemptId": row.get("attempt_id"),
         "attemptStatus": row.get("attempt_status"),
         "submittedAt": row.get("attempt_submitted_at"),
-        "score": row.get("attempt_score"),
+        "resultPublished": row["status"] == "accepted_hire",
+        "score": row.get("attempt_score") if row["status"] == "accepted_hire" else None,
     }
 
 

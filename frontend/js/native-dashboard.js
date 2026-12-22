@@ -669,10 +669,15 @@
           : "";
         let rightHtml = "";
         const isIntInProgress = isInt && (i.status === "in_progress" || i.status === "comprehension");
+        const isIntPublished = isInt && Boolean(i.resultPublished || i.invitationStatus === "accepted_hire") && i.score != null;
         if (isInt) {
-          rightHtml = isIntInProgress
-            ? `<span class="ns-pill ns-pill-warning">В процессе</span>`
-            : `<span class="ns-pill ns-pill-info">${esc(i.pill || "На проверке у команды")}</span>`;
+          if (isIntInProgress) {
+            rightHtml = `<span class="ns-pill ns-pill-warning">В процессе</span>`;
+          } else if (isIntPublished) {
+            rightHtml = `<div style="display:flex;align-items:center;gap:10px;"><span class="ns-pill ns-pill-positive">Принято командой</span><strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong></div>`;
+          } else {
+            rightHtml = `<span class="ns-pill ns-pill-info">${esc(i.pill || "На проверке у команды")}</span>`;
+          }
         } else if (i.status === "graded" && i.score != null) {
           rightHtml = `<div style="display:flex;align-items:center;gap:10px;">${histBtnHtml}<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong></div>`;
         } else {
@@ -731,13 +736,21 @@
               navigateTo(att.invitationId ? "1:4039" : "1:2313");
               return;
             }
+            if ((att.resultPublished || att.invitationStatus === "accepted_hire") && att.id) {
+              if (api && api.setViewingAttemptId) api.setViewingAttemptId(att.id);
+              navigateTo("1:2542");
+              return;
+            }
             if (api && api.setLastSubmissionInfo) {
               api.setLastSubmissionInfo({
+                attemptId: att.id,
                 taskId: att.taskId,
                 taskTitle: att.taskTitle,
                 teamName: att.teamName,
                 submittedAt: att.submittedAt || att.createdAt,
-                invitationStatus: att.invitationStatus
+                invitationStatus: att.invitationStatus,
+                score: att.score,
+                resultPublished: Boolean(att.resultPublished)
               });
             }
             navigateTo("114:12321");
@@ -794,17 +807,32 @@
     const submittedDate = info.submittedAt ? fmtShortDate(info.submittedAt) : "сегодня";
     const emailTxt = prof.email || "вашу почту";
     const invStatus = info.invitationStatus || info.status || "submitted";
+    const isPublished = invStatus === "accepted_hire" && info.score != null;
     const step2Done = invStatus === "accepted_hire" || invStatus === "rejected";
+    const effectiveTitle = isPublished ? "Оценка принята командой" : title;
 
     const root = makeDashboardShell({
       activeNav,
       backTo,
-      crumbs: [{ label: "Практика" }, parentCrumb, { label: title }],
+      crumbs: [{ label: "Практика" }, parentCrumb, { label: effectiveTitle }],
       navigateTo,
       bodyHtml: `
         <div class="ns-page-narrow">
-          <h1 class="ns-page-title">${esc(title)}</h1>
+          <h1 class="ns-page-title">${esc(effectiveTitle)}</h1>
           <p class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · команда «${esc(teamName)}» · сдано ${esc(submittedDate)}</p>
+
+          ${isPublished ? `
+            <div class="ns-card" style="margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-color:var(--t-status-positive, #15803d);">
+              <div>
+                <div style="font-size:12.5px;color:var(--t-text-muted);margin-bottom:4px;">Итоговая оценка команды «${esc(teamName)}»</div>
+                <div style="display:flex;align-items:baseline;gap:8px;">
+                  <strong style="font-size:32px;line-height:1.05;font-variant-numeric:tabular-nums;">${esc(info.score)}</strong>
+                  <span style="font-size:14px;color:var(--t-text-muted);">/ 100 баллов</span>
+                </div>
+              </div>
+              ${info.attemptId ? `<button type="button" id="ns-sub-open-report" class="ns-btn ns-btn-primary">Открыть подробный разбор →</button>` : ""}
+            </div>
+          ` : ""}
 
           <div class="ns-card" style="margin-bottom:22px;">
             <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;">Что дальше</h2>
@@ -834,7 +862,9 @@
           </div>
 
           <p style="margin:0 0 22px;font-size:14px;color:var(--t-text-muted);line-height:1.55;">
-            Оценку и разбор видит только команда, которая вас пригласила. Хотите разбор для себя — решите эту задачу в тренировке: там путь и оценка видны сразу.
+            ${isPublished
+              ? "Тимлид принял и зафиксировал итоговую оценку. Вы можете открыть подробный разбор по навыкам или потренироваться на этой задаче самостоятельно."
+              : "Оценку и разбор видит только команда, которая вас пригласила. Как только тимлид примет оценку, она появится здесь и в разделе «Результаты»."}
           </p>
 
           <div style="display:flex;gap:12px;flex-wrap:wrap;">
@@ -844,6 +874,13 @@
         </div>
       `
     });
+    const openRepBtn = root.querySelector("#ns-sub-open-report");
+    if (openRepBtn && info.attemptId) {
+      openRepBtn.addEventListener("click", () => {
+        if (api && api.setViewingAttemptId) api.setViewingAttemptId(info.attemptId);
+        navigateTo("1:2542");
+      });
+    }
     const prBtn = root.querySelector("#ns-sub-practice");
     if (prBtn) {
       prBtn.addEventListener("click", () => {
@@ -948,11 +985,13 @@
             const api = authApi();
             if (api && api.setActiveInvitation) api.setActiveInvitation(inv);
             if (enh().selectTaskId) enh().selectTaskId(inv.taskId);
-            navigateTo("1:3442");
+            // Already started interview -> resume directly in IDE (1:4039), skip rules screen!
+            navigateTo(inv.status === "solving" ? "1:4039" : "1:3442");
           });
         });
       } else {
         bodyEl.innerHTML = items.map((inv) => {
+          const isPublished = inv.status === "accepted_hire" && inv.score != null;
           const statusLbl = inv.status === "accepted_hire" ? "Принято командой"
             : inv.status === "rejected" ? "Рассмотрено"
             : inv.status === "expired" ? "Срок истёк"
@@ -962,13 +1001,16 @@
             inv.vacancy ? `вакансия «${inv.vacancy}»` : "",
             inv.submittedAt ? `сдано ${fmtShortDate(inv.submittedAt)}` : ""
           ].filter(Boolean);
+          const rightEl = isPublished
+            ? `<div style="display:flex;align-items:center;gap:10px;"><span class="ns-pill ns-pill-positive">${esc(statusLbl)}</span><strong style="font-size:15px;font-variant-numeric:tabular-nums;">${inv.score}</strong></div>`
+            : `<span class="ns-pill ns-pill-info">${esc(statusLbl)}</span>`;
           return `
             <div class="ns-task-row" data-done-inv="${esc(inv.id)}">
               <div>
                 <div class="ns-task-title">${esc(inv.taskTitle)}</div>
                 <div class="ns-task-meta">${esc(parts.join(" · "))}</div>
               </div>
-              <span class="ns-pill ns-pill-info">${esc(statusLbl)}</span>
+              ${rightEl}
             </div>
           `;
         }).join("");
@@ -976,13 +1018,21 @@
           row.addEventListener("click", () => {
             const inv = doneList.find((x) => x.id === row.dataset.doneInv);
             const api = authApi();
+            if (inv && inv.status === "accepted_hire" && inv.attemptId) {
+              if (api && api.setViewingAttemptId) api.setViewingAttemptId(inv.attemptId);
+              navigateTo("1:2542");
+              return;
+            }
             if (inv && api && api.setLastSubmissionInfo) {
               api.setLastSubmissionInfo({
+                attemptId: inv.attemptId,
                 taskId: inv.taskId,
                 taskTitle: inv.taskTitle,
                 teamName: inv.teamName,
                 submittedAt: inv.submittedAt,
-                invitationStatus: inv.status
+                invitationStatus: inv.status,
+                score: inv.score,
+                resultPublished: Boolean(inv.resultPublished)
               });
             }
             navigateTo("114:12321");
