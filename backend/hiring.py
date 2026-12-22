@@ -15,7 +15,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from backend.accounts import _slugify_team, get_membership, list_user_teams, normalize_email
+from backend.accounts import _slugify_team, get_membership, is_unclaimed_invite_email, list_user_teams, normalize_email
 from backend.db import Database, new_id, slugify_metric_key, utc_now
 from tasks.registry import RECOMMENDED_METRIC_PROFILES, list_runnable_tasks, normalize_task_id
 
@@ -387,13 +387,44 @@ def accept_invitation_by_code(db: Database, user_row: dict[str, Any], raw_code: 
     user_email = normalize_email(user_row["email"])
     cand_email = normalize_email(row.get("cand_email", ""))
     cand_uid = row.get("cand_user_id")
+    is_open_invite = is_unclaimed_invite_email(cand_email)
     if cand_uid and cand_uid != user_row["id"]:
         return 403, {"ok": False, "error": "Это приглашение уже привязано к другому аккаунту."}
-    if cand_email and cand_email != user_email:
+    if cand_email and not is_open_invite and cand_email != user_email:
         return 403, {"ok": False, "error": f"Этот код выдан для другой почты ({cand_email})."}
 
     stmts: list[tuple[str, tuple[Any, ...]]] = []
-    if not cand_uid:
+    if is_open_invite:
+        # Claim open invite code: merge into existing (team_id, email) candidate card (1:N!) or bind placeholder card
+        existing_card = db.fetchone(
+            "SELECT id FROM candidates WHERE team_id = ? AND LOWER(email) = LOWER(?)",
+            (row["team_id"], user_email),
+        )
+        if existing_card and existing_card["id"] != row["cand_id"]:
+            stmts.append((
+                "UPDATE invitations SET candidate_id = ?, updated_at = ? WHERE id = ?",
+                (existing_card["id"], now, row["id"]),
+            ))
+            stmts.append((
+                "UPDATE candidates SET user_id = ?, full_name = COALESCE(NULLIF(full_name, ''), ?), updated_at = ? WHERE id = ?",
+                (user_row["id"], user_row.get("full_name") or user_email, now, existing_card["id"]),
+            ))
+            stmts.append((
+                "DELETE FROM candidates WHERE id = ? AND NOT EXISTS (SELECT 1 FROM invitations WHERE candidate_id = ?)",
+                (row["cand_id"], row["cand_id"]),
+            ))
+        else:
+            stmts.append((
+                """
+                UPDATE candidates
+                SET user_id = ?, email = ?,
+                    full_name = CASE WHEN full_name LIKE 'Кандидат (%' OR full_name = '' THEN ? ELSE full_name END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (user_row["id"], user_email, user_row.get("full_name") or user_email, now, row["cand_id"]),
+            ))
+    elif not cand_uid:
         stmts.append(("UPDATE candidates SET user_id = ?, updated_at = ? WHERE id = ?", (user_row["id"], now, row["cand_id"])))
     if row["status"] == "invited":
         stmts.append((
@@ -445,11 +476,9 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
         return status, {"ok": False, "error": err or "Команда не найдена."}
 
     cand_name = str(body.get("candidateName") or body.get("name") or "").strip()
-    cand_email = normalize_email(body.get("candidateEmail") or body.get("email") or "")
-    if len(cand_name) < 2:
-        return 400, {"ok": False, "error": "Введите имя кандидата."}
-    if not cand_email or not _EMAIL_RE.match(cand_email):
-        return 400, {"ok": False, "error": "Введите корректную почту кандидата."}
+    cand_email_raw = normalize_email(body.get("candidateEmail") or body.get("email") or "")
+    if cand_email_raw and not _EMAIL_RE.match(cand_email_raw):
+        return 400, {"ok": False, "error": "Введите корректную почту кандидата или оставьте поле пустым для открытого кода."}
 
     raw_task_id = str(body.get("taskId") or "").strip()
     tmap = _task_title_map()
@@ -521,16 +550,29 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
     now = utc_now()
     expires_at = (datetime.now(timezone.utc) + timedelta(days=deadline_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1:N Candidate Upsert by UNIQUE(team_id, email)
-    existing_cand = db.fetchone(
-        "SELECT * FROM candidates WHERE team_id = ? AND LOWER(email) = LOWER(?)",
-        (team["id"], cand_email),
-    )
-    linked_user = db.fetchone("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", (cand_email,))
-    linked_uid = linked_user["id"] if linked_user else None
-
     inv_id = new_id("inv")
     invite_code = _generate_invite_code(db)
+    is_open_code = not bool(cand_email_raw)
+    cand_email = cand_email_raw if cand_email_raw else f"unclaimed+{inv_id}@invite.local"
+    if not cand_name:
+        cand_name = f"Кандидат ({invite_code})"
+
+    # 1:N Candidate Upsert by UNIQUE(team_id, email)
+    existing_cand = (
+        db.fetchone(
+            "SELECT * FROM candidates WHERE team_id = ? AND LOWER(email) = LOWER(?)",
+            (team["id"], cand_email),
+        )
+        if not is_open_code
+        else None
+    )
+    linked_user = (
+        db.fetchone("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", (cand_email,))
+        if not is_open_code
+        else None
+    )
+    linked_uid = linked_user["id"] if linked_user else None
+
     stmts: list[tuple[str, tuple[Any, ...]]] = []
 
     if existing_cand:
@@ -599,7 +641,8 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
             "candidateId": cand_id,
             "candidateCode": cand_code,
             "candidateName": cand_name,
-            "candidateEmail": cand_email,
+            "candidateEmail": "" if is_open_code else cand_email,
+            "isOpenCode": is_open_code,
             "candidateAccountLinked": bool(linked_uid),
             "taskId": task_id,
             "taskTitle": tmeta["title"],
@@ -647,13 +690,14 @@ def list_team_candidates(
     *,
     team_id: str | None = None,
     task_id: str | None = None,
+    candidate_id: str | None = None,
     status_filter: str | None = None,
     q: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """
     1:N Candidates list for team lead / team members:
-      - Each candidate card aggregates ALL invitations & attempts assigned to them in this team.
-      - Supports filtering by `taskId` (1:N task filter), `status` bucket, and search query `q`.
+      - Uses a single batched Turso/SQLite round-trip for candidates + invitations/attempts.
+      - Supports filtering by `candidateId`, `taskId`, `status` bucket, and search query `q`.
     """
     team, role, st, err = _resolve_team_for_user(db, user_row, team_id, auto_create=False)
     if err or not team:
@@ -664,31 +708,36 @@ def list_team_candidates(
                 "teamName": "",
                 "candidates": [],
                 "availableTasks": [],
+                "availableCandidates": [],
                 "counts": {"all": 0, "waiting": 0, "solving": 0, "invited": 0, "accepted": 0},
             }
         return st, {"ok": False, "error": err or "Нет доступа."}
 
-    cand_rows = db.fetchall(
-        "SELECT * FROM candidates WHERE team_id = ? ORDER BY updated_at DESC, created_at DESC",
-        (team["id"],),
-    )
-    inv_rows = db.fetchall(
-        """
-        SELECT
-            i.*,
-            a.id AS attempt_id,
-            a.status AS attempt_status,
-            a.score AS attempt_score,
-            a.tests_passed AS attempt_tests_passed,
-            a.tests_total AS attempt_tests_total,
-            a.submitted_at AS attempt_submitted_at
-        FROM invitations i
-        LEFT JOIN attempts a ON a.invitation_id = i.id
-        WHERE i.team_id = ?
-        ORDER BY i.created_at DESC
-        """,
-        (team["id"],),
-    )
+    batch_res = db.batch([
+        (
+            "SELECT * FROM candidates WHERE team_id = ? ORDER BY updated_at DESC, created_at DESC",
+            (team["id"],),
+        ),
+        (
+            """
+            SELECT
+                i.*,
+                a.id AS attempt_id,
+                a.status AS attempt_status,
+                a.score AS attempt_score,
+                a.tests_passed AS attempt_tests_passed,
+                a.tests_total AS attempt_tests_total,
+                a.submitted_at AS attempt_submitted_at
+            FROM invitations i
+            LEFT JOIN attempts a ON a.invitation_id = i.id
+            WHERE i.team_id = ?
+            ORDER BY i.created_at DESC
+            """,
+            (team["id"],),
+        ),
+    ])
+    cand_rows = batch_res[0]["rows"]
+    inv_rows = batch_res[1]["rows"]
 
     tmap = _task_title_map()
     task_counter: dict[str, int] = {}
@@ -729,13 +778,29 @@ def list_team_candidates(
     clean_task = str(task_id or "").strip()
     if clean_task == "all":
         clean_task = ""
+    clean_cand = str(candidate_id or "").strip()
+    if clean_cand == "all":
+        clean_cand = ""
     clean_status = str(status_filter or "").strip()
     if clean_status == "all":
         clean_status = ""
     clean_q = str(q or "").strip().lower()
 
+    available_candidates = [
+        {
+            "id": c["id"],
+            "fullName": c["full_name"],
+            "candidateCode": c["candidate_code"],
+            "tasksCount": len(invs_by_cand.get(c["id"], [])),
+        }
+        for c in cand_rows
+        if invs_by_cand.get(c["id"])
+    ]
+
     all_for_task: list[dict[str, Any]] = []
     for c in cand_rows:
+        if clean_cand and c["id"] != clean_cand:
+            continue
         c_invs = invs_by_cand.get(c["id"], [])
         if clean_task:
             c_invs = [iv for iv in c_invs if iv["taskId"] == clean_task]
@@ -748,12 +813,14 @@ def list_team_candidates(
             if c_invs
             else "invited"
         )
+        display_email = "" if is_unclaimed_invite_email(c.get("email")) else c["email"]
         card = {
             "id": c["id"],
             "candidateCode": c["candidate_code"],
             "userId": c.get("user_id"),
             "fullName": c["full_name"],
-            "email": c["email"],
+            "email": display_email,
+            "isOpenCode": is_unclaimed_invite_email(c.get("email")),
             "track": c.get("track") or "Бэкенд",
             "level": c.get("level") or "middle",
             "primaryVacancy": c.get("primary_vacancy") or (c_invs[0]["vacancy"] if c_invs else ""),
@@ -801,5 +868,6 @@ def list_team_candidates(
         "isDemoTeam": bool(team.get("is_demo")),
         "candidates": filtered,
         "availableTasks": available_tasks,
+        "availableCandidates": available_candidates,
         "counts": counts,
     }

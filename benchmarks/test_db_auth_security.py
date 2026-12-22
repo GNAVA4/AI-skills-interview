@@ -895,6 +895,93 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         self.assertFalse(reopen_res["isLocked"])
         self.assertEqual(reopen_res["status"], "submitted")
 
+    def test_10_qa_fixes_open_invite_code_nonadmin_probe_and_dedupe_drafts(self):
+        # 1. Non-admin CAN run read-only /api/ai/test-connection (returns 200), while /api/ai/config remains 403
+        st, _, olga_cookie = self._req("POST", "/api/auth/login", {
+            "email": "olga@test.ru",
+            "password": "NewPassword456!",
+        }, ip_header="10.0.0.50")
+        self.assertEqual(st, 200)
+
+        st, probe, _ = self._req("POST", "/api/ai/test-connection", {"provider": "stub"}, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(probe["ok"])
+
+        st, _, _ = self._req("POST", "/api/ai/config", {"provider": "stub"}, cookie=olga_cookie)
+        self.assertEqual(st, 403)
+
+        # 2. Olga generates an OPEN invite code (NO email, NO name!) to share in Telegram
+        st, open_inv, _ = self._req("POST", "/api/invitations", {
+            "taskId": "wallet_concurrency",
+            "vacancy": "Backend Senior",
+            "timeLimitMin": 120,
+            "deadlineDays": 7,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        self.assertTrue(open_inv["invitation"]["isOpenCode"])
+        self.assertEqual(open_inv["invitation"]["candidateEmail"], "")
+        open_code = open_inv["invitation"]["code"]
+
+        # Preview hides internal placeholder email
+        st, prev, _ = self._req("GET", f"/api/invitations/preview?code={open_code}")
+        self.assertEqual(st, 200)
+        self.assertEqual(prev["invitation"]["candidateEmail"], "")
+
+        # Brand-new candidate registers directly with open_code -> automatically binds to Olga's team!
+        st, reg, maria_cookie = self._req("POST", "/api/auth/register", {
+            "fullName": "Мария Открытая",
+            "email": "maria.open@test.ru",
+            "password": "Password123!",
+            "inviteCode": open_code,
+        }, ip_header="10.0.0.51")
+        self.assertEqual(st, 201)
+        self.assertEqual(reg["registrationPath"], "interview")
+
+        # Olga generates a SECOND open invite code -> Maria claims it in 3.2 -> merges into her existing 1:N candidate card!
+        st, open_inv2, _ = self._req("POST", "/api/invitations", {
+            "taskId": "demand_forecast",
+            "vacancy": "Backend Senior",
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        st, acc2, _ = self._req("POST", "/api/invitations/accept", {
+            "code": open_inv2["invitation"]["code"],
+        }, cookie=maria_cookie)
+        self.assertEqual(st, 200)
+
+        # Verify Olga's 4.1 list has Maria with 2 tasks under ONE candidate card AND supports ?candidateId= filter!
+        st, c_all, _ = self._req("GET", "/api/candidates", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertIn("availableCandidates", c_all)
+        maria_card = next((c for c in c_all["candidates"] if c["email"] == "maria.open@test.ru"), None)
+        self.assertIsNotNone(maria_card)
+        self.assertEqual(maria_card["tasksCount"], 2)
+
+        st, c_one, _ = self._req("GET", f"/api/candidates?candidateId={maria_card['id']}", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(c_one["candidates"]), 1)
+        self.assertEqual(c_one["candidates"][0]["id"], maria_card["id"])
+
+        # 3. Verify GET /api/comparison?taskId=all returns graded candidates for 5.3 live impact
+        st, cmp_all, _ = self._req("GET", "/api/comparison?taskId=all", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(len(cmp_all["candidates"]), 1)
+
+        # 4. Restarting training (forceNew=True) cleans up prior in_progress draft so 2.6 has NO duplicate!
+        st, a1, _ = self._req("POST", "/api/attempts/start", {"taskId": "data_cleaning", "mode": "training"}, cookie=maria_cookie)
+        self.assertEqual(st, 201)
+        st, a2, _ = self._req("POST", "/api/attempts/start", {"taskId": "data_cleaning", "mode": "training", "forceNew": True}, cookie=maria_cookie)
+        self.assertEqual(st, 201)
+        self.assertNotEqual(a1["attempt"]["id"], a2["attempt"]["id"])
+        # Only 1 in_progress attempt exists in DB for data_cleaning, and untouched empty draft is hidden in 2.6!
+        cnt_row = self.db.fetchone(
+            "SELECT COUNT(*) AS cnt FROM attempts WHERE task_id = 'data_cleaning' AND status = 'in_progress' AND user_id = ?",
+            (reg["user"]["id"],),
+        )
+        self.assertEqual(cnt_row["cnt"], 1)
+        st, mine_m, _ = self._req("GET", "/api/attempts/mine", cookie=maria_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual([a for a in mine_m["attempts"] if a["taskId"] == "data_cleaning"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

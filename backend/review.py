@@ -600,7 +600,9 @@ def get_team_comparison(
     ]
 
     clean_task = str(task_id or "").strip()
-    if clean_task and clean_task != "all" and clean_task in counts_by_task:
+    if clean_task == "all":
+        selected_task_id = None
+    elif clean_task and clean_task in counts_by_task:
         selected_task_id = clean_task
     elif available_tasks:
         selected_task_id = available_tasks[0]["id"]

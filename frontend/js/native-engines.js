@@ -566,15 +566,24 @@
     }
 
     const siblings = (is43 && dbData && Array.isArray(dbData.siblingAttempts)) ? dbData.siblingAttempts : [];
-    const siblingSwitcherHtml = siblings.length > 1 ? `
-      <div class="ns-card-raised" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;">
-        <span style="font-size:12.5px;font-weight:600;color:var(--t-text-muted);">Задачи кандидата (${siblings.length}):</span>
-        ${siblings.map((s) => {
-          const canOpen = Boolean(s.attemptId && (s.attemptStatus === "graded" || s.score != null));
-          const active = Boolean(s.isCurrent);
-          const badge = s.score != null ? ` · ${s.score}` : (s.invitationStatus === "solving" ? " · решает" : " · не начал");
-          return `<button type="button" class="ns-btn ${active ? "ns-btn-primary" : "ns-btn-outline"}" style="height:32px;padding:0 12px;font-size:12.5px;" ${canOpen && !active ? `data-sib-att="${esc(s.attemptId)}"` : "disabled"}>${esc(s.taskTitle)}${esc(badge)}</button>`;
-        }).join("")}
+    const siblingDropdownHtml = siblings.length > 1 ? `
+      <div class="ns-head-actions" style="position:relative;">
+        <button type="button" id="ns-sib-toggle" class="ns-btn ns-btn-outline" style="height:36px;padding:0 14px;font-size:13px;">
+          Все задачи кандидата (${siblings.length}) ▾
+        </button>
+        <div id="ns-sib-menu" style="display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:290px;max-width:360px;max-height:320px;overflow-y:auto;background:var(--t-bg-sheet);border:1px solid var(--t-border-default);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,0.14);padding:6px;">
+          ${siblings.map((s) => {
+            const canOpen = Boolean(s.attemptId && (s.attemptStatus === "graded" || s.score != null));
+            const active = Boolean(s.isCurrent);
+            const rightTxt = s.score != null ? `${s.score}/100` : (s.invitationStatus === "solving" ? "Решает" : "Не начал");
+            return `
+              <button type="button" ${canOpen && !active ? `data-sib-att="${esc(s.attemptId)}"` : "disabled"} style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px;border:none;border-radius:8px;text-align:left;font-size:13px;background:${active ? "var(--t-bg-raised)" : "transparent"};color:var(--t-text-primary);cursor:${canOpen && !active ? "pointer" : "default"};opacity:${canOpen || active ? "1" : "0.6"};">
+                <span style="font-weight:${active ? "600" : "400"};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${active ? "✓ " : ""}${esc(s.taskTitle)}</span>
+                <span style="font-size:12px;color:var(--t-text-muted);font-variant-numeric:tabular-nums;flex-shrink:0;">${esc(rightTxt)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
       </div>
     ` : "";
 
@@ -732,13 +741,11 @@
             </p>
             ${teamRole === "team_lead" ? `<button type="button" id="ns-dec-reopen" class="ns-btn ns-btn-outline ns-btn-block" style="margin-bottom:8px;">Снять блокировку (тимлид)</button>` : ""}
           ` : `
-            <label class="ns-check-row" style="margin-bottom:12px;">
+            <label class="ns-check-row" style="margin-bottom:14px;">
               <input type="checkbox" id="ns-dec-reviewed" checked />
               <span>Путь и разбор по навыкам просмотрены</span>
             </label>
-            <input id="ns-dec-note" class="ns-input" style="height:36px;font-size:13px;margin-bottom:10px;" placeholder="Заметка к решению (необязательно)" value="${esc((invInfo && invInfo.decisionNote) || "")}" />
             <button type="button" id="ns-dec-accept" class="ns-btn ns-btn-primary ns-btn-block">Принять оценку</button>
-            <button type="button" id="ns-dec-reject" class="ns-btn ns-btn-outline ns-btn-block" style="margin-top:8px;color:var(--t-status-negative, #c4242a);">Отклонить кандидата</button>
             <button type="button" id="ns-dec-change" class="ns-btn ns-btn-block" style="margin-top:8px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);color:var(--t-text-primary);">Изменить оценку</button>
           `}
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--t-border-rule);">
@@ -780,10 +787,8 @@
                 <p class="ns-page-sub">${esc(cm.sub)}</p>
                 <button type="button" id="ns-rep-dist" class="ns-link-back" style="margin:6px 0 0;font-size:13.5px;text-decoration:underline;">${esc(cm.pct)}</button>
               </div>
-              ${!is43 ? `<div class="ns-head-actions"><button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button></div>` : ""}
+              ${!is43 ? `<div class="ns-head-actions"><button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button></div>` : siblingDropdownHtml}
             </div>
-
-            ${siblingSwitcherHtml}
 
             <div class="ns-utabs" data-nm="Вкладки" style="margin-bottom:0;">
               <button type="button" class="ns-utab ${!isCodeTab ? "active" : ""}" data-nm="Вкладка / Разбор">Разбор</button>
@@ -849,7 +854,22 @@
       `
     });
 
-    // 1:N Candidate Task Switcher bindings
+    // Compact "Все задачи кандидата" dropdown bindings
+    const sibToggle = root.querySelector("#ns-sib-toggle");
+    const sibMenu = root.querySelector("#ns-sib-menu");
+    if (sibToggle && sibMenu) {
+      sibToggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = sibMenu.style.display === "block";
+        sibMenu.style.display = isOpen ? "none" : "block";
+      });
+      document.addEventListener("click", (e) => {
+        if (!document.contains(sibMenu)) return;
+        if (!sibMenu.contains(e.target) && e.target !== sibToggle) {
+          sibMenu.style.display = "none";
+        }
+      });
+    }
     root.querySelectorAll("[data-sib-att]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextId = btn.dataset.sibAtt;

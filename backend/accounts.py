@@ -25,6 +25,11 @@ def normalize_email(email: str) -> str:
     return str(email or "").strip().lower()
 
 
+def is_unclaimed_invite_email(raw: str | None) -> bool:
+    clean = normalize_email(raw or "")
+    return clean.startswith("unclaimed+") and clean.endswith("@invite.local")
+
+
 def _make_initials(full_name: str) -> str:
     parts = [p for p in re.split(r"\s+", str(full_name or "").strip()) if p]
     if not parts:
@@ -96,7 +101,7 @@ def _validate_registration_code(db: Database, raw_code: str, email: str) -> tupl
         if inv.get("expires_at") and inv["expires_at"] < now:
             return None, None, "Срок действия приглашения на собеседование истёк."
         cand_email = normalize_email(inv.get("candidate_email", ""))
-        if cand_email and email and cand_email != email:
+        if cand_email and not is_unclaimed_invite_email(cand_email) and email and cand_email != email:
             return None, None, f"Этот код собеседования выдан для другой почты ({cand_email})."
         return "interview", inv, None
 
@@ -240,6 +245,31 @@ def register_user(db: Database, body: dict[str, Any]) -> tuple[int, dict[str, An
     )
 
     if kind == "interview" and code_rec:
+        cand_id = code_rec["candidate_id"]
+        cand_email = normalize_email(code_rec.get("candidate_email", ""))
+        if is_unclaimed_invite_email(cand_email):
+            existing_team_cand = db.fetchone(
+                "SELECT id FROM candidates WHERE team_id = ? AND LOWER(email) = LOWER(?)",
+                (code_rec["team_id"], email),
+            )
+            if existing_team_cand and existing_team_cand["id"] != cand_id:
+                stmts.append((
+                    "UPDATE invitations SET candidate_id = ?, updated_at = ? WHERE id = ?",
+                    (existing_team_cand["id"], now, code_rec["id"]),
+                ))
+                stmts.append((
+                    "UPDATE candidates SET user_id = ?, full_name = ?, updated_at = ? WHERE id = ?",
+                    (user_id, full_name, now, existing_team_cand["id"]),
+                ))
+                stmts.append((
+                    "DELETE FROM candidates WHERE id = ? AND NOT EXISTS (SELECT 1 FROM invitations WHERE candidate_id = ?)",
+                    (cand_id, cand_id),
+                ))
+            else:
+                stmts.append((
+                    "UPDATE candidates SET user_id = ?, email = ?, full_name = ?, updated_at = ? WHERE id = ?",
+                    (user_id, email, full_name, now, cand_id),
+                ))
         stmts.append(
             (
                 "UPDATE invitations SET status = 'accepted', accepted_at = COALESCE(accepted_at, ?), updated_at = ? WHERE id = ? AND status = 'invited'",
@@ -633,7 +663,7 @@ def preview_interview_invite_code(db: Database, raw_code: str) -> tuple[int, dic
             "expiresAt": row["expires_at"],
             "teamName": row["team_name"],
             "inviterName": row["inviter_name"] or "",
-            "candidateName": row["candidate_name"],
-            "candidateEmail": row["candidate_email"],
+            "candidateName": "" if is_unclaimed_invite_email(row.get("candidate_email")) and str(row.get("candidate_name") or "").startswith("Кандидат (") else row["candidate_name"],
+            "candidateEmail": "" if is_unclaimed_invite_email(row.get("candidate_email")) else row["candidate_email"],
         },
     }

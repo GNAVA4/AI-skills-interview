@@ -343,7 +343,13 @@ def start_or_resume_attempt(
         mode = "training"
     force_new = bool(body.get("forceNew"))
 
-    if not force_new:
+    if force_new:
+        # Clean up any abandoned in-progress training drafts for this task so 2.6 never shows ghost duplicates
+        db.execute(
+            "DELETE FROM attempts WHERE user_id = ? AND task_id = ? AND mode = ? AND status = 'in_progress'",
+            (user_row["id"], task_id, mode),
+        )
+    else:
         existing = db.fetchone(
             """
             SELECT * FROM attempts
@@ -1098,12 +1104,20 @@ def list_my_attempts(db: Database, user_row: dict[str, Any]) -> tuple[int, dict[
     tmap = _task_meta_map()
     attempts_out: list[dict[str, Any]] = []
     task_statuses: dict[str, dict[str, Any]] = {}
+    graded_training_tasks = {r["task_id"] for r in rows if r["mode"] != "interview" and r["status"] == "graded"}
+    seen_in_progress_tasks: set[str] = set()
 
     for r in rows:
         tid = r["task_id"]
         tmeta = tmap.get(tid) or {}
         is_int = r["mode"] == "interview"
         inv_st = r.get("inv_status") or ""
+        if not is_int and r["status"] == "in_progress":
+            # Hide untouched empty training drafts (0 runs & 0 tokens) and duplicate/superseded drafts
+            has_activity = int(r.get("test_runs_used") or 0) > 0 or int(r.get("tokens_input") or 0) > 0 or int(r.get("tokens_output") or 0) > 0
+            if not has_activity or tid in seen_in_progress_tasks or tid in graded_training_tasks:
+                continue
+            seen_in_progress_tasks.add(tid)
         if is_int:
             pill = (
                 "Принято командой" if inv_st == "accepted_hire"

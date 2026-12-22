@@ -1004,9 +1004,14 @@
             <button type="button" class="rb-btn-outline" id="lm-test-btn">Проверить подключение</button>
           </div>
         </div>
-        <div class="rm-foot" style="gap:8px;">
-          <button type="button" class="rb-btn-outline" data-rm-close>Отмена</button>
-          <button type="button" class="rm-btn-primary" id="lm-save-btn">Сохранить настройки</button>
+        <div class="rm-foot" style="gap:8px;align-items:center;">
+          ${window.__APP_AUTH__ && window.__APP_AUTH__.isHttp && !window.__APP_AUTH__.isAdmin()
+            ? `<span style="margin-right:auto;font-size:12px;color:var(--t-text-faint);">Переключать провайдер может администратор</span>`
+            : ""}
+          <button type="button" class="rb-btn-outline" data-rm-close>Закрыть</button>
+          ${!window.__APP_AUTH__ || !window.__APP_AUTH__.isHttp || window.__APP_AUTH__.isAdmin()
+            ? `<button type="button" class="rm-btn-primary" id="lm-save-btn">Сохранить настройки</button>`
+            : ""}
         </div>
       </div>
     `);
@@ -1066,7 +1071,8 @@
       }
     });
 
-    bd.querySelector("#lm-save-btn").addEventListener("click", async () => {
+    const saveLmBtn = bd.querySelector("#lm-save-btn");
+    if (saveLmBtn) saveLmBtn.addEventListener("click", async () => {
       const prov = bd.querySelector('input[name="ai-prov"]:checked')?.value || "neuroadapter";
       const nextCfg = isLocked
         ? { ...cfg, provider: prov }
@@ -5249,12 +5255,18 @@
             const tid = state.wsTaskId || "orders_dedupe";
             resetWorkspaceSession(tid);
             state.wsAttemptId = null;
+            state.wsHintsTaken = [];
             await loadTaskIntoWorkspace(tid, true);
             const authR = window.__APP_AUTH__;
             if (authR && authR.isHttp && authR.startAttempt) {
               const nr = await authR.startAttempt({ taskId: tid, mode: guidedStep ? "guided" : "training", forceNew: true });
               if (nr.ok) applyServerAttemptData(nr);
             }
+            if (typeof renderAgentHeader === "function") renderAgentHeader();
+            if (typeof renderChat === "function") renderChat();
+            if (typeof renderClaudeStyleComposer === "function") renderClaudeStyleComposer();
+            if (typeof renderRightPane === "function") renderRightPane();
+            if (typeof updateRunsCounter === "function") updateRunsCounter();
             showToast("✓ Задание начато заново");
           });
           topBar.appendChild(restartBtn);
@@ -5545,21 +5557,21 @@
     const metricsCardSlot = stack.children[0];
     const impactCardSlot = stack.children[2] || stack.children[1] || null;
 
+    let liveCandidates = [];
+    let liveImpactLoaded = false;
+
     function computeCandidateNewScore(cand) {
-      const scoreByMetric = {
-        "Постановка запроса": cand.scores[0],
-        "Проверка ответа ИИ": cand.scores[1],
-        "Итерации и правки": cand.scores[2],
-        "Понимание решения": cand.scores[3],
-        "Эффективность": cand.scores[4]
-      };
+      const scoreByMetric = cand.scoresByMetric || {};
       const totalW = state.rubricMetrics.reduce((s, m) => s + (m.weight || 0), 0) || 100;
+      const existingScores = Object.values(scoreByMetric).filter((v) => typeof v === "number");
+      const fallbackAvg = existingScores.length ? existingScores.reduce((a, b) => a + b, 0) / existingScores.length : 3;
       const weighted = state.rubricMetrics.reduce((acc, m) => {
-        const sc = scoreByMetric[m.name] !== undefined ? scoreByMetric[m.name] : 4;
+        const sc = typeof scoreByMetric[m.name] === "number" ? scoreByMetric[m.name] : fallbackAvg;
         return acc + (sc / 5) * (m.weight / totalW) * 100;
       }, 0);
       const cw = typeof state.codeWeight === "number" ? state.codeWeight : 5;
-      return Math.round(weighted * ((100 - cw) / 100) + 95 * (cw / 100));
+      const tPct = typeof cand.testPct === "number" ? cand.testPct : 100;
+      return Math.round(weighted * ((100 - cw) / 100) + tPct * (cw / 100));
     }
 
     function renderLiveImpactCard() {
@@ -5569,44 +5581,72 @@
       panel.id = "rb-live-impact";
       panel.className = "rb-card";
 
-      const rows = CAT.comparisonCandidates
-        .map((c) => {
-          const next = computeCandidateNewScore(c);
-          const diff = next - c.score;
-          const diffStr = diff === 0 ? "0" : diff > 0 ? `+${diff}` : String(diff);
-          const diffCol = diff > 0 ? "var(--t-status-positive)" : diff < 0 ? "var(--t-status-negative)" : "var(--t-text-faint)";
-          const below = next < state.rubricThreshold;
-          return `
-            <div style="display:grid;grid-template-columns:1fr 120px 120px 90px;align-items:center;padding:10px 0;border-bottom:1px solid var(--t-border-rule);font-size:14px;">
-              <div>
-                <div style="font-weight:500;color:var(--t-text-primary);">${escapeHtml(c.name)} <span style="font-size:12.5px;color:var(--t-text-muted);font-weight:400;">· ${escapeHtml(c.role)}</span></div>
-                ${below ? `<span class="rt-badge warn" style="margin-top:3px;display:inline-block;">Ниже порога (${state.rubricThreshold})</span>` : `<span style="font-size:12px;color:var(--t-status-positive);">✓ Рекомендовать к интервью</span>`}
-              </div>
-              <div style="text-align:right;font-family:'IBM Plex Mono',monospace;color:var(--t-text-faint);">${c.score} / 100</div>
-              <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:700;color:var(--t-text-primary);">${next} / 100</div>
-              <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:600;color:${diffCol};">${diffStr}</div>
-            </div>`;
-        })
-        .join("");
+      const authR = window.__APP_AUTH__;
+      const isOnline = Boolean(authR && authR.isHttp && authR.getComparison);
+      const sourceList = isOnline
+        ? liveCandidates
+        : (CAT.comparisonCandidates || []).map((c) => ({
+            fullName: c.name,
+            subtitle: c.role,
+            score: c.score,
+            testPct: 95,
+            scoresByMetric: {
+              "Постановка запроса": c.scores[0],
+              "Проверка ответа ИИ": c.scores[1],
+              "Итерации и правки": c.scores[2],
+              "Понимание решения": c.scores[3],
+              "Эффективность": c.scores[4]
+            }
+          }));
+
+      let bodyRowsHtml = "";
+      if (isOnline && !liveImpactLoaded) {
+        bodyRowsHtml = `<div style="padding:20px;text-align:center;font-size:13px;color:var(--t-text-muted);">Загружаем реальных кандидатов вашей команды…</div>`;
+      } else if (!sourceList.length) {
+        bodyRowsHtml = `<div style="padding:22px 12px;text-align:center;font-size:13px;color:var(--t-text-muted);line-height:1.5;">В вашей команде пока нет оценённых кандидатов. Как только кандидаты сдадут задачи, здесь появится live-пересчёт их баллов при изменении весов и порога.</div>`;
+      } else {
+        bodyRowsHtml = sourceList
+          .map((c) => {
+            const next = computeCandidateNewScore(c);
+            const diff = next - c.score;
+            const diffStr = diff === 0 ? "0" : diff > 0 ? `+${diff}` : String(diff);
+            const diffCol = diff > 0 ? "var(--t-status-positive)" : diff < 0 ? "var(--t-status-negative)" : "var(--t-text-faint)";
+            const below = next < state.rubricThreshold;
+            const sub = c.subtitle || [c.taskTitle, c.vacancy || c.track].filter(Boolean).join(" · ");
+            return `
+              <div style="display:grid;grid-template-columns:1fr 120px 120px 90px;align-items:center;padding:10px 0;border-bottom:1px solid var(--t-border-rule);font-size:14px;">
+                <div>
+                  <div style="font-weight:500;color:var(--t-text-primary);">${escapeHtml(c.fullName)} <span style="font-size:12.5px;color:var(--t-text-muted);font-weight:400;">${sub ? "· " + escapeHtml(sub) : ""}</span></div>
+                  ${below ? `<span class="rt-badge warn" style="margin-top:3px;display:inline-block;">Ниже порога (${state.rubricThreshold})</span>` : `<span style="font-size:12px;color:var(--t-status-positive);">✓ Рекомендовать к интервью</span>`}
+                </div>
+                <div style="text-align:right;font-family:'IBM Plex Mono',monospace;color:var(--t-text-faint);">${c.score} / 100</div>
+                <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:700;color:var(--t-text-primary);">${next} / 100</div>
+                <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:600;color:${diffCol};">${diffStr}</div>
+              </div>`;
+          })
+          .join("");
+      }
 
       panel.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div>
             <div class="rb-title">Как изменятся итоги (live)</div>
-            <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Меняйте веса метрик выше или порог — баллы кандидатов пересчитываются мгновенно.</div>
+            <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Меняйте веса метрик выше или порог — баллы кандидатов вашей команды пересчитываются мгновенно.</div>
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--t-text-primary);font-weight:500;">
             Порог рекомендации:
             <input id="rb-thresh-inp" type="number" min="40" max="95" step="5" value="${state.rubricThreshold}" class="rb-weight-inp" />
           </label>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 120px 120px 90px;padding:6px 0;border-bottom:1px solid var(--t-border-default);font-size:12px;color:var(--t-text-faint);font-weight:600;text-transform:uppercase;">
-          <span>Кандидат</span>
-          <span style="text-align:right;">По стандарту</span>
-          <span style="text-align:right;">В этом профиле</span>
-          <span style="text-align:right;">Разница</span>
-        </div>
-        <div>${rows}</div>
+        ${sourceList.length ? `
+          <div style="display:grid;grid-template-columns:1fr 120px 120px 90px;padding:6px 0;border-bottom:1px solid var(--t-border-default);font-size:12px;color:var(--t-text-faint);font-weight:600;text-transform:uppercase;">
+            <span>Кандидат</span>
+            <span style="text-align:right;">Текущий</span>
+            <span style="text-align:right;">В этом профиле</span>
+            <span style="text-align:right;">Разница</span>
+          </div>
+        ` : ""}
+        <div>${bodyRowsHtml}</div>
       `;
 
       panel.querySelector("#rb-thresh-inp").addEventListener("change", (e) => {
@@ -5615,6 +5655,17 @@
         renderLiveImpactCard();
       });
       impactCardSlot.appendChild(panel);
+    }
+
+    const authRub = window.__APP_AUTH__;
+    if (authRub && authRub.isHttp && authRub.getComparison) {
+      authRub.getComparison({ taskId: "all" }).then((res) => {
+        liveImpactLoaded = true;
+        if (res.ok && Array.isArray(res.candidates)) {
+          liveCandidates = res.candidates;
+        }
+        if (document.contains(root)) renderLiveImpactCard();
+      });
     }
 
     function renderRubricCard() {

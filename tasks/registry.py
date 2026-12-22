@@ -230,7 +230,13 @@ def get_task_payload(task_id: str | None = None) -> dict:
     }
 
 
+_RUNNABLE_TASKS_CACHE: list[dict] | None = None
+
+
 def list_runnable_tasks() -> list[dict]:
+    global _RUNNABLE_TASKS_CACHE
+    if _RUNNABLE_TASKS_CACHE is not None:
+        return [dict(item) for item in _RUNNABLE_TASKS_CACHE]
     items = []
     for tid, meta in _TASK_DEFINITIONS.items():
         spec = load_task_spec(tid)
@@ -248,7 +254,8 @@ def list_runnable_tasks() -> list[dict]:
             "testVisibility": spec.get("testVisibility", "all_visible"),
             "brief": spec.get("brief", ""),
         })
-    return items
+    _RUNNABLE_TASKS_CACHE = items
+    return [dict(item) for item in items]
 
 
 def run_task_tests(task_id: str | None, candidate_code: str, include_hidden: bool = False) -> dict:

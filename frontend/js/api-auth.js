@@ -15,6 +15,21 @@
   let viewingAttemptData = null;
   let lastSubmissionInfo = null;
   let regDraft = null;
+  const candidatesCache = new Map();
+
+  function candidatesCacheKey(params = {}) {
+    return JSON.stringify({
+      teamId: params.teamId || "",
+      taskId: params.taskId && params.taskId !== "all" ? params.taskId : "",
+      candidateId: params.candidateId && params.candidateId !== "all" ? params.candidateId : "",
+      status: params.status && params.status !== "all" ? params.status : "",
+      q: params.q || ""
+    });
+  }
+
+  function invalidateCandidatesCache() {
+    candidatesCache.clear();
+  }
 
   function syncUserToLegacyState(user) {
     const enh = window.__PROTO_ENHANCE__;
@@ -137,6 +152,7 @@
     currentUser = null;
     authChecked = true;
     regDraft = null;
+    invalidateCandidatesCache();
     return { ok: true };
   }
 
@@ -166,6 +182,7 @@
   async function resetDemoData() {
     const res = await apiJson("/api/admin/demo/reset", { method: "POST", body: "{}" });
     if (res.ok) {
+      invalidateCandidatesCache();
       await bootstrap();
       return { ok: true };
     }
@@ -210,6 +227,7 @@
       body: JSON.stringify(payload || {})
     });
     if (res.ok && res.data && res.data.invitation) {
+      invalidateCandidatesCache();
       return { ok: true, invitation: res.data.invitation };
     }
     return { ok: false, error: (res.data && res.data.error) || "Не удалось отправить приглашение." };
@@ -224,28 +242,38 @@
     return { ok: false, error: (res.data && res.data.error) || "Не удалось отправить напоминание." };
   }
 
+  function getCachedTeamCandidates(params = {}) {
+    const hit = candidatesCache.get(candidatesCacheKey(params));
+    return hit ? hit.data : null;
+  }
+
   async function getTeamCandidates(params = {}) {
     const qs = new URLSearchParams();
     if (params.teamId) qs.set("teamId", params.teamId);
     if (params.taskId && params.taskId !== "all") qs.set("taskId", params.taskId);
+    if (params.candidateId && params.candidateId !== "all") qs.set("candidateId", params.candidateId);
     if (params.status && params.status !== "all") qs.set("status", params.status);
     if (params.q) qs.set("q", params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await apiJson(`/api/candidates${suffix}`, { method: "GET" });
     if (res.ok && res.data) {
-      return {
+      const payload = {
         ok: true,
         teamId: res.data.teamId || null,
         teamName: res.data.teamName || "",
         candidates: res.data.candidates || [],
         availableTasks: res.data.availableTasks || [],
+        availableCandidates: res.data.availableCandidates || [],
         counts: res.data.counts || { all: 0, waiting: 0, solving: 0, invited: 0, accepted: 0 }
       };
+      candidatesCache.set(candidatesCacheKey(params), { ts: Date.now(), data: payload });
+      return payload;
     }
     return {
       ok: false,
       candidates: [],
       availableTasks: [],
+      availableCandidates: [],
       counts: { all: 0, waiting: 0, solving: 0, invited: 0, accepted: 0 },
       error: (res.data && res.data.error) || "Не удалось загрузить кандидатов."
     };
@@ -366,7 +394,10 @@
       method: "POST",
       body: JSON.stringify(payload || {})
     });
-    if (res.ok && res.data) return { ok: true, ...res.data };
+    if (res.ok && res.data) {
+      invalidateCandidatesCache();
+      return { ok: true, ...res.data };
+    }
     return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось сохранить решение." };
   }
 
@@ -475,6 +506,8 @@
     createInvitation,
     remindInvitation,
     getTeamCandidates,
+    getCachedTeamCandidates,
+    invalidateCandidatesCache,
     getRubricProfiles,
     createRubricProfile,
     updateRubricProfile,

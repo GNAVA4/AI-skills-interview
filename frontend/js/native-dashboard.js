@@ -1214,8 +1214,11 @@
   function renderCandidates({ screenId, navigateTo }) {
     let tab = screenId === "25:4133" ? "waiting" : screenId === "25:4329" ? "solving" : screenId === "25:4523" ? "invited" : screenId === "25:4717" ? "accepted" : "all";
     let taskFilter = "all";
+    let candFilter = "all";
     let allCandidates = [];
     let availableTasks = [];
+    let availableCandidates = [];
+    let expandedCandIds = new Set();
     let counts = { all: 0, waiting: 0, solving: 0, invited: 0, accepted: 0 };
     let loading = true;
 
@@ -1252,11 +1255,14 @@
             <button type="button" class="ns-utab ${tab === "accepted" ? "active" : ""}" data-ctab="accepted">Приняты <span id="ns-ct-accepted" class="ns-utab-cnt">0</span></button>
           </div>
 
-          <div class="ns-filter-row" style="margin-top:0;">
+          <div class="ns-filter-row" style="margin-top:0;flex-wrap:wrap;">
             <div class="ns-pill-search">
               ${ICONS.search}
               <input id="ns-c-q" placeholder="Имя, почта, код кандидата или приглашения" />
             </div>
+            <select id="ns-c-cand" class="ns-select" aria-label="Фильтр по кандидату">
+              <option value="all">Все кандидаты</option>
+            </select>
             <select id="ns-c-task" class="ns-select" aria-label="Фильтр по задаче">
               <option value="all">Все задачи</option>
             </select>
@@ -1279,6 +1285,7 @@
     const cntEl = root.querySelector("#ns-c-cnt");
     const subEl = root.querySelector("#ns-c-sub");
     const taskSel = root.querySelector("#ns-c-task");
+    const candSel = root.querySelector("#ns-c-cand");
 
     function demoFallbackScreen(attId) {
       if (attId === "att_demo_larin_1") return "25:3577";
@@ -1286,10 +1293,23 @@
       return "1:4757";
     }
 
-    function updateTaskSelect() {
-      const prev = taskFilter;
+    function updateFilterSelects() {
+      const prevTask = taskFilter;
       taskSel.innerHTML = `<option value="all">Все задачи (${availableTasks.length})</option>` +
-        availableTasks.map((t) => `<option value="${esc(t.id)}" ${t.id === prev ? "selected" : ""}>${esc(t.title)} (${t.count})</option>`).join("");
+        availableTasks.map((t) => `<option value="${esc(t.id)}" ${t.id === prevTask ? "selected" : ""}>${esc(t.title)} (${t.count})</option>`).join("");
+
+      const prevCand = candFilter;
+      candSel.innerHTML = `<option value="all">Все кандидаты (${availableCandidates.length})</option>` +
+        availableCandidates.map((c) => `<option value="${esc(c.id)}" ${c.id === prevCand ? "selected" : ""}>${esc(c.fullName)} (${c.tasksCount})</option>`).join("");
+    }
+
+    function formatCandMeta(c) {
+      const parts = [
+        c.candidateCode,
+        c.isOpenCode ? "Открытый код · ожидает кандидата" : c.email,
+        c.primaryVacancy
+      ].filter(Boolean);
+      return parts.join(" · ");
     }
 
     function renderSingleTaskRow(c, iv, isSubRow) {
@@ -1301,8 +1321,8 @@
         <div class="ns-dtable-row ns-cols-cands ${hasReport ? "clickable" : ""}" style="${isSubRow ? "background:var(--t-bg-raised);padding-left:28px;" : ""}" ${hasReport ? `data-att-id="${esc(iv.attemptId || "")}"` : ""}>
           <div>
             ${isSubRow
-              ? `<div style="font-size:12.5px;color:var(--t-text-faint);">↳ Задача · ${fmtShortDate(iv.createdAt)} ${codeChip}</div>`
-              : `<div class="ns-task-title">${esc(c.fullName)}</div><div class="ns-task-meta">${esc(c.candidateCode)} · ${esc(c.email)}${c.primaryVacancy ? " · " + esc(c.primaryVacancy) : ""}</div>`
+              ? `<div style="font-size:12.5px;color:var(--t-text-faint);">↳ ${fmtShortDate(iv.createdAt)} ${codeChip}</div>`
+              : `<div class="ns-task-title">${esc(c.fullName)}</div><div class="ns-task-meta">${esc(formatCandMeta(c))}</div>`
             }
           </div>
           <div style="font-size:13.5px;color:var(--t-text-muted);">${esc(iv.taskTitle)}${isSubRow ? "" : codeChip}</div>
@@ -1340,7 +1360,7 @@
 
       cntEl.textContent = `${allCandidates.length} из ${counts.all}`;
       if (!allCandidates.length) {
-        listEl.innerHTML = `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">${counts.all === 0 ? "Пока нет кандидатов. Нажмите «Пригласить кандидата», чтобы отправить первую задачу." : "По выбранным фильтрам кандидатов не найдено."}</div>`;
+        listEl.innerHTML = `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">${counts.all === 0 ? "Пока нет кандидатов. Нажмите «Пригласить кандидата», чтобы создать код приглашения." : "По выбранным фильтрам кандидатов не найдено."}</div>`;
         return;
       }
 
@@ -1349,27 +1369,47 @@
         if (invs.length <= 1) {
           return invs.length === 1 ? renderSingleTaskRow(c, invs[0], false) : "";
         }
-        // 1:N Candidate with multiple tasks: summary row + per-task sub-rows
+        // Compact single row by default; expands on click or when filtered to this specific candidate
+        const isExpanded = candFilter === c.id || expandedCandIds.has(c.id);
         const sm = statusMeta[c.primaryStatus] || statusMeta.invited;
         const avgTxt = c.avgScore != null ? `ср. ${c.avgScore}` : "—";
+        const firstReport = invs.find((iv) => iv.attemptId && (iv.bucket === "waiting" || iv.bucket === "accepted" || iv.score != null));
         const header = `
-          <div class="ns-dtable-row ns-cols-cands" style="cursor:default;font-weight:500;">
+          <div class="ns-dtable-row ns-cols-cands clickable" data-toggle-cand="${esc(c.id)}" style="font-weight:500;">
             <div>
-              <div class="ns-task-title">${esc(c.fullName)} <span class="ns-pill ns-pill-info" style="font-size:11px;margin-left:6px;">${invs.length} задачи</span></div>
-              <div class="ns-task-meta">${esc(c.candidateCode)} · ${esc(c.email)}${c.primaryVacancy ? " · " + esc(c.primaryVacancy) : ""}</div>
+              <div class="ns-task-title">${esc(c.fullName)}</div>
+              <div class="ns-task-meta">${esc(formatCandMeta(c))}</div>
             </div>
-            <div style="font-size:13px;color:var(--t-text-muted);">${c.completedCount} из ${invs.length} сдано</div>
+            <div style="font-size:13px;color:var(--t-text-muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="ns-pill ns-pill-info" data-toggle-cand="${esc(c.id)}" style="border:none;cursor:pointer;font-size:12px;">
+                ${invs.length} ${invs.length < 5 ? "задачи" : "задач"} ${isExpanded ? "▴" : "▾"}
+              </button>
+              <span style="font-size:12px;color:var(--t-text-faint);">${c.completedCount} сдано</span>
+            </div>
             <div>
               <span class="ns-dot-status" style="${sm.bold ? "font-weight:600;color:var(--t-text-primary);" : "color:var(--t-text-muted);"}">
                 <span class="ns-dot ${sm.dot}"></span>${esc(sm.label)}
               </span>
             </div>
             <div style="font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;">${esc(avgTxt)}</div>
-            <div style="text-align:right;font-size:12px;color:var(--t-text-faint);">1:N</div>
+            <div style="text-align:right;display:flex;justify-content:flex-end;gap:10px;">
+              ${firstReport ? `<button type="button" class="ns-link-action" data-att-id="${esc(firstReport.attemptId)}">Отчёт</button>` : `<button type="button" class="ns-link-action" data-toggle-cand="${esc(c.id)}">${isExpanded ? "Скрыть" : "Задачи"}</button>`}
+            </div>
           </div>
         `;
-        return header + invs.map((iv) => renderSingleTaskRow(c, iv, true)).join("");
+        return header + (isExpanded ? invs.map((iv) => renderSingleTaskRow(c, iv, true)).join("") : "");
       }).join("");
+
+      listEl.querySelectorAll("[data-toggle-cand]").forEach((el) => {
+        el.addEventListener("click", (e) => {
+          if (e.target.closest("[data-att-id], [data-copy-code], [data-remind-id]")) return;
+          e.stopPropagation();
+          const cid = el.dataset.toggleCand;
+          if (expandedCandIds.has(cid)) expandedCandIds.delete(cid);
+          else expandedCandIds.add(cid);
+          draw();
+        });
+      });
 
       listEl.querySelectorAll("[data-att-id]").forEach((el) => {
         el.addEventListener("click", (e) => {
@@ -1413,6 +1453,16 @@
     }
 
     let loadSeq = 0;
+    function applyCandidatesPayload(res) {
+      allCandidates = res.candidates || [];
+      availableTasks = res.availableTasks || [];
+      availableCandidates = res.availableCandidates || [];
+      counts = res.counts || counts;
+      updateFilterSelects();
+      loading = false;
+      draw();
+    }
+
     async function loadCandidates() {
       const seq = ++loadSeq;
       const api = authApi();
@@ -1422,20 +1472,22 @@
         return;
       }
       const q = (root.querySelector("#ns-c-q")?.value || "").trim();
-      const res = await api.getTeamCandidates({
-        taskId: taskFilter,
-        status: tab,
-        q
-      });
-      if (seq !== loadSeq) return;
+      const params = { taskId: taskFilter, candidateId: candFilter, status: tab, q };
+
+      // Instant render from stale-while-revalidate cache (0ms back navigation!)
+      const cached = api.getCachedTeamCandidates ? api.getCachedTeamCandidates(params) : null;
+      if (cached) {
+        applyCandidatesPayload(cached);
+      }
+
+      const res = await api.getTeamCandidates(params);
+      if (seq !== loadSeq || !document.contains(root)) return;
       loading = false;
       if (res.ok) {
-        allCandidates = res.candidates || [];
-        availableTasks = res.availableTasks || [];
-        counts = res.counts || counts;
-        updateTaskSelect();
+        applyCandidatesPayload(res);
+      } else if (!cached) {
+        draw();
       }
-      draw();
     }
 
     root.querySelectorAll("[data-ctab]").forEach((b) => {
@@ -1447,6 +1499,10 @@
     });
     taskSel.addEventListener("change", () => {
       taskFilter = taskSel.value;
+      loadCandidates();
+    });
+    candSel.addEventListener("change", () => {
+      candFilter = candSel.value;
       loadCandidates();
     });
     let searchTimer = null;
@@ -1670,23 +1726,27 @@
       } else {
         leftEl.innerHTML = `
           <form id="ns-w-send-form" class="ns-card" style="display:flex;flex-direction:column;gap:16px;">
-            <h2 style="margin:0;font-size:17px;font-weight:600;">Кому отправить приглашение</h2>
+            <h2 style="margin:0;font-size:17px;font-weight:600;">Создать код приглашения</h2>
+            <p style="margin:-6px 0 0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">
+              Сгенерируется уникальный одноразовый код, который вы сможете переслать кандидату в Telegram или на почту. Как только кандидат введёт код, задача сразу привяжется к вашей команде.
+            </p>
             <div class="ns-field">
-              <label class="ns-label">Имя кандидата</label>
-              <input id="ns-w-cname" class="ns-input" placeholder="Иван Петров" value="${esc(wizData.candName)}" required />
+              <label class="ns-label">Имя кандидата (необязательно)</label>
+              <input id="ns-w-cname" class="ns-input" placeholder="Например: Иван Петров (или заполнится само при входе)" value="${esc(wizData.candName)}" />
             </div>
             <div class="ns-field">
-              <label class="ns-label">Почта кандидата</label>
-              <input id="ns-w-cmail" type="email" class="ns-input" placeholder="candidate@mail.ru" value="${esc(wizData.candEmail)}" required />
+              <label class="ns-label">Почта кандидата (необязательно)</label>
+              <input id="ns-w-cmail" type="email" class="ns-input" placeholder="Оставьте пустым для открытого кода или укажите почту" value="${esc(wizData.candEmail)}" />
+              <span class="ns-hint">Если указать почту, код сработает только для неё (и автоматически появится в разделе «Приглашения», если кандидат уже зарегистрирован). Если оставить пустым — код привяжется к тому, кто его введёт.</span>
             </div>
             <div class="ns-field">
-              <label class="ns-label">Комментарий в письмо (необязательно)</label>
+              <label class="ns-label">Комментарий кандидату (необязательно)</label>
               <textarea id="ns-w-cnote" class="ns-textarea" placeholder="Например: будем рады видеть вас в нашей команде">${esc(wizData.note)}</textarea>
             </div>
             <div id="ns-w-send-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);"></div>
             <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;">
               <button type="button" id="ns-w-prev3" class="ns-btn ns-btn-outline">← Назад</button>
-              <button id="ns-w-send-btn" type="submit" class="ns-btn ns-btn-primary">Отправить приглашение</button>
+              <button id="ns-w-send-btn" type="submit" class="ns-btn ns-btn-primary">Сгенерировать код приглашения</button>
             </div>
           </form>
         `;
@@ -1709,7 +1769,7 @@
           const api = authApi();
           if (api && api.isHttp && api.createInvitation) {
             sendBtn.disabled = true;
-            sendBtn.textContent = "Отправляем…";
+            sendBtn.textContent = "Генерируем код…";
             const res = await api.createInvitation({
               candidateName: cname,
               candidateEmail: cmail,
@@ -1723,19 +1783,63 @@
               note: cnote
             });
             sendBtn.disabled = false;
-            sendBtn.textContent = "Отправить приглашение";
+            sendBtn.textContent = "Сгенерировать код приглашения";
             if (!res.ok) {
               errEl.textContent = res.error || "Не удалось создать приглашение.";
               errEl.style.display = "block";
               return;
             }
             const inv = res.invitation;
-            toast(`Приглашение отправлено: ${cname} · код ${inv.code}`);
-            navigateTo("1:4154");
+            wizData.code = inv.code;
+            renderRight();
+            const siteUrl = window.location.origin + window.location.pathname;
+            const shareText = `Здравствуйте! Команда «${inv.teamName || prof.team || "Найма"}» приглашает вас решить задачу «${inv.taskTitle}».\n\nСсылка на платформу: ${siteUrl}\nКод приглашения: ${inv.code}\n\nВведите код на экране входа («У меня есть код приглашения») или в разделе «Приглашения», если уже есть аккаунт.`;
+
+            leftEl.innerHTML = `
+              <div class="ns-card" style="display:flex;flex-direction:column;gap:16px;border-color:var(--t-status-positive, #15803d);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <h2 style="margin:0;font-size:18px;font-weight:600;">Код приглашения создан</h2>
+                  <span class="ns-pill ns-pill-positive">Готов к отправке</span>
+                </div>
+                <p style="margin:0;font-size:13.5px;color:var(--t-text-muted);line-height:1.5;">
+                  ${inv.isOpenCode
+                    ? "Перешлите этот код кандидату в мессенджер или по почте. Когда он зарегистрируется или введёт код в «Приглашениях», он автоматически привяжется к вашей команде."
+                    : `Код привязан к почте <strong>${esc(inv.candidateEmail)}</strong>${inv.candidateAccountLinked ? " — задача уже появилась у кандидата в разделе «Приглашения»" : ""}. Вы также можете переслать ему код вручную.`}
+                </p>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border-radius:12px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);">
+                  <div>
+                    <div style="font-size:11.5px;color:var(--t-text-faint);text-transform:uppercase;letter-spacing:0.04em;">Уникальный код задачи</div>
+                    <div style="font-family:'IBM Plex Mono',monospace;font-size:26px;font-weight:700;letter-spacing:0.06em;margin-top:2px;">${esc(inv.code)}</div>
+                  </div>
+                  <button type="button" id="ns-w-copy-code" class="ns-btn ns-btn-primary">Копировать код</button>
+                </div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                  <button type="button" id="ns-w-copy-msg" class="ns-btn ns-btn-outline">Копировать сообщение для кандидата</button>
+                  <button type="button" id="ns-w-more" class="ns-btn ns-btn-outline">Создать ещё код</button>
+                  <button type="button" id="ns-w-go-cands" class="ns-btn ns-btn-outline" style="margin-left:auto;">К списку кандидатов →</button>
+                </div>
+              </div>
+            `;
+            leftEl.querySelector("#ns-w-copy-code").addEventListener("click", async () => {
+              try { await navigator.clipboard.writeText(inv.code); } catch (_) {}
+              toast(`Код скопирован: ${inv.code}`);
+            });
+            leftEl.querySelector("#ns-w-copy-msg").addEventListener("click", async () => {
+              try { await navigator.clipboard.writeText(shareText); } catch (_) {}
+              toast("Текст приглашения с кодом скопирован");
+            });
+            leftEl.querySelector("#ns-w-more").addEventListener("click", () => {
+              wizData.candName = "";
+              wizData.candEmail = "";
+              wizData.code = "будет создан автоматически";
+              renderStep();
+            });
+            leftEl.querySelector("#ns-w-go-cands").addEventListener("click", () => navigateTo("1:4154"));
+            toast(`Код приглашения создан: ${inv.code}`);
             return;
           }
 
-          toast(`Приглашение отправлено: ${cname} (${curT.title})`);
+          toast(`Приглашение создано: ${cname || "Кандидат"} (${curT.title})`);
           navigateTo("1:4154");
         });
       }

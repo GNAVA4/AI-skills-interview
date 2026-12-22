@@ -893,6 +893,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     user,
                     team_id=(qs.get("teamId") or [None])[0],
                     task_id=(qs.get("taskId") or [None])[0],
+                    candidate_id=(qs.get("candidateId") or [None])[0],
                     status_filter=(qs.get("status") or [None])[0],
                     q=(qs.get("q") or [None])[0],
                 )
@@ -1189,18 +1190,14 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json({"ok": True, "config": sanitize_public_config(saved)})
 
         if path == "/api/ai/test-connection":
-            if not user.get("is_admin"):
-                return self._send_json(
-                    {"ok": False, "error": "Проверять подключение к ИИ-провайдеру может только администратор."},
-                    403,
-                )
+            # Read-only health check allowed for ALL authenticated users (non-admins probe only server-configured endpoints -> zero SSRF)
             cfg = load_ai_config()
             prov = str(body.get("provider") or cfg.get("provider") or "neuroadapter").strip().lower()
             if prov not in _VALID_PROVIDERS:
                 prov = "neuroadapter"
             if prov == "stub":
                 return self._send_json({"ok": True, "provider": "stub", "models": ["offline-stub"]})
-            if is_config_locked():
+            if is_config_locked() or not user.get("is_admin"):
                 target_cfg = build_provider_config(prov)
                 if prov == "neuroadapter":
                     return self._send_json(probe_neuroadapter(target_cfg))
