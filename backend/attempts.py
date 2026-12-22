@@ -463,8 +463,8 @@ def record_attempt_test_run(
         return 404, {"ok": False, "error": "Попытка не найдена."}
     if att["user_id"] != user_row["id"]:
         return 403, {"ok": False, "error": "Нет доступа к этой попытке."}
-    if att["status"] != "in_progress":
-        return 409, {"ok": False, "error": "Запуск тестов недоступен после завершения или на этапе вопросов."}
+    if att["status"] not in ("in_progress", "comprehension"):
+        return 409, {"ok": False, "error": "Запуск тестов недоступен после завершения попытки."}
 
     inv = None
     if att.get("invitation_id"):
@@ -526,9 +526,7 @@ def prepare_attempt_chat(
         return 404, None, "Попытка не найдена."
     if att["user_id"] != user_row["id"]:
         return 403, None, "Нет доступа к этой попытке."
-    if att["status"] == "comprehension":
-        return 409, None, "Чат с ИИ заблокирован на этапе контрольных вопросов."
-    if att["status"] != "in_progress":
+    if att["status"] not in ("in_progress", "comprehension"):
         return 409, None, "Попытка уже завершена — отправка сообщений недоступна."
     if att["mode"] == "interview" and _is_deadline_expired(att.get("deadline_at")):
         return 409, None, "Время собеседования истекло — отправка новых запросов недоступна."
@@ -713,7 +711,7 @@ def start_attempt_comprehension(
             (json.dumps(body["log"][-MAX_LOG_ENTRIES:], ensure_ascii=False), now, attempt_id),
         ))
     stmts.append((
-        "UPDATE attempts SET status = 'comprehension', updated_at = ? WHERE id = ?",
+        "UPDATE attempts SET updated_at = ? WHERE id = ?",
         (now, attempt_id),
     ))
     db.batch(stmts)
@@ -725,10 +723,10 @@ def start_attempt_comprehension(
     return 200, {
         "ok": True,
         "attemptId": attempt_id,
-        "status": "comprehension",
+        "status": att["status"],
         "taskId": att["task_id"],
         "taskTitle": tp.get("title") or att["task_id"],
-        "chatLocked": True,
+        "chatLocked": False,
         "questions": tp.get("comprehensionQuestions") or [],
         "lastTestResult": last_t,
     }

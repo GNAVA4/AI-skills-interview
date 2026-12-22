@@ -334,6 +334,7 @@
   let timerInterval = null;
   let heartbeatInterval = null;
   let heartbeatVisHandler = null;
+  let wsIntervalsOwnerRoot = null;
   let appApi = null;
   let toastTimer = null;
 
@@ -3524,6 +3525,14 @@
     }
 
     clearInterval(timerInterval);
+    timerInterval = null;
+    clearInterval(heartbeatInterval);
+    heartbeatInterval = null;
+    if (heartbeatVisHandler) {
+      document.removeEventListener("visibilitychange", heartbeatVisHandler);
+      heartbeatVisHandler = null;
+    }
+    wsIntervalsOwnerRoot = root;
     let draftSaveTimer = null;
     function scheduleDraftAutosave() {
       const auth = window.__APP_AUTH__;
@@ -3601,6 +3610,15 @@
       } else if (isInterview && typeof att.remainingSeconds === "number") {
         timerSeconds = Math.max(0, att.remainingSeconds);
       }
+      if (isInterview) {
+        const tNode = root.querySelector('[data-nm="Таймер"] .ft');
+        if (tNode) {
+          const h = Math.floor(timerSeconds / 3600);
+          const m = Math.floor((timerSeconds % 3600) / 60);
+          const s = timerSeconds % 60;
+          tNode.textContent = `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+        }
+      }
       persistState();
     }
 
@@ -3614,10 +3632,6 @@
       } else if (isInterview && activeInv && activeInv.id && authInit.startAttempt) {
         authInit.startAttempt({ invitationId: activeInv.id }).then((res) => {
           if (!res.ok || !document.contains(root)) return;
-          if (res.attempt && res.attempt.status === "comprehension" && appApi) {
-            appApi.navigateTo("1:3559");
-            return;
-          }
           applyServerAttemptData(res);
           if (typeof updateRunsCounter === "function") updateRunsCounter();
           if (typeof renderChat === "function") renderChat();
@@ -3653,6 +3667,11 @@
         timerSeconds = calcRem();
         timerTxt.textContent = fmt(timerSeconds);
         timerInterval = setInterval(() => {
+          if (!document.contains(timerTxt)) {
+            clearInterval(timerInterval);
+            timerInterval = null;
+            return;
+          }
           if (state.wsDeadlineAt) {
             timerSeconds = calcRem();
           } else if (timerSeconds > 0) {
@@ -7464,7 +7483,13 @@
     renderCmdK();
   }
 
-  function openComprehensionModal(questions) {
+  function openComprehensionModal(questions, opts = {}) {
+    const isInterviewModal = Boolean(opts.isInterview);
+    const initialList = Array.isArray(opts.initialAnswers) ? opts.initialAnswers : [];
+    const initialById = {};
+    initialList.forEach((a) => {
+      if (a && a.id) initialById[a.id] = String(a.answer || "");
+    });
     return new Promise((resolve) => {
       document.querySelectorAll(".proto-modal-backdrop").forEach((el) => el.remove());
       const bd = document.createElement("div");
@@ -7476,23 +7501,32 @@
             <label class="cq-question-label" style="display:block;font-size:13.5px;font-weight:600;color:var(--t-text-primary);margin-bottom:6px;user-select:none;-webkit-user-select:none;-moz-user-select:none;">
               ${idx + 1}. ${escapeHtml(q.question)}
             </label>
-            <textarea class="ws-composer-ta" data-cq-id="${escapeHtml(q.id)}" rows="3" style="width:100%;box-sizing:border-box;border:1px solid var(--t-border-rule);border-radius:8px;padding:8px 10px;background:var(--t-bg-raised);color:var(--t-text-primary);font-size:13px;" placeholder="Коротко своими словами (1–3 предложения)…"></textarea>
+            <textarea class="ws-composer-ta" data-cq-id="${escapeHtml(q.id)}" rows="3" style="width:100%;box-sizing:border-box;border:1px solid var(--t-border-rule);border-radius:8px;padding:8px 10px;background:var(--t-bg-raised);color:var(--t-text-primary);font-size:13px;" placeholder="Коротко своими словами (1–3 предложения)…">${escapeHtml(initialById[q.id] || "")}</textarea>
           </div>`
         )
         .join("");
+      const titleText = isInterviewModal ? "Контрольные вопросы о решении" : "Вопросы по вашему решению";
+      const subText = isInterviewModal
+        ? "Ответьте своими словами перед отправкой решения команде — ответы входят в итоговую оценку. Вы можете закрыть это окно и вернуться к задаче или чату."
+        : "Ответьте коротко перед финальной проверкой (включая скрытые тесты). Ответы напрямую влияют на метрику «Понимание решения».";
+      const leftBtnHtml = isInterviewModal
+        ? `<button type="button" class="ws-btn-sm-ghost" id="cq-back" style="height:36px;padding:0 14px;font-size:13px;">Вернуться к задаче</button>`
+        : `<button type="button" class="ws-btn-sm-ghost" id="cq-skip" style="height:36px;padding:0 14px;font-size:13px;">Пропустить и сдать</button>`;
+      const submitLabel = isInterviewModal ? "Отправить решение команде →" : "Отправить на проверку →";
+
       bd.innerHTML = `
         <div class="proto-modal-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">Вопросы по вашему решению</div>
+            <div style="font-size:18px;font-weight:600;color:var(--t-text-primary);">${titleText}</div>
             <button type="button" class="proto-modal-close" id="cq-close" aria-label="Закрыть">✕</button>
           </div>
           <div style="font-size:13px;color:var(--t-text-muted);margin-top:4px;line-height:19px;">
-            Ответьте коротко перед финальной проверкой (включая скрытые тесты). Ответы напрямую влияют на метрику «Понимание решения».
+            ${subText}
           </div>
           ${qHtml}
           <div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:18px;">
-            <button type="button" class="ws-btn-sm-ghost" id="cq-skip" style="height:36px;padding:0 14px;font-size:13px;">Пропустить и сдать</button>
-            <button type="button" class="ws-send-btn" id="cq-submit" style="height:36px;padding:0 16px;font-size:13px;">Отправить на проверку →</button>
+            ${leftBtnHtml}
+            <button type="button" class="ws-send-btn" id="cq-submit" style="height:36px;padding:0 16px;font-size:13px;">${submitLabel}</button>
           </div>
         </div>
       `;
@@ -7500,20 +7534,23 @@
       mountTarget.appendChild(bd);
 
       let settled = false;
+      const readDraft = (skipped) => questions.map((q) => {
+        const ta = bd.querySelector(`[data-cq-id="${CSS.escape(q.id)}"]`);
+        return { id: q.id, question: q.question, answer: skipped ? "" : (ta ? ta.value.trim() : "") };
+      });
       const cleanup = (val) => {
         if (settled) return;
         settled = true;
+        if (val === null) {
+          // Preserve typed draft answers so closing & reopening doesn't lose text
+          state.wsComprehensionAnswers = readDraft(false);
+          persistState();
+        }
         window.removeEventListener("keydown", onKeyDown);
         bd.remove();
         resolve(val);
       };
-      const collect = (skipped) => {
-        const answers = questions.map((q) => {
-          const ta = bd.querySelector(`[data-cq-id="${CSS.escape(q.id)}"]`);
-          return { id: q.id, question: q.question, answer: skipped ? "" : (ta ? ta.value.trim() : "") };
-        });
-        cleanup(answers);
-      };
+      const collect = (skipped) => cleanup(readDraft(skipped));
       function onKeyDown(e) {
         if (e.key === "Escape") {
           e.stopPropagation();
@@ -7529,9 +7566,74 @@
       });
       bd.addEventListener("click", (e) => { if (e.target === bd) cleanup(null); });
       bd.querySelector("#cq-submit").addEventListener("click", () => collect(false));
-      bd.querySelector("#cq-skip").addEventListener("click", () => collect(true));
+      const skipBtn = bd.querySelector("#cq-skip");
+      if (skipBtn) skipBtn.addEventListener("click", () => collect(true));
+      const backBtn = bd.querySelector("#cq-back");
+      if (backBtn) backBtn.addEventListener("click", () => cleanup(null));
       bd.querySelector("#cq-close").addEventListener("click", () => cleanup(null));
     });
+  }
+
+  async function submitInterviewWithModal() {
+    if (evalInFlight) return;
+    const authSub = window.__APP_AUTH__;
+    const activeAtt = (authSub && authSub.getActiveAttempt && authSub.getActiveAttempt()) || null;
+    const attemptId = (activeAtt && activeAtt.attempt && activeAtt.attempt.id) || state.wsAttemptId || null;
+    let questions = (state.wsTaskMeta && Array.isArray(state.wsTaskMeta.comprehensionQuestions) && state.wsTaskMeta.comprehensionQuestions)
+      || (activeAtt && activeAtt.taskPayload && Array.isArray(activeAtt.taskPayload.comprehensionQuestions) && activeAtt.taskPayload.comprehensionQuestions)
+      || [];
+
+    let compAnswers = state.wsComprehensionAnswers || [];
+    if (questions.length) {
+      const answered = await openComprehensionModal(questions, {
+        isInterview: true,
+        initialAnswers: state.wsComprehensionAnswers
+      });
+      if (answered === null) return; // User closed modal -> freely back in IDE & chat
+      compAnswers = answered;
+      state.wsComprehensionAnswers = compAnswers;
+      state.interviewAnswers = compAnswers.map((a) => a.answer);
+      persistState();
+    }
+
+    const loader = document.getElementById("calc-loader");
+    evalInFlight = true;
+    if (loader) loader.classList.add("open");
+    try {
+      if (authSub && authSub.isHttp && attemptId && authSub.submitAttempt) {
+        const res = await authSub.submitAttempt(attemptId, {
+          code: state.wsCode || undefined,
+          log: Array.isArray(state.wsLog) ? state.wsLog : undefined,
+          comprehensionAnswers: compAnswers,
+          verifiedBeforeInsert: Boolean(state.wsVerifiedBeforeInsert),
+          manualReviewed: Boolean(state.wsManualReviewed),
+          diffsReviewed: Math.max(state.wsDiffsReviewedCount || 0, state.wsManualReviewed ? 1 : 0),
+          editedCodeManually: Boolean(state.wsEditedManually)
+        });
+        if (!res.ok) {
+          showToast(res.error || "Не удалось отправить решение команде.");
+          return;
+        }
+        if (authSub.setLastSubmissionInfo) {
+          authSub.setLastSubmissionInfo({
+            taskId: res.taskId || state.wsTaskId,
+            taskTitle: res.taskTitle || (state.wsTaskMeta && state.wsTaskMeta.title) || "Задача собеседования",
+            teamName: res.teamName || (authSub.getActiveInvitation && authSub.getActiveInvitation()?.teamName) || "Команда",
+            submittedAt: res.submittedAt,
+            invitationStatus: res.invitationStatus || "submitted"
+          });
+        }
+        if (authSub.setActiveAttempt) authSub.setActiveAttempt(null);
+        state.wsAttemptId = null;
+        persistState();
+      }
+      if (appApi && appApi.navigateTo) {
+        appApi.navigateTo("114:12178");
+      }
+    } finally {
+      evalInFlight = false;
+      if (loader) loader.classList.remove("open");
+    }
   }
 
   let evalInFlight = false;
@@ -7545,7 +7647,10 @@
     const isEvalTarget = targetScreenId === "1:2542" || targetScreenId === "99:15900";
     let compAnswers = state.wsComprehensionAnswers || [];
     if (isEvalTarget && state.wsTaskMeta && Array.isArray(state.wsTaskMeta.comprehensionQuestions) && state.wsTaskMeta.comprehensionQuestions.length) {
-      const answered = await openComprehensionModal(state.wsTaskMeta.comprehensionQuestions);
+      const answered = await openComprehensionModal(state.wsTaskMeta.comprehensionQuestions, {
+        isInterview: false,
+        initialAnswers: state.wsComprehensionAnswers
+      });
       if (answered === null) return; // User cancelled modal
       compAnswers = answered;
       state.wsComprehensionAnswers = compAnswers;
@@ -8970,12 +9075,16 @@
     },
 
     onScreenRender(screenId, rootEl, screenMeta) {
-      clearInterval(timerInterval);
-      clearInterval(heartbeatInterval);
-      heartbeatInterval = null;
-      if (heartbeatVisHandler) {
-        document.removeEventListener("visibilitychange", heartbeatVisHandler);
-        heartbeatVisHandler = null;
+      if (wsIntervalsOwnerRoot !== rootEl) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+        clearInterval(heartbeatInterval);
+        heartbeatInterval = null;
+        if (heartbeatVisHandler) {
+          document.removeEventListener("visibilitychange", heartbeatVisHandler);
+          heartbeatVisHandler = null;
+        }
+        wsIntervalsOwnerRoot = null;
       }
       applyTheme(screenMeta.dark);
       if (rootEl.dataset.nativeScreen) {
@@ -9062,7 +9171,7 @@
       if (modalId === "114:12554") {
         renderEditScoreModal(modalEl);
       }
-      // Show live session counts + lock chat + route to 3.6 Q&A when clicking Submit Interview confirm!
+      // Show live session counts + open dismissible Q&A popup modal (same UX as training) when clicking Submit Interview confirm!
       if (modalId === "1:4128") {
         const curTaskId = state.wsTaskId || "orders_dedupe";
         const ev = state.wsLastTestResult || (curTaskId === "orders_dedupe" ? AI.evaluateDedupeCode(state.wsCode) : null);
@@ -9079,21 +9188,12 @@
           const clone = confirmBtn.cloneNode(true);
           confirmBtn.replaceWith(clone);
           clone.classList.add("is-clickable");
-          clone.addEventListener("click", async (e) => {
+          clone.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
             e.stopImmediatePropagation();
-            const authSub = window.__APP_AUTH__;
-            if (authSub && authSub.isHttp && authSub.startComprehension && state.wsAttemptId) {
-              await authSub.startComprehension(state.wsAttemptId, {
-                currentCode: state.wsCode,
-                log: Array.isArray(state.wsLog) ? state.wsLog : []
-              }).catch(() => {});
-            }
-            if (appApi) {
-              appApi.closeOverlay(true);
-              appApi.navigateTo("1:3559");
-            }
+            if (appApi) appApi.closeOverlay(true);
+            submitInterviewWithModal();
           });
         }
       }

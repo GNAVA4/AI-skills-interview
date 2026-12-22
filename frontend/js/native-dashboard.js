@@ -668,8 +668,11 @@
           ? `<button type="button" class="th-row-btn" data-res-history="${esc(i.taskId)}" data-res-title="${esc(i.taskTitle || i.taskId)}" title="Посмотреть все прошлые решения этой задачи">${(window.__TASK_HISTORY__ && window.__TASK_HISTORY__.HISTORY_ICON) || ""}<span>История (${histCount})</span></button>`
           : "";
         let rightHtml = "";
+        const isIntInProgress = isInt && (i.status === "in_progress" || i.status === "comprehension");
         if (isInt) {
-          rightHtml = `<span class="ns-pill ns-pill-info">${esc(i.pill || "На проверке у команды")}</span>`;
+          rightHtml = isIntInProgress
+            ? `<span class="ns-pill ns-pill-warning">В процессе</span>`
+            : `<span class="ns-pill ns-pill-info">${esc(i.pill || "На проверке у команды")}</span>`;
         } else if (i.status === "graded" && i.score != null) {
           rightHtml = `<div style="display:flex;align-items:center;gap:10px;">${histBtnHtml}<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong></div>`;
         } else {
@@ -713,6 +716,21 @@
           if (!att) return;
           const api = authApi();
           if (att.mode === "interview") {
+            const isIntStillOpen = att.status === "in_progress" || att.status === "comprehension" || att.invitationStatus === "solving";
+            if (isIntStillOpen) {
+              if (api && api.setActiveInvitation && att.invitationId) {
+                api.setActiveInvitation({
+                  id: att.invitationId,
+                  taskId: att.taskId,
+                  taskTitle: att.taskTitle,
+                  teamName: att.teamName,
+                  status: att.invitationStatus || "solving"
+                });
+              }
+              if (enh().selectTaskId) enh().selectTaskId(att.taskId);
+              navigateTo(att.invitationId ? "1:4039" : "1:2313");
+              return;
+            }
             if (api && api.setLastSubmissionInfo) {
               api.setLastSubmissionInfo({
                 taskId: att.taskId,
@@ -1107,10 +1125,6 @@
           toast(res.error || "Не удалось запустить собеседование.");
           return;
         }
-        if (res.attempt && res.attempt.status === "comprehension") {
-          navigateTo("1:3559");
-          return;
-        }
       }
       navigateTo("1:4039");
     });
@@ -1135,7 +1149,7 @@
       bodyHtml: `
         <div class="ns-page-narrow">
           <h1 class="ns-page-title">Контрольные вопросы о решении</h1>
-          <p id="ns-q-sub" class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · чат с ИИ заблокирован. Ответьте своими словами: ответы входят в оценку команды.</p>
+          <p id="ns-q-sub" class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · ответьте своими словами: ответы входят в оценку команды.</p>
 
           <form id="ns-q-form" style="display:flex;flex-direction:column;gap:22px;">
             <div id="ns-q-fields" style="display:flex;flex-direction:column;gap:20px;">
@@ -1143,7 +1157,8 @@
             </div>
             <div id="ns-q-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);"></div>
             <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-              <button type="submit" id="ns-q-submit" class="ns-btn ns-btn-primary" disabled>Отправить решение команде</button>
+              <button type="button" class="ns-btn ns-btn-outline" data-go="1:4039">← Вернуться к задаче</button>
+              <button type="submit" id="ns-q-submit" class="ns-btn ns-btn-primary">Отправить решение команде</button>
             </div>
           </form>
         </div>
@@ -1165,10 +1180,10 @@
       let allOk = true;
       areas.forEach((ta) => {
         const stEl = fieldsEl.querySelector(`[data-qst="${ta.dataset.qid}"]`);
-        const ok = ta.value.trim().length >= 10;
+        const ok = ta.value.trim().length >= 1;
         if (!ok) allOk = false;
         if (stEl) {
-          stEl.textContent = ok ? "Ответ принят" : "Напишите чуть подробнее (от 10 символов)";
+          stEl.textContent = ok ? "Ответ заполнен" : "Напишите ответ своими словами";
           stEl.style.color = ok ? "var(--t-status-positive)" : "var(--t-text-faint)";
         }
       });
@@ -1185,8 +1200,8 @@
       fieldsEl.innerHTML = questions.map((q, idx) => `
         <div class="ns-field">
           <label class="ns-label" style="font-size:15px;font-weight:600;user-select:none;" data-no-copy="1">${idx + 1}. ${esc(q.question)}</label>
-          <textarea class="ns-textarea" data-qid="${esc(q.id)}" placeholder="Объясните своими словами (минимум 10 символов)..." rows="4"></textarea>
-          <span data-qst="${esc(q.id)}" style="font-size:12.5px;color:var(--t-text-faint);">Напишите чуть подробнее (от 10 символов)</span>
+          <textarea class="ns-textarea" data-qid="${esc(q.id)}" placeholder="Объясните своими словами (1–3 предложения)..." rows="4"></textarea>
+          <span data-qst="${esc(q.id)}" style="font-size:12.5px;color:var(--t-text-faint);">Напишите ответ своими словами</span>
         </div>
       `).join("");
       fieldsEl.querySelectorAll("[data-no-copy]").forEach((lbl) => {
@@ -1210,7 +1225,7 @@
           taskTitle = res.taskTitle || taskTitle;
           const lt = res.lastTestResult;
           const testsTxt = lt && typeof lt.passed === "number" ? ` · видимые тесты ${lt.passed} из ${lt.total}` : "";
-          subEl.textContent = `${taskTitle}${testsTxt} · чат с ИИ заблокирован. Ответьте своими словами: ответы входят в оценку команды.`;
+          subEl.textContent = `${taskTitle}${testsTxt} · ответьте своими словами: ответы входят в оценку команды.`;
           renderFields();
           return;
         }
@@ -1883,7 +1898,6 @@
                 </div>
                 <div style="display:flex;gap:10px;flex-wrap:wrap;">
                   <button type="button" id="ns-w-copy-msg" class="ns-btn ns-btn-outline">Копировать сообщение для кандидата</button>
-                  <button type="button" id="ns-w-more" class="ns-btn ns-btn-outline">Создать ещё код</button>
                   <button type="button" id="ns-w-go-cands" class="ns-btn ns-btn-outline" style="margin-left:auto;">К списку кандидатов →</button>
                 </div>
               </div>
@@ -1895,12 +1909,6 @@
             leftEl.querySelector("#ns-w-copy-msg").addEventListener("click", async () => {
               try { await navigator.clipboard.writeText(shareText); } catch (_) {}
               toast("Текст приглашения с кодом скопирован");
-            });
-            leftEl.querySelector("#ns-w-more").addEventListener("click", () => {
-              wizData.candName = "";
-              wizData.candEmail = "";
-              wizData.code = "будет создан автоматически";
-              renderStep();
             });
             leftEl.querySelector("#ns-w-go-cands").addEventListener("click", () => navigateTo("1:4154"));
             toast(`Код приглашения создан: ${inv.code}`);

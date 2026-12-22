@@ -662,22 +662,14 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         }, cookie=ivan_cookie)
         self.assertEqual(st, 200)
 
-        # Start comprehension Q&A -> returns task questions AND LOCKS /api/ai/chat with 409!
+        # Fetch comprehension Q&A questions (chat stays open if candidate cancels modal and returns to IDE)
         st, comp, _ = self._req("POST", f"/api/attempts/{att_id}/comprehension-start", {
             "currentCode": good_code,
         }, cookie=ivan_cookie)
         self.assertEqual(st, 200)
-        self.assertTrue(comp["chatLocked"])
+        self.assertFalse(comp["chatLocked"])
         self.assertGreaterEqual(len(comp["questions"]), 1)
         self.assertNotIn("rubric", comp["questions"][0])
-
-        st, locked_chat, _ = self._req("POST", "/api/ai/chat", {
-            "attemptId": att_id,
-            "prompt": "Помоги ответить на вопрос",
-            "currentCode": good_code,
-        }, cookie=ivan_cookie)
-        self.assertEqual(st, 409)
-        self.assertIn("заблокирован", locked_chat["error"].lower())
 
         # Submit interview attempt WITH tampering attempts (runs=99, sessionMode="training", fake empty messages)
         qa_answers = [
@@ -696,6 +688,14 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         # Privacy check: team-only score & evaluation are NOT returned to candidate!
         self.assertNotIn("evaluation", sub)
         self.assertNotIn("score", sub)
+
+        # After final submit, /api/ai/chat is strictly locked (409)
+        st, locked_chat, _ = self._req("POST", "/api/ai/chat", {
+            "attemptId": att_id,
+            "prompt": "Попробуй написать после сдачи",
+            "currentCode": good_code,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 409)
 
         # Candidate GET /api/attempts/:id after submit is restricted (hides evaluation/comments)
         st, cand_det, _ = self._req("GET", f"/api/attempts/{att_id}", cookie=ivan_cookie)
