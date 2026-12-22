@@ -38,21 +38,53 @@
     if (enh().showToast) enh().showToast(msg);
   }
 
+  function authApi() {
+    return window.__APP_AUTH__ || null;
+  }
+
+  function isDemoAccount() {
+    const api = authApi();
+    if (api && api.isHttp) return api.isDemoAccount();
+    return true; // file:// offline prototype fallback
+  }
+
   function getProfile() {
+    const api = authApi();
+    const u = api && api.getUser ? api.getUser() : null;
+    if (u) {
+      return {
+        id: u.id,
+        name: u.name || u.email,
+        initials: u.initials || "П",
+        email: u.email || "",
+        team: u.team || "",
+        track: u.track || "Бэкенд",
+        notifyResult: u.notifyResult !== false,
+        notifyDeadline: u.notifyDeadline !== false,
+        modePractice: u.modePractice !== false,
+        modeHiring: Boolean(u.modeHiring),
+        isAdmin: Boolean(u.isAdmin),
+        isDemo: Boolean(u.isDemo),
+        pendingInvitesCount: Number(u.pendingInvitesCount || 0)
+      };
+    }
     const st = getState();
     const p = st.userProfile || {};
-    const name = p.name || "Алексей Волков";
-    const initials = p.initials || name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "АВ";
+    const name = p.name || "Пользователь";
+    const initials = p.initials || name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "П";
     return {
       name,
       initials,
-      email: p.email || "a.volkov@company.ru",
-      team: p.team || "Заказы",
+      email: p.email || "",
+      team: p.team || "",
       track: p.track || "Бэкенд",
       notifyResult: p.notifyResult !== false,
       notifyDeadline: p.notifyDeadline !== false,
       modePractice: p.modePractice !== false,
-      modeHiring: p.modeHiring !== false
+      modeHiring: p.modeHiring !== false,
+      isAdmin: Boolean(p.isAdmin),
+      isDemo: Boolean(p.isDemo),
+      pendingInvitesCount: Number(p.pendingInvitesCount || 0)
     };
   }
 
@@ -217,7 +249,7 @@
             ${ICONS.tasks}<span>Задачи</span>
           </button>
           <button type="button" class="ns-nav-item ${activeNav === "invites" ? "active" : ""}" data-go="1:2313">
-            ${ICONS.mail}<span>Приглашения</span><span class="ns-nav-badge">1</span>
+            ${ICONS.mail}<span>Приглашения</span>${prof.pendingInvitesCount > 0 ? `<span class="ns-nav-badge">${prof.pendingInvitesCount}</span>` : ""}
           </button>
           <button type="button" class="ns-nav-item ${activeNav === "results" ? "active" : ""}" data-go="1:1992">
             ${ICONS.chart}<span>Результаты</span>
@@ -260,11 +292,12 @@
             <nav class="ns-crumbs" aria-label="Хлебные крошки">${crumbsHtml}</nav>
           </div>
           <div class="ns-dash-top-right">
+            ${prof.isDemo ? `<span class="ns-pill ns-pill-info" style="font-size:11.5px;">Демо</span>` : ""}
             <button type="button" class="ns-user-pill" data-go="1:3668" title="Профиль и настройки аккаунта">
               <span class="ns-user-avatar">${esc(prof.initials)}</span>
               <span class="ns-user-name">${esc(prof.name)}</span>
             </button>
-            <button type="button" class="ns-icon-btn" data-go="1:1246" title="Выйти из аккаунта" aria-label="Выйти">${ICONS.logout}</button>
+            <button type="button" class="ns-icon-btn" data-ns-logout title="Выйти из аккаунта" aria-label="Выйти">${ICONS.logout}</button>
           </div>
         </header>
         <main class="ns-sheet">${bodyHtml}</main>
@@ -283,6 +316,18 @@
     if (openBtn) openBtn.addEventListener("click", () => root.classList.toggle("drawer-open"));
     const closeBd = root.querySelector("[data-ns-close-drawer]");
     if (closeBd) closeBd.addEventListener("click", () => root.classList.remove("drawer-open"));
+
+    const logoutBtn = root.querySelector("[data-ns-logout]");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", async () => {
+        const api = authApi();
+        if (api && api.logout) {
+          await api.logout();
+        }
+        toast("Вы вышли из аккаунта");
+        navigateTo("1:1424", { replaceHistory: true });
+      });
+    }
 
     const settingsBtn = root.querySelector("[data-ns-settings]");
     if (settingsBtn) {
@@ -485,17 +530,21 @@
   // --- 2.6 Мои результаты (1:1992, 99:6994, 99:7146) ---
   function renderMyResults({ screenId, navigateTo }) {
     let tab = screenId === "99:6994" ? "training" : screenId === "99:7146" ? "interview" : "all";
-    const items = [
+    const showDemo = isDemoAccount();
+    const items = showDemo ? [
       { id: "int1", type: "interview", title: "Сервис заказов: дедупликация", meta: "Собеседование · 17 окт", pill: "На проверке у команды", go: "114:12321" },
       { id: "trn1", type: "training", title: "Сервис заказов: дедупликация", meta: "Тренировка · 15 окт", score: 78, go: "1:2542" }
-    ];
-    const skills = [
+    ] : [];
+    const skills = showDemo ? [
       { name: "Постановка запроса", val: 4, max: 5 },
       { name: "Проверка ответа ИИ", val: 2, max: 5, low: true },
       { name: "Итерации и правки", val: 4, max: 5 },
       { name: "Понимание решения", val: 3, max: 5 },
       { name: "Эффективность", val: 4, max: 5 }
-    ];
+    ] : [];
+    const cntAll = items.length;
+    const cntTrn = items.filter((x) => x.type === "training").length;
+    const cntInt = items.filter((x) => x.type === "interview").length;
 
     const root = makeDashboardShell({
       activeNav: "results",
@@ -513,9 +562,9 @@
           <div class="ns-split-right">
             <div>
               <div class="ns-utabs" id="ns-res-tabs">
-                <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-tab="all">Все <span class="ns-utab-cnt">2</span></button>
-                <button type="button" class="ns-utab ${tab === "training" ? "active" : ""}" data-tab="training">Тренировки <span class="ns-utab-cnt">1</span></button>
-                <button type="button" class="ns-utab ${tab === "interview" ? "active" : ""}" data-tab="interview">Собеседования <span class="ns-utab-cnt">1</span></button>
+                <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-tab="all">Все <span class="ns-utab-cnt">${cntAll}</span></button>
+                <button type="button" class="ns-utab ${tab === "training" ? "active" : ""}" data-tab="training">Тренировки <span class="ns-utab-cnt">${cntTrn}</span></button>
+                <button type="button" class="ns-utab ${tab === "interview" ? "active" : ""}" data-tab="interview">Собеседования <span class="ns-utab-cnt">${cntInt}</span></button>
               </div>
               <div class="ns-table-head">
                 <span>Задача</span>
@@ -526,13 +575,13 @@
 
             <aside class="ns-card">
               <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;">Навыки за месяц</h2>
-              ${skills.map((s) => `
+              ${skills.length ? skills.map((s) => `
                 <div class="ns-skill-row">
                   <span>${esc(s.name)}</span>
                   <div class="ns-skill-track"><div class="ns-skill-fill ${s.low ? "low" : ""}" style="width:${(s.val / s.max) * 100}%;"></div></div>
                   <span style="text-align:right;color:var(--t-text-muted);font-variant-numeric:tabular-nums;">${s.val}/${s.max}</span>
                 </div>
-              `).join("")}
+              `).join("") : `<p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Решите первую задачу в каталоге, чтобы увидеть динамику навыков.</p>`}
             </aside>
           </div>
         </div>
@@ -542,7 +591,7 @@
     const listEl = root.querySelector("#ns-res-list");
     function draw() {
       const filtered = tab === "all" ? items : items.filter((i) => i.type === tab);
-      listEl.innerHTML = filtered.map((i) => `
+      listEl.innerHTML = filtered.length ? filtered.map((i) => `
         <div class="ns-task-row" data-rgo="${esc(i.go)}">
           <div>
             <div class="ns-task-title">${esc(i.title)}</div>
@@ -552,7 +601,7 @@
             ${i.pill ? `<span class="ns-pill ns-pill-info">${esc(i.pill)}</span>` : `<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong>`}
           </div>
         </div>
-      `).join("");
+      `).join("") : `<div style="padding:32px 16px;text-align:center;color:var(--t-text-muted);border:1px dashed var(--t-border-subtle);border-radius:var(--t-radius-card, 12px);">Пока нет завершённых попыток. Выберите задачу в каталоге, чтобы начать.</div>`;
       listEl.querySelectorAll("[data-rgo]").forEach((row) => {
         row.addEventListener("click", () => navigateTo(row.dataset.rgo));
       });
@@ -630,6 +679,7 @@
   // --- 3.2 Приглашения (1:2313, 1:2432) ---
   function renderInvitations({ screenId, navigateTo }) {
     let tab = screenId === "1:2432" ? "done" : "pending";
+    const showDemo = isDemoAccount();
 
     const root = makeDashboardShell({
       activeNav: "invites",
@@ -641,8 +691,8 @@
           <p class="ns-page-sub" style="margin-bottom:22px;">Задачи от компаний. Решаются один раз, с таймером.</p>
 
           <div class="ns-utabs">
-            <button type="button" class="ns-utab ${tab === "pending" ? "active" : ""}" data-itab="pending">Ждут решения <span class="ns-utab-cnt">1</span></button>
-            <button type="button" class="ns-utab ${tab === "done" ? "active" : ""}" data-itab="done">Сданы <span class="ns-utab-cnt">1</span></button>
+            <button type="button" class="ns-utab ${tab === "pending" ? "active" : ""}" data-itab="pending">Ждут решения <span class="ns-utab-cnt">${showDemo ? 1 : 0}</span></button>
+            <button type="button" class="ns-utab ${tab === "done" ? "active" : ""}" data-itab="done">Сданы <span class="ns-utab-cnt">${showDemo ? 1 : 0}</span></button>
           </div>
 
           <div id="ns-inv-body"></div>
@@ -650,7 +700,7 @@
           <div style="margin-top:32px;">
             <div class="ns-label" style="margin-bottom:8px;">Новый код приглашения</div>
             <div class="ns-invite-row">
-              <input id="ns-inv-new-code" class="ns-input" style="max-width:260px;" value="K7-4FQ" placeholder="K7-4FQ" />
+              <input id="ns-inv-new-code" class="ns-input" style="max-width:260px;" value="" placeholder="Например: K7-4FQ" />
               <button type="button" id="ns-inv-accept" class="ns-btn ns-btn-outline" style="height:44px;padding:0 22px;">Принять</button>
             </div>
           </div>
@@ -660,6 +710,10 @@
 
     const bodyEl = root.querySelector("#ns-inv-body");
     function draw() {
+      if (!showDemo) {
+        bodyEl.innerHTML = `<div style="padding:32px 16px;text-align:center;color:var(--t-text-muted);border:1px dashed var(--t-border-subtle);border-radius:var(--t-radius-card, 12px);">${tab === "pending" ? "Пока нет активных приглашений. Введите код ниже или дождитесь приглашения от компании." : "Пока нет сданных собеседований."}</div>`;
+        return;
+      }
       if (tab === "pending") {
         bodyEl.innerHTML = `
           <div class="ns-task-row" style="cursor:default;">
@@ -692,7 +746,15 @@
         draw();
       });
     });
-    root.querySelector("#ns-inv-accept").addEventListener("click", () => navigateTo("1:1612"));
+    root.querySelector("#ns-inv-accept").addEventListener("click", () => {
+      const code = (root.querySelector("#ns-inv-new-code")?.value || "").trim();
+      if (!code) {
+        toast("Введите код приглашения");
+        return;
+      }
+      if (authApi()) authApi().setPendingInviteCode(code);
+      navigateTo("1:1612");
+    });
     draw();
     return root;
   }
@@ -819,13 +881,13 @@
     const st = getState();
     const dec = st.candidateDecisions || {};
 
-    const candidates = [
+    const candidates = isDemoAccount() ? [
       { id: "morozov", name: "Алексей Морозов", meta: "K-102 · Бэкенд, мидл · 17 окт", task: "Сервис заказов: дедупликация", status: dec["1:4757"] === "accepted" ? "accepted" : "waiting", score: "78", go: "1:4757" },
       { id: "larin", name: "Денис Ларин", meta: "K-099 · Аналитика, мидл · 14 окт", task: "Выгрузка отчёта в CSV", status: "accepted", score: "92", go: "25:3577" },
       { id: "orlova", name: "Полина Орлова", meta: "K-096 · QA, мидл · 12 окт", task: "Тест-кейсы для формы регистрации", status: "accepted", score: "82", go: "25:3851" },
       { id: "nikitin", name: "Егор Никитин", meta: "K-098 · Фронтенд, мидл · 18 окт", task: "Баг в корзине магазина", status: "solving", score: "—", remind: true },
       { id: "guseva", name: "Светлана Гусева", meta: "K-097 · Бэкенд, джун · приглашена 15 окт", task: "Парсер логов", status: "invited", score: "—", remind: true }
-    ];
+    ] : [];
 
     const statusMeta = {
       waiting:  { label: "Ждёт решения", dot: "ns-dot-orange", bold: true },
@@ -921,7 +983,7 @@
             </div>
           </div>
         `;
-      }).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">Кандидатов не найдено</div>`;
+      }).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">${candidates.length === 0 ? "Пока нет кандидатов. Нажмите «Пригласить кандидата», чтобы отправить первую задачу." : "Кандидатов не найдено"}</div>`;
 
       listEl.querySelectorAll("[data-cgo]").forEach((el) => {
         el.addEventListener("click", (e) => { e.stopPropagation(); navigateTo(el.dataset.cgo); });
@@ -956,7 +1018,7 @@
       { id: "wallet", rubricTaskId: "wallet_concurrency", title: "Гонки и утечки в Django-кошельке", track: "Бэкенд", meta: "Бэкенд · сложная · 4 файла · 2 часа · 12 тестов", shortMeta: "Бэкенд · сложная · 4 файла · около 2 часов · 12 автотестов", checks: TASK_LIST[4].checks },
       { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 12 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 12 автотестов", checks: TASK_LIST[2].checks },
       { id: "demand", rubricTaskId: "demand_forecast", title: "Прогноз спроса в Магнит Косметик", track: "Данные и ML", meta: "Данные и ML · сложная · 4 файла · 2 часа · 10 тестов", shortMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 10 автотестов", checks: TASK_LIST[5].checks },
-      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[3].checks },
+      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[0].checks },
       { id: "cart", rubricTaskId: "orders_dedupe", title: "Баг в корзине магазина", track: "Фронтенд", meta: "Фронтенд · средняя · 5 файлов · 2 часа", shortMeta: "Фронтенд · средняя · 5 файлов · 2 часа", checks: ["Воспроизведение <strong>race condition при обновлении количества</strong>", "Устранение <strong>рассинхронизации итоговой суммы и скидок</strong>", "Написание <strong>регрессионных тестов на крайние случаи</strong>"] },
       { id: "csv", rubricTaskId: "data_cleaning", title: "Выгрузка отчёта в CSV", track: "Аналитика", meta: "Аналитика · лёгкая · 4 файла · 1,5 часа", shortMeta: "Аналитика · лёгкая · 4 файла · 1,5 часа", checks: ["Корректное <strong>экранирование кавычек и UTF-8 BOM</strong>", "Потоковую выгрузку <strong>без переполнения памяти</strong>", "Проверку <strong>итоговых агрегатов и форматов дат</strong>"] },
       { id: "qa", rubricTaskId: "orders_dedupe", title: "Тест-кейсы для формы регистрации", track: "QA", meta: "QA · средняя · 3 файла · 2 часа", shortMeta: "QA · средняя · 3 файла · 2 часа", checks: ["Покрытие <strong>граничных значений и негативных сценариев</strong>", "Проверку <strong>безопасности, валидации email и пароля</strong>", "Ясную структуру <strong>шагов воспроизведения и ожидаемого результата</strong>"] },
@@ -1557,7 +1619,7 @@
                   </div>
                   <div class="ns-field">
                     <label class="ns-label">Почта</label>
-                    <input id="ns-p-email" type="email" class="ns-input" value="${esc(prof.email)}" />
+                    <input id="ns-p-email" type="email" class="ns-input" value="${esc(prof.email)}" readonly style="opacity:0.75;cursor:not-allowed;" />
                   </div>
                 </div>
               </div>
@@ -1610,35 +1672,100 @@
               </div>
             </div>
 
+            <div id="ns-p-err" style="display:none;margin-top:12px;font-size:13px;color:var(--t-status-negative, #c4242a);"></div>
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:20px;">
-              <button type="submit" class="ns-btn ns-btn-primary">Сохранить изменения</button>
-              <button type="button" id="ns-p-ai" class="ns-btn ns-btn-outline">Настройки ИИ-провайдера</button>
+              <button id="ns-p-save" type="submit" class="ns-btn ns-btn-primary">Сохранить изменения</button>
+              ${prof.isAdmin ? `<button type="button" id="ns-p-ai" class="ns-btn ns-btn-outline">Настройки ИИ-провайдера</button>` : ""}
+              ${prof.isDemo ? `<button type="button" id="ns-p-demo-reset" class="ns-btn ns-btn-outline">Сбросить демо-данные</button>` : ""}
             </div>
           </form>
         </div>
       `
     });
 
-    root.querySelector("#ns-p-ai").addEventListener("click", () => {
-      if (enh().openLMStudioModal) enh().openLMStudioModal();
-    });
+    const aiBtn = root.querySelector("#ns-p-ai");
+    if (aiBtn) {
+      aiBtn.addEventListener("click", () => {
+        if (enh().openLMStudioModal) enh().openLMStudioModal();
+      });
+    }
 
-    root.querySelector("#ns-prof-form").addEventListener("submit", (e) => {
+    const resetDemoBtn = root.querySelector("#ns-p-demo-reset");
+    if (resetDemoBtn) {
+      resetDemoBtn.addEventListener("click", async () => {
+        const api = authApi();
+        if (!api || !api.resetDemoData) return;
+        resetDemoBtn.disabled = true;
+        const res = await api.resetDemoData();
+        resetDemoBtn.disabled = false;
+        if (res.ok) {
+          toast("Демо-данные сброшены");
+          navigateTo("1:3668", { replaceHistory: true });
+        } else {
+          toast(res.error || "Ошибка сброса");
+        }
+      });
+    }
+
+    root.querySelector("#ns-prof-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const errEl = root.querySelector("#ns-p-err");
+      const saveBtn = root.querySelector("#ns-p-save");
+      errEl.style.display = "none";
+
+      const name = root.querySelector("#ns-p-name").value.trim();
+      const team = root.querySelector("#ns-p-team").value.trim();
+      const track = root.querySelector("#ns-p-track").value;
+      const notifyResult = root.querySelector("#ns-p-nr").checked;
+      const notifyDeadline = root.querySelector("#ns-p-nd").checked;
+      const modePractice = root.querySelector("#ns-p-mp").checked;
+      const modeHiring = root.querySelector("#ns-p-mh").checked;
+      const newPassword = root.querySelector("#ns-p-pass").value.trim();
+
+      const api = authApi();
+      if (api && api.isHttp) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Сохраняем…";
+        const res = await api.updateProfile({
+          name,
+          team,
+          track,
+          notifyResult,
+          notifyDeadline,
+          modePractice,
+          modeHiring,
+          newPassword: newPassword || undefined
+        });
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Сохранить изменения";
+        if (!res.ok) {
+          errEl.textContent = res.error || "Не удалось сохранить профиль.";
+          errEl.style.display = "block";
+          return;
+        }
+        root.querySelector("#ns-p-pass").value = "";
+        toast(newPassword ? "Профиль и пароль сохранены" : "Профиль сохранён");
+        if (window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.reloadCurrent) {
+          window.__PROTO_ENHANCE__.reloadCurrent();
+        } else {
+          navigateTo("1:3668", { replaceHistory: true });
+        }
+        return;
+      }
+
       const s = getState();
-      const name = root.querySelector("#ns-p-name").value.trim() || "Алексей Волков";
-      const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "АВ";
+      const initials = (name || "П").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "П";
       s.userProfile = {
         ...(s.userProfile || {}),
-        name,
+        name: name || "Пользователь",
         initials,
         email: root.querySelector("#ns-p-email").value.trim(),
-        team: root.querySelector("#ns-p-team").value.trim(),
-        track: root.querySelector("#ns-p-track").value,
-        notifyResult: root.querySelector("#ns-p-nr").checked,
-        notifyDeadline: root.querySelector("#ns-p-nd").checked,
-        modePractice: root.querySelector("#ns-p-mp").checked,
-        modeHiring: root.querySelector("#ns-p-mh").checked
+        team,
+        track,
+        notifyResult,
+        notifyDeadline,
+        modePractice,
+        modeHiring
       };
       if (enh().persistState) enh().persistState();
       const av = root.querySelector(".ns-user-avatar");

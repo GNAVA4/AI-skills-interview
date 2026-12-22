@@ -27,7 +27,7 @@ def analyze_code_quality(
     expected_fn: str | None = None,
     expected_params: list[str] | None = None,
     task_profile: str = "debug_existing",
-    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing"),
+    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing", "wallet"),
 ) -> dict[str, Any]:
     src = str(code or "")
     issues: list[str] = []

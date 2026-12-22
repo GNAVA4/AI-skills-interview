@@ -1039,6 +1039,25 @@
     }
   });
 
+  const PUBLIC_SCREEN_IDS = new Set([
+    "1:1246", "65:10096", "1:1371",
+    "1:1424", "1:1480", "1:1534", "1:1581", "1:1612",
+    "99:12631", "99:12795", "99:12959", "99:13123", "99:13287",
+    "99:13451", "99:13611", "99:13771", "99:13931"
+  ]);
+
+  const rawNavigateTo = navigateTo;
+  navigateTo = function guardedNavigateTo(screenId, opts = {}) {
+    const auth = window.__APP_AUTH__;
+    if (auth && auth.isHttp && auth.isChecked() && !auth.isAuthenticated() && !PUBLIC_SCREEN_IDS.has(screenId)) {
+      if (window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.showToast) {
+        window.__PROTO_ENHANCE__.showToast("Войдите в аккаунт или зарегистрируйтесь по коду приглашения");
+      }
+      return rawNavigateTo("1:1424", opts);
+    }
+    return rawNavigateTo(screenId, opts);
+  };
+
   // --- Init ---
   if (window.__PROTO_ENHANCE__) {
     window.__PROTO_ENHANCE__.init({
@@ -1068,9 +1087,24 @@
   buildDrawer();
 
   const hashMatch = window.location.hash.match(/screen=([^&]+)/);
-  const initialId = hashMatch && DATA.screens[decodeURIComponent(hashMatch[1])]
+  const requestedId = hashMatch && DATA.screens[decodeURIComponent(hashMatch[1])]
     ? decodeURIComponent(hashMatch[1])
     : DATA.startScreen;
 
-  navigateTo(initialId);
+  const auth = window.__APP_AUTH__;
+  if (auth && auth.isHttp) {
+    auth.bootstrap().then((info) => {
+      if (info && info.authenticated) {
+        const startId = AUTH_SCREEN_IDS.has(requestedId) || requestedId === "1:1246" || requestedId === "65:10096"
+          ? "1:1671"
+          : requestedId;
+        navigateTo(startId, { replaceHistory: true });
+      } else {
+        const startId = PUBLIC_SCREEN_IDS.has(requestedId) ? requestedId : "1:1424";
+        navigateTo(startId, { replaceHistory: true });
+      }
+    });
+  } else {
+    navigateTo(requestedId);
+  }
 })();

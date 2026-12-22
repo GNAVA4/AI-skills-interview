@@ -100,15 +100,19 @@ def _hash_otp(email: str, code: str) -> str:
     return hmac.new(_get_secret(), msg, hashlib.sha256).hexdigest()
 
 
-def _sign_session(email: str, exp: int) -> str:
-    payload = json.dumps({"email": email, "exp": exp}, separators=(",", ":")).encode("utf-8")
+def _sign_session(email: str, exp: int, user_id: str | None = None, session_version: int = 1) -> str:
+    obj: dict = {"email": email, "exp": exp}
+    if user_id:
+        obj["uid"] = user_id
+        obj["sv"] = int(session_version)
+    payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
     b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
     sig = hmac.new(_get_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
 
 
-def verify_session_cookie(cookie_header: str | None) -> str | None:
-    """Return authenticated email if session cookie is valid and email is still allowed."""
+def decode_session_cookie(cookie_header: str | None) -> dict | None:
+    """Verify HMAC signature and expiry of session cookie; returns decoded payload dict or None."""
     if not cookie_header:
         return None
     jar = SimpleCookie()
@@ -132,15 +136,28 @@ def verify_session_cookie(cookie_header: str | None) -> str | None:
         return None
     if not email or exp < int(time.time()):
         return None
+    data["email"] = email
+    return data
+
+
+def verify_session_cookie(cookie_header: str | None) -> str | None:
+    """Return authenticated email if session cookie is valid and email is still allowed."""
+    data = decode_session_cookie(cookie_header)
+    if not data:
+        return None
+    email = data["email"]
+    # DB-backed sessions carry `uid` and are validated against users table in server.py
+    if data.get("uid"):
+        return email
     allowed = get_allowed_emails()
     if allowed and email not in allowed:
         return None
     return email
 
 
-def build_session_cookie(email: str, is_secure: bool) -> str:
+def build_session_cookie(email: str, is_secure: bool, user_id: str | None = None, session_version: int = 1) -> str:
     exp = int(time.time()) + SESSION_TTL_SECONDS
-    token = _sign_session(email, exp)
+    token = _sign_session(email, exp, user_id=user_id, session_version=session_version)
     parts = [
         f"{COOKIE_NAME}={token}",
         "Path=/",
@@ -151,6 +168,36 @@ def build_session_cookie(email: str, is_secure: bool) -> str:
     if is_secure:
         parts.append("Secure")
     return "; ".join(parts)
+
+
+def check_auth_ip_rate_limit(client_ip: str) -> bool:
+    """Rate limit login/registration attempts per client IP (10 per 10 min)."""
+    now = time.time()
+    with _LOCK:
+        hits = [t for t in _OTP_IP_HITS.get(client_ip, []) if now - t < OTP_IP_WINDOW_SECONDS]
+        if len(hits) >= OTP_IP_MAX_REQUESTS:
+            _OTP_IP_HITS[client_ip] = hits
+            return False
+        hits.append(now)
+        _OTP_IP_HITS[client_ip] = hits
+        return True
+
+
+_TEST_RUN_RATE_HITS: dict[str, list[float]] = {}
+TEST_RUN_RATE_LIMIT_PER_MIN = int(os.environ.get("TEST_RUN_RATE_LIMIT_PER_MIN", "30"))
+
+
+def check_test_run_rate_limit(actor: str) -> bool:
+    """Sliding 60s rate limit for /api/workspace/run-tests (30/min per user)."""
+    now = time.time()
+    with _LOCK:
+        hits = [t for t in _TEST_RUN_RATE_HITS.get(actor, []) if now - t < 60.0]
+        if len(hits) >= TEST_RUN_RATE_LIMIT_PER_MIN:
+            _TEST_RUN_RATE_HITS[actor] = hits
+            return False
+        hits.append(now)
+        _TEST_RUN_RATE_HITS[actor] = hits
+        return True
 
 
 def build_clear_cookie(is_secure: bool) -> str:

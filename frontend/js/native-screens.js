@@ -158,9 +158,21 @@
     return root;
   }
 
-  function bindOAuth(root, navigateTo) {
+  function authApi() {
+    return window.__APP_AUTH__ || null;
+  }
+
+  function showMsg(msg) {
+    if (window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.showToast) {
+      window.__PROTO_ENHANCE__.showToast(msg);
+    }
+  }
+
+  function bindOAuth(root) {
     root.querySelectorAll("[data-oauth]").forEach((b) => {
-      b.addEventListener("click", () => navigateTo("1:1671"));
+      b.addEventListener("click", () => {
+        showMsg("Вход через GitHub и Яндекс пока не подключён — используйте почту и пароль или код приглашения");
+      });
     });
   }
 
@@ -188,7 +200,7 @@
             <div class="ns-invite-box">
               <div class="ns-label">Код приглашения от компании</div>
               <div class="ns-invite-row">
-                <input id="ns-inv-code" class="ns-input" style="width:186px;" value="K7-4FQ" placeholder="K7-4FQ" />
+                <input id="ns-inv-code" class="ns-input" style="width:186px;" value="" placeholder="K7-4FQ" />
                 <button id="ns-inv-go" type="button" class="ns-btn ns-btn-outline" style="height:44px;padding:0 22px;">Принять</button>
               </div>
             </div>
@@ -260,7 +272,16 @@
     root.querySelector("#ns-gc-q").addEventListener("input", drawList);
     root.querySelector("#ns-gc-diff").addEventListener("change", drawList);
     root.querySelector("#ns-gc-track").addEventListener("change", drawList);
-    root.querySelector("#ns-inv-go").addEventListener("click", () => navigateTo("1:1612"));
+    root.querySelector("#ns-inv-go").addEventListener("click", () => {
+      const codeVal = (root.querySelector("#ns-inv-code")?.value || "").trim();
+      if (!codeVal) {
+        showMsg("Введите код приглашения от компании");
+        root.querySelector("#ns-inv-code")?.focus();
+        return;
+      }
+      if (authApi()) authApi().setPendingInviteCode(codeVal);
+      navigateTo("1:1612");
+    });
     drawList();
     return root;
   }
@@ -328,7 +349,7 @@
     return root;
   }
 
-  // === 1.3 Login (1:1424) — 1-to-1 with Почта / Код приглашения tabs + Eye + OAuth ===
+  // === 1.3 Login (1:1424) — Real DB Email+Password & Invite Code Tabs ===
   function renderLogin({ navigateTo }) {
     let tab = "email";
     const root = makeShell({
@@ -345,7 +366,7 @@
           <form id="ns-login-email" style="display:flex;flex-direction:column;gap:16px;">
             <div class="ns-field">
               <label class="ns-label">Почта</label>
-              <input type="email" class="ns-input" placeholder="name@mail.ru" value="a.volkov@company.ru" required />
+              <input id="ns-lg-email" type="email" class="ns-input" autocomplete="email" placeholder="name@company.ru" required />
             </div>
             <div class="ns-field">
               <div class="ns-label-row">
@@ -353,19 +374,21 @@
                 <button type="button" class="ns-text-link" style="font-size:13px;" data-go="1:1581">Забыли пароль?</button>
               </div>
               <div class="ns-input-wrap">
-                <input id="ns-lg-pass" type="password" class="ns-input" style="padding-right:42px;" value="••••••••" required />
+                <input id="ns-lg-pass" type="password" class="ns-input" autocomplete="current-password" style="padding-right:42px;" placeholder="Введите пароль" required />
                 <button type="button" id="ns-lg-eye" class="ns-input-eye" aria-label="Показать пароль">${EYE_SVG}</button>
               </div>
             </div>
-            <button type="submit" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:4px;">Войти</button>
+            <div id="ns-lg-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);line-height:1.4;"></div>
+            <button id="ns-lg-submit" type="submit" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:4px;">Войти</button>
           </form>
 
           <form id="ns-login-code" style="display:none;flex-direction:column;gap:16px;">
             <div class="ns-field">
               <label class="ns-label">Код приглашения от компании</label>
-              <input class="ns-input" placeholder="K7-4FQ" value="K7-4FQ" required />
+              <input id="ns-lg-code" class="ns-input" placeholder="Например: K7-4FQ" required />
             </div>
-            <button type="submit" class="ns-btn ns-btn-primary ns-btn-block">Принять приглашение</button>
+            <div id="ns-lg-code-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);line-height:1.4;"></div>
+            <button id="ns-lg-code-submit" type="submit" class="ns-btn ns-btn-primary ns-btn-block">Принять приглашение</button>
           </form>
 
           <div class="ns-oauth-div">или войти через</div>
@@ -390,14 +413,63 @@
       const inp = root.querySelector("#ns-lg-pass");
       inp.type = inp.type === "password" ? "text" : "password";
     });
-    root.querySelector("#ns-login-email").addEventListener("submit", (e) => { e.preventDefault(); navigateTo("1:1671"); });
-    root.querySelector("#ns-login-code").addEventListener("submit", (e) => { e.preventDefault(); navigateTo("1:1612"); });
-    bindOAuth(root, navigateTo);
+
+    root.querySelector("#ns-login-email").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = root.querySelector("#ns-lg-err");
+      const btn = root.querySelector("#ns-lg-submit");
+      const email = root.querySelector("#ns-lg-email").value.trim();
+      const password = root.querySelector("#ns-lg-pass").value;
+      errEl.style.display = "none";
+      const api = authApi();
+      if (!api || !api.isHttp) {
+        navigateTo("1:1671");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Входим…";
+      const res = await api.login(email, password);
+      btn.disabled = false;
+      btn.textContent = "Войти";
+      if (!res.ok) {
+        errEl.textContent = res.error || "Неверная почта или пароль.";
+        errEl.style.display = "block";
+        return;
+      }
+      showMsg(`Добро пожаловать, ${res.user.name}`);
+      navigateTo("1:1671", { replaceHistory: true });
+    });
+
+    root.querySelector("#ns-login-code").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = root.querySelector("#ns-lg-code-err");
+      const btn = root.querySelector("#ns-lg-code-submit");
+      const code = root.querySelector("#ns-lg-code").value.trim();
+      errEl.style.display = "none";
+      const api = authApi();
+      if (!api || !api.isHttp) {
+        navigateTo("1:1612");
+        return;
+      }
+      btn.disabled = true;
+      const res = await api.previewInviteCode(code);
+      btn.disabled = false;
+      if (!res.ok) {
+        errEl.textContent = res.error || "Код приглашения не найден.";
+        errEl.style.display = "block";
+        return;
+      }
+      api.setPendingInviteCode(code);
+      navigateTo("1:1612");
+    });
+
+    bindOAuth(root);
     return root;
   }
 
-  // === 1.4a Register Step 1 (1:1480) ===
+  // === 1.4a Register Step 1 (1:1480) — Closed Registration with Platform Invite Code ===
   function renderRegister1({ navigateTo }) {
+    const draft = (authApi() && authApi().getRegDraft && authApi().getRegDraft()) || {};
     const root = makeShell({
       showAuthBtns: false,
       navigateTo,
@@ -407,21 +479,27 @@
           <h1 class="ns-auth-title">Создайте аккаунт</h1>
           <form id="ns-reg1" style="display:flex;flex-direction:column;gap:16px;">
             <div class="ns-field">
+              <label class="ns-label">Код приглашения платформы</label>
+              <input id="ns-r1-code" class="ns-input" placeholder="Введите код от организатора" value="${esc(draft.inviteCode || "")}" required />
+              <span class="ns-hint">Закрытая регистрация: код выдаёт администратор платформы.</span>
+            </div>
+            <div class="ns-field">
               <label class="ns-label">Имя и фамилия</label>
-              <input class="ns-input" placeholder="Алексей Волков" value="Алексей Волков" required />
+              <input id="ns-r1-name" class="ns-input" autocomplete="name" placeholder="Иван Петров" value="${esc(draft.fullName || "")}" required />
             </div>
             <div class="ns-field">
               <label class="ns-label">Почта</label>
-              <input type="email" class="ns-input" placeholder="name@mail.ru" value="a.volkov@company.ru" required />
+              <input id="ns-r1-email" type="email" class="ns-input" autocomplete="email" placeholder="name@company.ru" value="${esc(draft.email || "")}" required />
             </div>
             <div class="ns-field">
               <label class="ns-label">Пароль</label>
-              <input type="password" class="ns-input" placeholder="Не меньше 8 символов" value="password123" required />
+              <input id="ns-r1-pass" type="password" class="ns-input" autocomplete="new-password" placeholder="Не меньше 8 символов" value="${esc(draft.password || "")}" minlength="8" required />
             </div>
             <label class="ns-check-row">
-              <input type="checkbox" checked required />
+              <input id="ns-r1-terms" type="checkbox" checked required />
               <span>Принимаю условия сервиса и политику обработки данных</span>
             </label>
+            <div id="ns-r1-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);line-height:1.4;"></div>
             <button type="submit" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:4px;">Продолжить</button>
           </form>
 
@@ -434,13 +512,37 @@
         </div>
       `
     });
-    root.querySelector("#ns-reg1").addEventListener("submit", (e) => { e.preventDefault(); navigateTo("1:1534"); });
-    bindOAuth(root, navigateTo);
+    root.querySelector("#ns-reg1").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const errEl = root.querySelector("#ns-r1-err");
+      const inviteCode = root.querySelector("#ns-r1-code").value.trim();
+      const fullName = root.querySelector("#ns-r1-name").value.trim();
+      const email = root.querySelector("#ns-r1-email").value.trim();
+      const password = root.querySelector("#ns-r1-pass").value;
+      errEl.style.display = "none";
+      if (!inviteCode) {
+        errEl.textContent = "Введите код приглашения платформы.";
+        errEl.style.display = "block";
+        return;
+      }
+      if (password.length < 8) {
+        errEl.textContent = "Пароль должен быть не короче 8 символов.";
+        errEl.style.display = "block";
+        return;
+      }
+      if (authApi()) {
+        authApi().setRegDraft({ inviteCode, fullName, email, password });
+      }
+      navigateTo("1:1534");
+    });
+    bindOAuth(root);
     return root;
   }
 
-  // === 1.4b Register Step 2 (1:1534) ===
+  // === 1.4b Register Step 2 (1:1534) — Role/Mode Selection & Real DB Account Creation ===
   function renderRegister2({ navigateTo }) {
+    const api = authApi();
+    const draft = (api && api.getRegDraft && api.getRegDraft()) || null;
     const root = makeShell({
       showAuthBtns: false,
       navigateTo,
@@ -450,34 +552,82 @@
           <h1 class="ns-auth-title">Что вы хотите делать?</h1>
           <div style="display:flex;flex-direction:column;gap:12px;">
             <label class="ns-role-card active">
-              <input type="checkbox" checked data-rcard />
+              <input id="ns-r2-practice" type="checkbox" checked data-rcard />
               <div>
                 <div style="font-weight:600;margin-bottom:3px;">Тренироваться</div>
                 <div class="ns-hint" style="font-size:13.5px;">Задачи с подсказками и разбором</div>
               </div>
             </label>
             <label class="ns-role-card">
-              <input type="checkbox" data-rcard />
+              <input id="ns-r2-hiring" type="checkbox" data-rcard />
               <div>
-                <div style="font-weight:600;margin-bottom:3px;">Нанимать</div>
-                <div class="ns-hint" style="font-size:13.5px;">Приглашать кандидатов и читать отчёты</div>
+                <div style="font-weight:600;margin-bottom:3px;">Нанимать (тимлид)</div>
+                <div class="ns-hint" style="font-size:13.5px;">Создать команду, приглашать кандидатов и сохранять профили метрик</div>
               </div>
             </label>
           </div>
+          <div id="ns-r2-team-wrap" class="ns-field" style="display:none;margin-top:14px;">
+            <label class="ns-label">Название вашей команды</label>
+            <input id="ns-r2-team" class="ns-input" placeholder="Например: Команда «Заказы»" />
+          </div>
+          <div id="ns-r2-err" style="display:none;margin-top:12px;font-size:13px;color:var(--t-status-negative, #c4242a);line-height:1.4;"></div>
           <button type="button" id="ns-reg2-go" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:20px;">Создать аккаунт</button>
           <div class="ns-hint" style="margin-top:8px;">Дальше: каталог задач</div>
           <button type="button" class="ns-link-back" style="margin-top:20px;color:var(--t-text-muted);" data-go="1:1480">‹ Назад</button>
         </div>
       `
     });
+    const hiringChk = root.querySelector("#ns-r2-hiring");
+    const teamWrap = root.querySelector("#ns-r2-team-wrap");
     root.querySelectorAll("[data-rcard]").forEach((chk) => {
-      chk.addEventListener("change", () => chk.closest(".ns-role-card").classList.toggle("active", chk.checked));
+      chk.addEventListener("change", () => {
+        chk.closest(".ns-role-card").classList.toggle("active", chk.checked);
+        teamWrap.style.display = hiringChk.checked ? "flex" : "none";
+      });
     });
-    root.querySelector("#ns-reg2-go").addEventListener("click", () => navigateTo("1:1671"));
+
+    root.querySelector("#ns-reg2-go").addEventListener("click", async () => {
+      const errEl = root.querySelector("#ns-r2-err");
+      const btn = root.querySelector("#ns-reg2-go");
+      errEl.style.display = "none";
+      if (!api || !api.isHttp) {
+        navigateTo("1:1671");
+        return;
+      }
+      if (!draft || !draft.email || !draft.password || !draft.inviteCode) {
+        navigateTo("1:1480");
+        return;
+      }
+      const modePractice = root.querySelector("#ns-r2-practice").checked;
+      const modeHiring = hiringChk.checked;
+      if (!modePractice && !modeHiring) {
+        errEl.textContent = "Выберите хотя бы один режим работы.";
+        errEl.style.display = "block";
+        return;
+      }
+      const teamName = (root.querySelector("#ns-r2-team")?.value || "").trim();
+      btn.disabled = true;
+      btn.textContent = "Создаём аккаунт…";
+      const res = await api.register({
+        ...draft,
+        modePractice,
+        modeHiring,
+        teamName
+      });
+      btn.disabled = false;
+      btn.textContent = "Создать аккаунт";
+      if (!res.ok) {
+        errEl.textContent = res.error || "Не удалось зарегистрироваться.";
+        errEl.style.display = "block";
+        return;
+      }
+      showMsg(`Аккаунт создан: ${res.user.name}`);
+      navigateTo("1:1671", { replaceHistory: true });
+    });
     return root;
   }
 
-  // === 1.5 Forgot Password (1:1581) — exact copy & layout ===
+  // === 1.5 Forgot Password (1:1581) ===
   function renderForgot({ navigateTo }) {
     const root = makeShell({
       showAuthBtns: false,
@@ -485,69 +635,145 @@
       bodyHtml: `
         <div class="ns-auth-wrap">
           <h1 class="ns-auth-title" style="margin-bottom:8px;">Восстановление пароля</h1>
-          <p class="ns-hint" style="font-size:14px;margin:0 0 22px;">Пришлём ссылку, она действует час.</p>
+          <p class="ns-hint" style="font-size:14px;margin:0 0 22px;">Если забыли пароль, свяжитесь с организатором или смените пароль в профиле после входа.</p>
           <form id="ns-fg" style="display:flex;flex-direction:column;gap:16px;">
             <div class="ns-field">
               <label class="ns-label">Почта аккаунта</label>
               <input type="email" class="ns-input" placeholder="name@company.ru" required />
             </div>
-            <button type="submit" class="ns-btn ns-btn-primary ns-btn-block">Отправить ссылку</button>
+            <button type="submit" class="ns-btn ns-btn-primary ns-btn-block">Отправить запрос</button>
           </form>
           <button type="button" class="ns-link-back" style="margin-top:22px;color:var(--t-text-muted);" data-go="1:1424">‹ Назад ко входу</button>
         </div>
       `
     });
-    root.querySelector("#ns-fg").addEventListener("submit", (e) => { e.preventDefault(); navigateTo("1:1424"); });
+    root.querySelector("#ns-fg").addEventListener("submit", (e) => {
+      e.preventDefault();
+      showMsg("Запрос принят. Для сброса пароля обратитесь к администратору платформы.");
+      navigateTo("1:1424");
+    });
     return root;
   }
 
-  // === 3.3 Accept Invite (1:1612) — 1-to-1 borderless 2-col desktop, clean 1-col mobile ===
+  // === 3.3 Accept Invite (1:1612) — Real Interview Code Preview + Candidate Signup ===
   function renderAcceptInvite({ navigateTo }) {
+    const api = authApi();
+    const pendingCode = (api && api.getPendingInviteCode && api.getPendingInviteCode()) || "";
     const root = makeShell({
       showAuthBtns: false,
       navigateTo,
       bodyHtml: `
         <div class="ns-invite-grid">
-          <div>
+          <div id="ns-acc-info">
             <button type="button" class="ns-link-back" data-go="1:1246">← Назад</button>
-            <div style="font-size:13.5px;color:var(--t-text-muted);margin-bottom:6px;">Приглашение от команды «Заказы»</div>
-            <h1 class="ns-auth-title" style="margin-bottom:10px;">Сервис заказов: дедупликация</h1>
-            <p style="margin:0;font-size:14.5px;line-height:1.55;color:var(--t-text-muted);">
-              Алексей Волков, тимлид команды «Заказы», приглашает вас решить задачу. Проект из шести файлов, ИИ-помощник разрешён.
+            <div id="ns-acc-team" style="font-size:13.5px;color:var(--t-text-muted);margin-bottom:6px;">Приглашение на собеседование</div>
+            <h1 id="ns-acc-title" class="ns-auth-title" style="margin-bottom:10px;">Загрузка приглашения…</h1>
+            <p id="ns-acc-desc" style="margin:0;font-size:14.5px;line-height:1.55;color:var(--t-text-muted);">
+              Введите код приглашения от компании, чтобы зарегистрироваться и приступить к задаче.
             </p>
-            <div class="ns-kv-list">
-              <div class="ns-kv-row"><span class="ns-kv-key">Вакансия</span><span>Бэкенд-разработчик, middle</span></div>
-              <div class="ns-kv-row"><span class="ns-kv-key">Время</span><span>3 часа</span></div>
-              <div class="ns-kv-row"><span class="ns-kv-key">Запусков тестов</span><span>10 проверочных, свои — без ограничений</span></div>
-              <div class="ns-kv-row"><span class="ns-kv-key">Срок</span><span>до 24 октября</span></div>
-            </div>
+            <div id="ns-acc-kv" class="ns-kv-list"></div>
           </div>
 
           <form id="ns-acc-form" style="display:flex;flex-direction:column;gap:16px;">
             <div class="ns-field">
+              <label class="ns-label">Код приглашения</label>
+              <input id="ns-acc-code" class="ns-input" value="${esc(pendingCode)}" placeholder="K7-4FQ" required />
+            </div>
+            <div class="ns-field">
               <label class="ns-label">Имя и фамилия</label>
-              <input class="ns-input" value="Мария Власова" required />
+              <input id="ns-acc-name" class="ns-input" placeholder="Мария Власова" required />
             </div>
             <div class="ns-field">
               <label class="ns-label">Почта</label>
-              <input type="email" class="ns-input" value="maria@mail.ru" required />
+              <input id="ns-acc-email" type="email" class="ns-input" placeholder="name@mail.ru" required />
             </div>
             <div class="ns-field">
               <label class="ns-label">Пароль</label>
-              <input type="password" class="ns-input" value="••••••••" required />
+              <input id="ns-acc-pass" type="password" class="ns-input" placeholder="Не меньше 8 символов" minlength="8" required />
               <span class="ns-hint">Не меньше 8 символов. Пригодится, чтобы вернуться к результату.</span>
             </div>
             <label class="ns-check-row">
-              <input type="checkbox" checked required />
-              <span>Соглашаюсь, что мои действия в задаче записываются и доступны команде «Заказы»</span>
+              <input id="ns-acc-consent" type="checkbox" checked required />
+              <span>Соглашаюсь, что мои действия в задаче записываются и доступны пригласившей команде</span>
             </label>
-            <button type="submit" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:4px;">Принять и продолжить</button>
+            <div id="ns-acc-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);line-height:1.4;"></div>
+            <button id="ns-acc-submit" type="submit" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:4px;">Принять и создать аккаунт</button>
             <div class="ns-auth-foot">Уже есть аккаунт? <button type="button" data-go="1:1424">Войти</button></div>
           </form>
         </div>
       `
     });
-    root.querySelector("#ns-acc-form").addEventListener("submit", (e) => { e.preventDefault(); navigateTo("1:3442"); });
+
+    async function loadPreview(codeStr) {
+      if (!api || !api.isHttp || !codeStr) {
+        root.querySelector("#ns-acc-title").textContent = "Принятие приглашения";
+        return;
+      }
+      const res = await api.previewInviteCode(codeStr);
+      if (!res.ok) {
+        root.querySelector("#ns-acc-title").textContent = "Приглашение не найдено";
+        root.querySelector("#ns-acc-desc").textContent = res.error || "Проверьте код приглашения у рекрутера.";
+        root.querySelector("#ns-acc-kv").innerHTML = "";
+        return;
+      }
+      const inv = res.invitation;
+      const spec = TASK_SPECS[inv.taskId] || { title: inv.taskId };
+      root.querySelector("#ns-acc-team").textContent = `Приглашение от команды «${inv.teamName}»`;
+      root.querySelector("#ns-acc-title").textContent = spec.title;
+      root.querySelector("#ns-acc-desc").textContent =
+        `${inv.inviterName ? inv.inviterName + " приглашает" : "Команда приглашает"} вас решить задачу. ${inv.aiAllowed ? "ИИ-помощник разрешён." : "Без ИИ-помощника."}`;
+      const hours = Math.round((Number(inv.timeLimitMin || 180) / 60) * 10) / 10;
+      root.querySelector("#ns-acc-kv").innerHTML = `
+        <div class="ns-kv-row"><span class="ns-kv-key">Вакансия</span><span>${esc(inv.vacancy || "—")}</span></div>
+        <div class="ns-kv-row"><span class="ns-kv-key">Время</span><span>${hours} ч</span></div>
+        <div class="ns-kv-row"><span class="ns-kv-key">Запусков тестов</span><span>${inv.testRunLimit ? `${inv.testRunLimit} проверочных` : "Без ограничений"}</span></div>
+        <div class="ns-kv-row"><span class="ns-kv-key">Срок</span><span>${esc(inv.expiresAt ? inv.expiresAt.slice(0, 10) : "Без срока")}</span></div>
+      `;
+      if (inv.candidateName && !root.querySelector("#ns-acc-name").value) {
+        root.querySelector("#ns-acc-name").value = inv.candidateName;
+      }
+      if (inv.candidateEmail && !root.querySelector("#ns-acc-email").value) {
+        root.querySelector("#ns-acc-email").value = inv.candidateEmail;
+      }
+    }
+
+    if (pendingCode) loadPreview(pendingCode);
+    else root.querySelector("#ns-acc-title").textContent = "Принятие приглашения";
+
+    root.querySelector("#ns-acc-code").addEventListener("blur", (e) => {
+      const val = e.target.value.trim();
+      if (val) loadPreview(val);
+    });
+
+    root.querySelector("#ns-acc-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = root.querySelector("#ns-acc-err");
+      const btn = root.querySelector("#ns-acc-submit");
+      errEl.style.display = "none";
+      if (!api || !api.isHttp) {
+        navigateTo("1:3442");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Создаём аккаунт…";
+      const res = await api.register({
+        inviteCode: root.querySelector("#ns-acc-code").value.trim(),
+        fullName: root.querySelector("#ns-acc-name").value.trim(),
+        email: root.querySelector("#ns-acc-email").value.trim(),
+        password: root.querySelector("#ns-acc-pass").value,
+        modePractice: true,
+        modeHiring: false
+      });
+      btn.disabled = false;
+      btn.textContent = "Принять и создать аккаунт";
+      if (!res.ok) {
+        errEl.textContent = res.error || "Не удалось принять приглашение.";
+        errEl.style.display = "block";
+        return;
+      }
+      showMsg("Приглашение принято!");
+      navigateTo("1:3442", { replaceHistory: true });
+    });
     return root;
   }
 

@@ -21,11 +21,30 @@ import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from backend.accounts import (
+    add_team_member,
+    create_platform_invite_code,
+    create_team,
+    get_active_user_by_id,
+    list_platform_invite_codes,
+    list_team_members,
+    list_user_teams,
+    login_user,
+    preview_interview_invite_code,
+    register_user,
+    remove_team_member,
+    revoke_platform_invite_code,
+    serialize_user,
+    update_user_profile,
+)
 from backend.assistant import apply_gate, load_task_spec, run_assistant_turn
 from backend.auth import (
     build_clear_cookie,
     build_session_cookie,
     check_ai_rate_limit,
+    check_auth_ip_rate_limit,
+    check_test_run_rate_limit,
+    decode_session_cookie,
     get_login_page_html,
     is_access_code_mode,
     is_auth_enabled,
@@ -34,6 +53,7 @@ from backend.auth import (
     verify_otp,
     verify_session_cookie,
 )
+from backend.db import get_db
 from urllib.parse import parse_qs, urlparse
 from backend.grader import grade_attempt_with_llm
 from backend.llm_client import is_live_llm_provider, provider_display_name
@@ -698,37 +718,56 @@ class AppHandler(SimpleHTTPRequestHandler):
     def _client_ip(self) -> str:
         xff = self.headers.get("X-Forwarded-For", "").strip()
         if xff:
-            return xff.split(",")[0].strip()
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                # Reverse proxies (Render) append the real client IP at the end; rightmost resists header spoofing.
+                return parts[-1]
         return self.client_address[0] if self.client_address else "unknown"
 
     def _is_https(self) -> bool:
         proto = self.headers.get("X-Forwarded-Proto", "").strip().lower()
         return proto == "https" or os.environ.get("COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes")
 
-    def _require_auth(self, is_api: bool) -> str | None:
-        """Enforce Email OTP session when AUTH_ENABLED/ALLOWED_EMAILS is active."""
-        if not is_auth_enabled():
-            return "local"
-        user = verify_session_cookie(self.headers.get("Cookie"))
-        if user:
-            return user
-        if is_api:
-            self._send_json({"ok": False, "error": "Требуется авторизация"}, 401)
-        else:
-            self.send_response(302)
-            self.send_header("Location", "/auth/login")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+    def _current_user(self) -> dict | None:
+        """Resolve active DB user from signed session cookie (returns user row dict or None)."""
+        data = decode_session_cookie(self.headers.get("Cookie"))
+        if not data:
+            return None
+        uid = data.get("uid")
+        if uid:
+            db = get_db()
+            return get_active_user_by_id(db, str(uid), int(data.get("sv") or 1))
+        # Legacy email-only cookie fallback (if any old session cookie exists)
+        email = verify_session_cookie(self.headers.get("Cookie"))
+        if email:
+            db = get_db()
+            row = db.fetchone("SELECT * FROM users WHERE email = ? AND is_active = 1", (email,))
+            if row:
+                return row
         return None
 
-    def _read_json(self) -> dict:
+    def _require_user(self) -> dict | None:
+        """Enforce authenticated DB user on protected /api/* routes."""
+        user = self._current_user()
+        if user:
+            return user
+        self._send_json({"ok": False, "error": "Требуется авторизация"}, 401)
+        return None
+
+    def _read_json(self) -> tuple[dict | None, int | None]:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
-            return {}
+            return {}, None
         if length > 2 * 1024 * 1024:
-            raise ValueError("Payload too large")
-        raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+            return None, 413
+        try:
+            raw = self.rfile.read(length)
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                return None, 400
+            return parsed, None
+        except Exception:
+            return None, 400
 
     def _sse_event(self, event_name: str, payload: dict):
         msg = f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -739,50 +778,172 @@ class AppHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?")[0]
 
         if path == "/auth/login":
-            if not is_auth_enabled() or verify_session_cookie(self.headers.get("Cookie")):
-                self.send_response(302)
-                self.send_header("Location", "/index.html")
-                self.end_headers()
-                return
-            return self._send_html(get_login_page_html())
+            target = "/index.html" if self._current_user() else "/index.html#screen=1:1424"
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
 
-        if path == "/auth/me":
-            user = verify_session_cookie(self.headers.get("Cookie")) if is_auth_enabled() else "local"
-            return self._send_json({"authEnabled": is_auth_enabled(), "authenticated": bool(user), "email": user})
+        if path in ("/auth/me", "/api/auth/me"):
+            db = get_db()
+            user = self._current_user()
+            return self._send_json({
+                "ok": True,
+                "authEnabled": True,
+                "registrationClosed": True,
+                "dbBackend": db.backend_name,
+                "authenticated": bool(user),
+                "email": user["email"] if user else None,
+                "user": serialize_user(db, user) if user else None,
+            })
+
+        # Public safe preview of an interview invite code for screen 3.3
+        if path == "/api/invitations/preview":
+            qs = parse_qs(urlparse(self.path).query)
+            code = (qs.get("code") or [""])[0]
+            status, payload = preview_interview_invite_code(get_db(), code)
+            return self._send_json(payload, status)
 
         # Minimal unauthenticated health check for Render/uptime probes (leaks zero config/secrets)
         if path == "/api/health":
-            if is_auth_enabled() and not verify_session_cookie(self.headers.get("Cookie")):
+            user = self._current_user()
+            if not user:
                 return self._send_json({"ok": True})
             cfg = load_ai_config()
             pub_cfg = sanitize_public_config(cfg)
             lm = get_llm_heartbeat(cfg)
-            return self._send_json({"ok": True, "backend": "python-local", "config": pub_cfg, "lmStudio": lm})
+            return self._send_json({
+                "ok": True,
+                "backend": "python-local",
+                "dbBackend": get_db().backend_name,
+                "config": pub_cfg,
+                "lmStudio": lm,
+            })
 
-        is_api = path.startswith("/api/")
-        if not self._require_auth(is_api=is_api):
-            return
+        if path.startswith("/api/"):
+            user = self._require_user()
+            if not user:
+                return
+            db = get_db()
 
-        if path == "/api/ai/config":
-            return self._send_json(sanitize_public_config(load_ai_config()))
-        if path == "/api/ai/heartbeat":
-            qs = parse_qs(urlparse(self.path).query)
-            force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
-            return self._send_json(get_llm_heartbeat(load_ai_config(), force=force))
-        if path == "/api/tasks":
-            return self._send_json({"ok": True, "tasks": list_runnable_tasks()})
-        if path == "/api/task/starter":
-            qs = parse_qs(urlparse(self.path).query)
-            task_id = normalize_task_id((qs.get("taskId") or [None])[0])
-            return self._send_json(get_task_payload(task_id))
+            if path == "/api/profile":
+                return self._send_json({"ok": True, "user": serialize_user(db, user)})
+            if path == "/api/teams":
+                return self._send_json({"ok": True, "teams": list_user_teams(db, user["id"])})
+            m_team_members = re.fullmatch(r"/api/teams/([^/]+)/members", path)
+            if m_team_members:
+                status, payload = list_team_members(db, user, m_team_members.group(1))
+                return self._send_json(payload, status)
+            if path == "/api/admin/invite-codes":
+                status, payload = list_platform_invite_codes(db, user)
+                return self._send_json(payload, status)
+            if path == "/api/ai/config":
+                return self._send_json(sanitize_public_config(load_ai_config()))
+            if path == "/api/ai/heartbeat":
+                qs = parse_qs(urlparse(self.path).query)
+                force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
+                return self._send_json(get_llm_heartbeat(load_ai_config(), force=force))
+            if path == "/api/tasks":
+                return self._send_json({"ok": True, "tasks": list_runnable_tasks()})
+            if path == "/api/task/starter":
+                qs = parse_qs(urlparse(self.path).query)
+                task_id = normalize_task_id((qs.get("taskId") or [None])[0])
+                return self._send_json(get_task_payload(task_id))
+            return self._send_json({"ok": False, "error": "Not found"}, 404)
+
         return super().do_GET()
+
+    def do_PATCH(self):
+        path = self.path.split("?")[0]
+        body, err_code = self._read_json()
+        if err_code == 413:
+            return self._send_json({"ok": False, "error": "Слишком большой запрос (> 2 МБ)"}, 413)
+        if err_code or body is None:
+            return self._send_json({"ok": False, "error": "Invalid JSON"}, 400)
+
+        user = self._require_user()
+        if not user:
+            return
+        db = get_db()
+
+        if path == "/api/profile":
+            status, payload, updated, refresh_cookie = update_user_profile(db, user, body)
+            extra = None
+            if updated and refresh_cookie:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        updated["email"],
+                        self._is_https(),
+                        user_id=updated["id"],
+                        session_version=int(updated.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        return self._send_json({"ok": False, "error": "Not found"}, 404)
+
+    def do_DELETE(self):
+        path = self.path.split("?")[0]
+        user = self._require_user()
+        if not user:
+            return
+        db = get_db()
+
+        m_rm = re.fullmatch(r"/api/teams/([^/]+)/members/([^/]+)", path)
+        if m_rm:
+            status, payload = remove_team_member(db, user, m_rm.group(1), m_rm.group(2))
+            return self._send_json(payload, status)
+
+        return self._send_json({"ok": False, "error": "Not found"}, 404)
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        try:
-            body = self._read_json()
-        except Exception:
-            return self._send_json({"error": "Invalid JSON"}, 400)
+        body, err_code = self._read_json()
+        if err_code == 413:
+            return self._send_json({"ok": False, "error": "Слишком большой запрос (> 2 МБ)"}, 413)
+        if err_code or body is None:
+            return self._send_json({"ok": False, "error": "Invalid JSON"}, 400)
+
+        # === Public Auth Endpoints ===
+        if path == "/api/auth/register":
+            if not check_auth_ip_rate_limit(self._client_ip()):
+                return self._send_json({"ok": False, "error": "Слишком много попыток. Попробуйте через несколько минут."}, 429)
+            status, payload, user_row = register_user(get_db(), body)
+            extra = None
+            if user_row:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        user_row["email"],
+                        self._is_https(),
+                        user_id=user_row["id"],
+                        session_version=int(user_row.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path == "/api/auth/login":
+            if not check_auth_ip_rate_limit(self._client_ip()):
+                return self._send_json({"ok": False, "error": "Слишком много попыток. Попробуйте через несколько минут."}, 429)
+            status, payload, user_row = login_user(get_db(), body.get("email", ""), body.get("password", ""))
+            extra = None
+            if user_row:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        user_row["email"],
+                        self._is_https(),
+                        user_id=user_row["id"],
+                        session_version=int(user_row.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path in ("/auth/logout", "/api/auth/logout"):
+            return self._send_json(
+                {"ok": True},
+                200,
+                extra_headers={"Set-Cookie": build_clear_cookie(self._is_https())},
+            )
 
         if path == "/auth/login-code":
             if not is_auth_enabled() or not is_access_code_mode():
@@ -804,18 +965,59 @@ class AppHandler(SimpleHTTPRequestHandler):
             extra = {"Set-Cookie": build_session_cookie(email, self._is_https())} if email else None
             return self._send_json(payload, status, extra_headers=extra)
 
-        if path == "/auth/logout":
-            return self._send_json(
-                {"ok": True},
-                200,
-                extra_headers={"Set-Cookie": build_clear_cookie(self._is_https())},
-            )
-
-        actor = self._require_auth(is_api=True)
-        if not actor:
+        # === Authenticated API Endpoints ===
+        user = self._require_user()
+        if not user:
             return
+        actor = user["id"]
+        db = get_db()
+
+        if path == "/api/profile":
+            status, payload, updated, refresh_cookie = update_user_profile(db, user, body)
+            extra = None
+            if updated and refresh_cookie:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        updated["email"],
+                        self._is_https(),
+                        user_id=updated["id"],
+                        session_version=int(updated.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path == "/api/teams":
+            status, payload = create_team(db, user, body.get("name", ""))
+            return self._send_json(payload, status)
+
+        m_add_mem = re.fullmatch(r"/api/teams/([^/]+)/members", path)
+        if m_add_mem:
+            status, payload = add_team_member(
+                db, user, m_add_mem.group(1), body.get("email", ""), body.get("role", "member")
+            )
+            return self._send_json(payload, status)
+
+        if path == "/api/admin/invite-codes":
+            status, payload = create_platform_invite_code(db, user, body)
+            return self._send_json(payload, status)
+
+        if path == "/api/admin/invite-codes/revoke":
+            status, payload = revoke_platform_invite_code(db, user, str(body.get("id") or ""))
+            return self._send_json(payload, status)
+
+        if path == "/api/admin/demo/reset":
+            if not user.get("is_admin") or not user.get("is_demo"):
+                return self._send_json({"ok": False, "error": "Доступно только для админского демо-аккаунта."}, 403)
+            demo_pass = os.environ.get("DEMO_ADMIN_PASSWORD", "").strip() or "demo1234"
+            info = db.ensure_demo_showcase(user["email"], demo_pass, reset=True)
+            return self._send_json({"ok": True, "demo": info})
 
         if path == "/api/ai/config":
+            if not user.get("is_admin"):
+                return self._send_json(
+                    {"ok": False, "error": "Изменять настройки ИИ-провайдера может только администратор."},
+                    403,
+                )
             if is_config_locked():
                 prov = str(body.get("provider") or "").strip().lower()
                 if prov not in _VALID_PROVIDERS:
@@ -837,6 +1039,11 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json({"ok": True, "config": sanitize_public_config(saved)})
 
         if path == "/api/ai/test-connection":
+            if not user.get("is_admin"):
+                return self._send_json(
+                    {"ok": False, "error": "Проверять подключение к ИИ-провайдеру может только администратор."},
+                    403,
+                )
             cfg = load_ai_config()
             prov = str(body.get("provider") or cfg.get("provider") or "neuroadapter").strip().lower()
             if prov not in _VALID_PROVIDERS:
@@ -860,6 +1067,8 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or "", merged_probe.get("apiKey") or ""))
 
         if path == "/api/workspace/run-tests":
+            if not check_test_run_rate_limit(actor):
+                return self._send_json({"ok": False, "error": "Слишком частые запуски тестов. Подождите минуту."}, 429)
             task_id = normalize_task_id(body.get("taskId"))
             res = run_task_tests(task_id, body.get("code", ""), include_hidden=False)
             return self._send_json(res)
@@ -969,8 +1178,10 @@ class AppHandler(SimpleHTTPRequestHandler):
 
 
 def main():
+    db = get_db()
     srv = ThreadingHTTPServer((HOST, PORT), AppHandler)
-    print(f"Server running at http://{HOST}:{PORT}/index.html (API: /api/health, /api/ai/config, /api/ai/chat, /api/ai/evaluate, /api/workspace/run-tests)")
+    srv.daemon_threads = True
+    print(f"Server running at http://{HOST}:{PORT}/index.html (db={db.backend_name}, API: /api/auth/*, /api/profile, /api/teams, /api/ai/*)")
     srv.serve_forever()
 
 

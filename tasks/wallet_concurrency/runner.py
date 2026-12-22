@@ -3,13 +3,13 @@ Sandboxed real test runner for `wallet_concurrency`.
 """
 
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
+
+from tasks.sandbox import run_sandboxed_python
 
 TASK_DIR = Path(__file__).resolve().parent
 TEST_FILE = TASK_DIR / "tests" / "test_operations.py"
@@ -122,19 +122,11 @@ def run_real_tests(candidate_code: str, include_hidden: bool = False, timeout_se
         (tmp_dir / "tests" / "test_operations.py").write_text(TEST_FILE.read_text(encoding="utf-8"), encoding="utf-8")
         (tmp_dir / "_run_harness.py").write_text(_HARNESS_CODE, encoding="utf-8")
 
-        env = os.environ.copy()
-        env["PYTHONPATH"] = str(tmp_dir)
-        env["PYTHONIOENCODING"] = "utf-8"
-
-        proc = subprocess.run(
-            [sys.executable, str(tmp_dir / "_run_harness.py"), "1" if include_hidden else "0"],
-            cwd=str(tmp_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
+        proc = run_sandboxed_python(
+            tmp_dir / "_run_harness.py",
+            tmp_dir,
+            args=("1" if include_hidden else "0",),
+            timeout_sec=timeout_sec,
         )
         total_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
 

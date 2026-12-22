@@ -29,6 +29,16 @@ services:
         value: "true"
       - key: AUTH_SECRET
         generateValue: true
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: PLATFORM_INVITE_CODE
+        sync: false
+      - key: DEMO_ADMIN_EMAIL
+        sync: false
+      - key: DEMO_ADMIN_PASSWORD
+        sync: false
       - key: ALLOWED_EMAILS
         sync: false
       - key: BREVO_API_KEY
