@@ -1667,11 +1667,12 @@
     const content = root.querySelector('[data-nm="Содержимое"]');
     if (!content) return;
 
+    const dbData = getViewingDbAttempt();
     const report = getEffectiveReport("1:2542");
     const taskInfo = getActiveTaskInfo();
-    const taskTitle = (report && report.taskTitle) || taskInfo.title;
-    const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || taskInfo.file;
-    const hasLiveSession = Boolean(state.wsDirty || state.wsLastEvaluation || state.wsMessages.length);
+    const taskTitle = (dbData && dbData.taskMeta && dbData.taskMeta.title) || (report && report.taskTitle) || taskInfo.title;
+    const activeFileName = (dbData && dbData.taskMeta && dbData.taskMeta.file) || (state.wsTaskMeta && state.wsTaskMeta.file) || taskInfo.file;
+    const hasLiveSession = Boolean((dbData && dbData.blob) || state.wsDirty || state.wsLastEvaluation || state.wsMessages.length);
 
     // Sync header subtitle, score & breadcrumb to active task
     root.querySelectorAll(".ft").forEach((el) => {
@@ -1688,8 +1689,12 @@
     if (hasLiveSession && window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
       content.classList.add("report-flow-content");
       const cols = root.querySelector('[data-nm="Колонки"]');
-      const starterCode =
-        (state.wsTaskMeta && state.wsTaskMeta.files && state.wsTaskMeta.files[0] && state.wsTaskMeta.files[0].code) || "";
+      const starterCode = (dbData && dbData.blob && dbData.blob.starterCode)
+        || (state.wsTaskMeta && state.wsTaskMeta.files && state.wsTaskMeta.files[0] && state.wsTaskMeta.files[0].code)
+        || "";
+      const finalCode = (dbData && dbData.blob && (dbData.blob.finalCode || dbData.blob.currentCode))
+        || state.wsCode
+        || "";
       const liveCard = document.createElement("div");
       liveCard.className = "diff-anno-card";
       liveCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
@@ -1698,7 +1703,7 @@
           <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">Итоговый код решения · <code>${escapeHtml(activeFileName)}</code></div>
           <span style="font-size:12.5px;color:var(--t-text-muted);">Сравнение с исходным шаблоном задачи (+ добавлено / − удалено)</span>
         </div>
-        ${window.__CODE_VIEW__.renderDiffHtml(starterCode, state.wsCode || "", { title: activeFileName, defaultMode: starterCode ? "diff" : "code" })}
+        ${window.__CODE_VIEW__.renderDiffHtml(starterCode, finalCode, { title: activeFileName, defaultMode: starterCode ? "diff" : "code" })}
       `;
       if (cols) {
         cols.replaceWith(liveCard);
@@ -5230,8 +5235,26 @@
           renderChat();
           renderRightPane();
           updateRunsCounter();
+          if (typeof root.__refreshWsHistoryBadge === "function") {
+            root.__refreshWsHistoryBadge(state.wsTaskId);
+          }
           if (resetSession) showToast(`Открыта задача: ${payload.title || taskId}`);
         }
+
+        // Expose live code loader for LeetCode-style Task History modal ("Загрузить код в редактор")
+        window.__ACTIVE_WS_LOAD_CODE__ = (codeTxt, summary) => {
+          if (typeof codeTxt !== "string") return;
+          state.wsCode = codeTxt;
+          state.wsDirty = true;
+          state.wsEditedManually = true;
+          state.wsTab = "files";
+          state.wsActiveFile = 0;
+          persistState();
+          renderRightPane();
+          if (typeof scheduleDraftSave === "function") scheduleDraftSave();
+          const numTxt = summary && summary.attemptNumber ? ` #${summary.attemptNumber}` : "";
+          showToast(`Код из попытки${numTxt} загружен в редактор`);
+        };
 
         renderConditionAndHints();
         if (!state.wsTaskMeta || state.wsTaskMeta.taskId !== (state.wsTaskId || "orders_dedupe")) {
@@ -8406,7 +8429,8 @@
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      const tid = state.wsTaskId || "orders_dedupe";
+      const dbData = getViewingDbAttempt();
+      const tid = (dbData && dbData.attempt && dbData.attempt.taskId) || state.wsTaskId || "orders_dedupe";
       resetWorkspaceSession(tid);
       if (appApi && appApi.navigateTo) {
         appApi.navigateTo("1:3955");
@@ -8904,6 +8928,11 @@
     openInterfaceSettingsModal,
     openRichModal,
     closeRichModal,
+    applyCodeToWorkspace: (codeTxt, summary) => {
+      if (typeof window.__ACTIVE_WS_LOAD_CODE__ === "function") {
+        window.__ACTIVE_WS_LOAD_CODE__(codeTxt, summary);
+      }
+    },
     goBack: () => appApi && appApi.goBack && appApi.goBack(),
     openOverlay: (id) => appApi && appApi.openOverlay && appApi.openOverlay(id),
     openReportMetricsModal: (tab) => {

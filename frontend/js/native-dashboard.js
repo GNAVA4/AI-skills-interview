@@ -525,6 +525,9 @@
                 Без таймера. Если задача застопорится, в тренировке можно открыть уровневую подсказку (L1–L3 со штрафом к баллу).
               </p>
               <button type="button" class="ns-btn ns-btn-primary ns-btn-block" data-go="1:3955">Начать задачу</button>
+              <button type="button" id="ns-cond-history-btn" class="ns-btn ns-btn-outline ns-btn-block" style="margin-top:8px;display:inline-flex;align-items:center;justify-content:center;gap:6px;">
+                ${(window.__TASK_HISTORY__ && window.__TASK_HISTORY__.HISTORY_ICON) || ""}<span>История решений</span>
+              </button>
               <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--t-border-rule);display:flex;flex-direction:column;gap:10px;font-size:13.5px;">
                 <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Таймер</span><strong>Нет</strong></div>
                 <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Подсказки</span><strong>Адаптивные (L1–L3)</strong></div>
@@ -538,6 +541,39 @@
     const rubSlot = root.querySelector("#ns-task-rubric-slot");
     if (rubSlot && enh().mountTaskRubricCard) {
       enh().mountTaskRubricCard(rubSlot, t.id);
+    }
+    const condHistBtn = root.querySelector("#ns-cond-history-btn");
+    if (condHistBtn) {
+      let cachedHist = null;
+      const api = authApi();
+      if (api && api.isHttp && api.getTaskHistory) {
+        api.getTaskHistory(t.id).then((res) => {
+          if (!document.contains(condHistBtn)) return;
+          if (res && res.ok) {
+            cachedHist = res.history || [];
+            const lbl = condHistBtn.querySelector("span");
+            if (lbl) lbl.textContent = cachedHist.length ? `История решений (${cachedHist.length})` : "История решений";
+          }
+        });
+      }
+      condHistBtn.addEventListener("click", () => {
+        const th = window.__TASK_HISTORY__;
+        if (th && th.openTaskHistoryModal) {
+          th.openTaskHistoryModal({
+            taskId: t.id,
+            taskTitle: t.title,
+            initialHistory: cachedHist,
+            inWorkspace: false,
+            onOpenAttemptReport: (attId) => {
+              const a = authApi();
+              if (attId && a && a.setViewingAttemptId) {
+                a.setViewingAttemptId(attId);
+                navigateTo("1:2542");
+              }
+            }
+          });
+        }
+      });
     }
     return root;
   }
@@ -614,17 +650,28 @@
         ? items.filter((i) => i.mode === "interview")
         : items.filter((i) => i.mode !== "interview");
 
+      const gradedCountsByTask = {};
+      items.forEach((x) => {
+        if (x.mode !== "interview" && x.status === "graded") {
+          gradedCountsByTask[x.taskId] = (gradedCountsByTask[x.taskId] || 0) + 1;
+        }
+      });
+
       listEl.innerHTML = filtered.length ? filtered.map((i) => {
         const isInt = i.mode === "interview";
         const dt = fmtShortDate(i.submittedAt || i.createdAt);
         const meta = isInt
           ? `Собеседование · «${i.teamName || "Команда"}»${dt ? " · " + dt : ""}`
           : `Тренировка${dt ? " · " + dt : ""}${i.testsTotal ? ` · тесты ${i.testsPassed ?? 0}/${i.testsTotal}` : ""}`;
+        const histCount = !isInt && i.status === "graded" ? (gradedCountsByTask[i.taskId] || 0) : 0;
+        const histBtnHtml = histCount >= 2
+          ? `<button type="button" class="th-row-btn" data-res-history="${esc(i.taskId)}" data-res-title="${esc(i.taskTitle || i.taskId)}" title="Посмотреть все прошлые решения этой задачи">${(window.__TASK_HISTORY__ && window.__TASK_HISTORY__.HISTORY_ICON) || ""}<span>История (${histCount})</span></button>`
+          : "";
         let rightHtml = "";
         if (isInt) {
           rightHtml = `<span class="ns-pill ns-pill-info">${esc(i.pill || "На проверке у команды")}</span>`;
         } else if (i.status === "graded" && i.score != null) {
-          rightHtml = `<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong>`;
+          rightHtml = `<div style="display:flex;align-items:center;gap:10px;">${histBtnHtml}<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong></div>`;
         } else {
           rightHtml = `<span class="ns-pill ns-pill-neutral">В процессе</span>`;
         }
@@ -638,6 +685,27 @@
           </div>
         `;
       }).join("") : `<div style="padding:32px 16px;text-align:center;color:var(--t-text-muted);border:1px dashed var(--t-border-subtle);border-radius:var(--t-radius-card, 12px);">Пока нет завершённых попыток. Выберите задачу в каталоге, чтобы начать.</div>`;
+
+      listEl.querySelectorAll("[data-res-history]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const th = window.__TASK_HISTORY__;
+          if (th && th.openTaskHistoryModal) {
+            th.openTaskHistoryModal({
+              taskId: btn.dataset.resHistory,
+              taskTitle: btn.dataset.resTitle,
+              inWorkspace: false,
+              onOpenAttemptReport: (attId) => {
+                const a = authApi();
+                if (attId && a && a.setViewingAttemptId) {
+                  a.setViewingAttemptId(attId);
+                  navigateTo("1:2542");
+                }
+              }
+            });
+          }
+        });
+      });
 
       listEl.querySelectorAll("[data-my-att]").forEach((row) => {
         row.addEventListener("click", () => {

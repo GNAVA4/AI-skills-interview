@@ -982,6 +982,78 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual([a for a in mine_m["attempts"] if a["taskId"] == "data_cleaning"], [])
 
+    def test_11_task_attempt_history_leetcode_style(self):
+        # Pavel already has 1 graded training attempt for orders_dedupe (from test_08).
+        # Add a SECOND graded training attempt for orders_dedupe without hints (higher score)
+        # and verify GET /api/attempts/mine?taskId=orders_dedupe + taskHistory in GET /api/attempts/:id!
+        st, _, pavel_cookie = self._req("POST", "/api/auth/login", {
+            "email": "pavel@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.55")
+        self.assertEqual(st, 200)
+
+        st, start2, _ = self._req("POST", "/api/attempts/start", {
+            "taskId": "orders_dedupe",
+            "mode": "training",
+            "forceNew": True,
+        }, cookie=pavel_cookie)
+        self.assertEqual(st, 201)
+        att2_id = start2["attempt"]["id"]
+
+        good_code = (
+            'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+            '    seen = set()\n'
+            '    result = []\n'
+            '    for o in orders:\n'
+            '        key = (o["user_id"], o["sku"], str(o.get("created_at") or "")[:16])\n'
+            '        if key not in seen:\n'
+            '            seen.add(key)\n'
+            '            result.append(o)\n'
+            '    return result\n'
+        )
+        st, ev2, _ = self._req("POST", "/api/ai/evaluate", {
+            "attemptId": att2_id,
+            "taskId": "orders_dedupe",
+            "code": good_code,
+            "messages": [{"role": "user", "text": "В orders/dedupe.py схлопни дубли по (user_id, sku, created_at[:16]) с сохранением порядка и проверь пустой ввод"}],
+            "runs": 2,
+            "verifiedBeforeInsert": True,
+            "manualReviewed": True,
+            "editedCodeManually": True,
+        }, cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+
+        # 1. GET /api/attempts/mine?taskId=orders_dedupe returns 2 attempts (newest first, #2 and #1) with isBest
+        st, hist_res, _ = self._req("GET", "/api/attempts/mine?taskId=orders_dedupe", cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(hist_res["taskId"], "orders_dedupe")
+        self.assertEqual(hist_res["totalCount"], 2)
+        self.assertEqual(len(hist_res["history"]), 2)
+        self.assertEqual(hist_res["history"][0]["attemptNumber"], 2)
+        self.assertEqual(hist_res["history"][1]["attemptNumber"], 1)
+        self.assertEqual(hist_res["history"][0]["id"], att2_id)
+        self.assertEqual(sum(1 for h in hist_res["history"] if h["isBest"]), 1)
+        self.assertEqual(hist_res["bestScore"], max(h["score"] for h in hist_res["history"]))
+
+        # 2. GET /api/attempts/:id for training attempt includes taskHistory with isCurrent flag
+        st, det2, _ = self._req("GET", f"/api/attempts/{att2_id}", cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertIn("taskHistory", det2)
+        self.assertEqual(len(det2["taskHistory"]), 2)
+        self.assertTrue(det2["taskHistory"][0]["isCurrent"])
+        self.assertFalse(det2["taskHistory"][1]["isCurrent"])
+
+        # 3. Privacy: Ivan's interview attempt for orders_dedupe does NOT appear in Ivan's training taskHistory!
+        st, _, ivan_cookie = self._req("POST", "/api/auth/login", {
+            "email": "ivan.stage3@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.56")
+        self.assertEqual(st, 200)
+        st, ivan_hist, _ = self._req("GET", "/api/attempts/mine?taskId=orders_dedupe", cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(ivan_hist["totalCount"], 0)
+        self.assertEqual(ivan_hist["history"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

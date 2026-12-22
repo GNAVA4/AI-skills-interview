@@ -16,6 +16,8 @@
   let lastSubmissionInfo = null;
   let regDraft = null;
   const candidatesCache = new Map();
+  const taskHistoryCache = new Map();
+  const attemptDetailCache = new Map();
 
   function candidatesCacheKey(params = {}) {
     return JSON.stringify({
@@ -29,6 +31,15 @@
 
   function invalidateCandidatesCache() {
     candidatesCache.clear();
+  }
+
+  function invalidateTaskHistoryCache(taskId) {
+    if (taskId) {
+      taskHistoryCache.delete(String(taskId));
+    } else {
+      taskHistoryCache.clear();
+    }
+    attemptDetailCache.clear();
   }
 
   function syncUserToLegacyState(user) {
@@ -153,6 +164,7 @@
     authChecked = true;
     regDraft = null;
     invalidateCandidatesCache();
+    invalidateTaskHistoryCache();
     return { ok: true };
   }
 
@@ -183,6 +195,7 @@
     const res = await apiJson("/api/admin/demo/reset", { method: "POST", body: "{}" });
     if (res.ok) {
       invalidateCandidatesCache();
+      invalidateTaskHistoryCache();
       await bootstrap();
       return { ok: true };
     }
@@ -361,8 +374,40 @@
       method: "POST",
       body: JSON.stringify(payload || {})
     });
-    if (res.ok && res.data) return { ok: true, ...res.data };
+    if (res.ok && res.data) {
+      invalidateTaskHistoryCache();
+      return { ok: true, ...res.data };
+    }
     return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось отправить решение." };
+  }
+
+  function getCachedTaskHistory(taskId) {
+    if (!taskId) return null;
+    const hit = taskHistoryCache.get(String(taskId));
+    return hit ? hit.data : null;
+  }
+
+  async function getTaskHistory(taskId, opts = {}) {
+    if (!taskId) return { ok: false, history: [], totalCount: 0, bestScore: null };
+    const key = String(taskId);
+    if (!opts.force) {
+      const hit = taskHistoryCache.get(key);
+      if (hit && Date.now() - hit.ts < 20000) return hit.data;
+    }
+    const res = await apiJson(`/api/attempts/mine?taskId=${encodeURIComponent(key)}`, { method: "GET" });
+    if (res.ok && res.data) {
+      const payload = {
+        ok: true,
+        taskId: res.data.taskId || key,
+        taskTitle: res.data.taskTitle || key,
+        history: res.data.history || [],
+        totalCount: Number(res.data.totalCount || (res.data.history ? res.data.history.length : 0)),
+        bestScore: res.data.bestScore != null ? res.data.bestScore : null
+      };
+      taskHistoryCache.set(key, { ts: Date.now(), data: payload });
+      return payload;
+    }
+    return { ok: false, history: [], totalCount: 0, bestScore: null, error: (res.data && res.data.error) || "Не удалось загрузить историю решений." };
   }
 
   async function getMyAttempts() {
@@ -378,11 +423,20 @@
     return { ok: false, attempts: [], taskStatuses: {}, skillAverages: [], error: (res.data && res.data.error) || "Не удалось загрузить результаты." };
   }
 
-  async function getAttemptDetail(attemptId) {
+  async function getAttemptDetail(attemptId, opts = {}) {
     if (!attemptId) return { ok: false, error: "Не указан ID попытки." };
-    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}`, { method: "GET" });
+    const key = String(attemptId);
+    if (opts.useCache) {
+      const hit = attemptDetailCache.get(key);
+      if (hit) return hit;
+    }
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(key)}`, { method: "GET" });
     if (res.ok && res.data) {
-      return { ok: true, ...res.data };
+      const out = { ok: true, ...res.data };
+      if (out.attempt && out.attempt.status === "graded") {
+        attemptDetailCache.set(key, out);
+      }
+      return out;
     }
     return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось загрузить отчёт." };
   }
@@ -415,7 +469,10 @@
       method: "POST",
       body: JSON.stringify(payload || {})
     });
-    if (res.ok && res.data && res.data.evaluation) return { ok: true, ...res.data };
+    if (res.ok && res.data && res.data.evaluation) {
+      invalidateTaskHistoryCache();
+      return { ok: true, ...res.data };
+    }
     return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось пересчитать с ИИ." };
   }
 
@@ -424,7 +481,10 @@
       method: "POST",
       body: JSON.stringify(payload || {})
     });
-    if (res.ok && res.data && res.data.evaluation) return { ok: true, ...res.data };
+    if (res.ok && res.data && res.data.evaluation) {
+      invalidateTaskHistoryCache();
+      return { ok: true, ...res.data };
+    }
     return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось сохранить ручную оценку." };
   }
 
@@ -517,6 +577,9 @@
     unlockAttemptHint,
     startComprehension,
     submitAttempt,
+    getTaskHistory,
+    getCachedTaskHistory,
+    invalidateTaskHistoryCache,
     getMyAttempts,
     getAttemptDetail,
     submitDecision,

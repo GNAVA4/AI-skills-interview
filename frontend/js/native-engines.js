@@ -11,6 +11,393 @@
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
+  const HISTORY_ICON = `<svg class="ui-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.65L2.5 5.8"/><path d="M2.5 2.75v3.05h3.05"/><path d="M8 5v3.25l2.25 1.3"/></svg>`;
+
+  function fmtHistoryDateTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 16);
+    const datePart = d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+    const timePart = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    return `${datePart}, ${timePart}`;
+  }
+
+  function scoreBandClass(score) {
+    const n = Number(score);
+    if (!Number.isFinite(n)) return "mid";
+    if (n >= 75) return "hi";
+    if (n >= 50) return "mid";
+    return "lo";
+  }
+
+  // =========================================================================
+  // LeetCode-style Task Attempt History Modal (shared by 2.2, 2.3/2.5, 2.4, 2.6)
+  // =========================================================================
+  function openTaskHistoryModal(opts = {}) {
+    const {
+      taskId,
+      taskTitle,
+      currentAttemptId = null,
+      initialHistory = null,
+      inWorkspace = false,
+      onLoadCodeToWorkspace = null,
+      onOpenAttemptReport = null
+    } = opts;
+
+    const authApi = window.__APP_AUTH__;
+    const enhApi = enh();
+    if (!enhApi || !enhApi.openRichModal) return;
+
+    const tid = String(taskId || (enhApi.getActiveTaskId && enhApi.getActiveTaskId()) || "orders_dedupe");
+    let resolvedTitle = taskTitle || tid;
+    let history = Array.isArray(initialHistory)
+      ? initialHistory.map((h) => ({ ...h, isCurrent: Boolean(currentAttemptId && h.id === currentAttemptId) }))
+      : null;
+    if (!history && authApi && authApi.getCachedTaskHistory) {
+      const cached = authApi.getCachedTaskHistory(tid);
+      if (cached && Array.isArray(cached.history)) {
+        history = cached.history.map((h) => ({ ...h, isCurrent: Boolean(currentAttemptId && h.id === currentAttemptId) }));
+        if (cached.taskTitle && (!taskTitle || taskTitle === tid)) resolvedTitle = cached.taskTitle;
+      }
+    }
+
+    let loadingList = !history;
+    let selectedId = (currentAttemptId && history && history.some((h) => h.id === currentAttemptId))
+      ? currentAttemptId
+      : (history && history[0] ? history[0].id : null);
+    let activeTab = "code"; // "code" | "metrics"
+    let detailCacheLocal = new Map();
+    let detailLoadingId = null;
+    let modalToken = Date.now() + Math.random();
+
+    enhApi.openRichModal(`
+      <div class="rm-card th-modal" data-th-token="${modalToken}" onclick="event.stopPropagation()">
+        <div class="rm-head" style="padding:16px 20px 14px;">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="color:var(--t-data-accent);display:inline-flex;">${HISTORY_ICON}</span>
+              <h3 class="rm-title" style="margin:0;">История решений</h3>
+            </div>
+            <div id="th-subtitle" style="font-size:13px;color:var(--t-text-muted);margin-top:3px;">${esc(resolvedTitle)}</div>
+            <div id="th-head-stats" class="th-head-stats"></div>
+          </div>
+          <button type="button" class="rm-close" data-rm-close aria-label="Закрыть">✕</button>
+        </div>
+        <div id="th-body" class="th-body"></div>
+      </div>
+    `);
+
+    function getModalEl() {
+      const el = document.querySelector(`[data-th-token="${modalToken}"]`);
+      return el && document.contains(el) ? el : null;
+    }
+
+    function renderHeadStats(modalEl) {
+      const statsEl = modalEl.querySelector("#th-head-stats");
+      const subEl = modalEl.querySelector("#th-subtitle");
+      if (subEl) subEl.textContent = resolvedTitle;
+      if (!statsEl) return;
+      if (!history || !history.length) {
+        statsEl.innerHTML = "";
+        return;
+      }
+      const scores = history.map((h) => Number(h.score)).filter((n) => Number.isFinite(n));
+      const best = scores.length ? Math.max(...scores) : null;
+      const chron = [...history].reverse(); // oldest -> newest
+      const delta = chron.length >= 2 && Number.isFinite(Number(chron[0].score)) && Number.isFinite(Number(chron[chron.length - 1].score))
+        ? Number(chron[chron.length - 1].score) - Number(chron[0].score)
+        : null;
+
+      const sparkHtml = chron.length >= 2 ? `
+        <div class="th-spark" title="Динамика баллов по попыткам (от #1 до #${chron.length})">
+          ${chron.map((h) => {
+            const sc = Math.max(8, Math.min(100, Number(h.score) || 0));
+            const hPx = Math.max(4, Math.round((sc / 100) * 16));
+            return `<button type="button" class="th-spark-bar ${h.id === selectedId ? "active" : ""}" data-th-pick="${esc(h.id)}" style="height:${hPx}px;" title="Попытка #${h.attemptNumber}: ${h.score ?? "—"}/100"></button>`;
+          }).join("")}
+        </div>
+      ` : "";
+
+      statsEl.innerHTML = `
+        <span class="th-stat-chip">Попыток: <strong>${history.length}</strong></span>
+        ${best !== null ? `<span class="th-stat-chip is-pos">Лучший: <strong>${best}/100</strong></span>` : ""}
+        ${delta !== null ? `<span class="th-stat-chip ${delta > 0 ? "is-pos" : delta < 0 ? "is-neg" : ""}">Динамика: <strong>${delta > 0 ? "+" : ""}${delta}</strong></span>` : ""}
+        ${sparkHtml}
+      `;
+      statsEl.querySelectorAll("[data-th-pick]").forEach((btn) => {
+        btn.addEventListener("click", () => selectAttempt(btn.dataset.thPick));
+      });
+    }
+
+    function renderModal() {
+      const modalEl = getModalEl();
+      if (!modalEl) return;
+      renderHeadStats(modalEl);
+      const bodyEl = modalEl.querySelector("#th-body");
+      if (!bodyEl) return;
+
+      if (loadingList) {
+        bodyEl.innerHTML = `<div style="grid-column:1 / -1;padding:48px 20px;text-align:center;color:var(--t-text-muted);font-size:14px;">Загружаем историю ваших решений из базы…</div>`;
+        return;
+      }
+
+      if (!history || !history.length) {
+        bodyEl.innerHTML = `
+          <div style="grid-column:1 / -1;padding:52px 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;">
+            <div style="width:44px;height:44px;border-radius:12px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);display:flex;align-items:center;justify-content:center;color:var(--t-text-muted);">${HISTORY_ICON}</div>
+            <div style="font-size:15.5px;font-weight:600;color:var(--t-text-primary);">По этой задаче ещё нет завершённых решений</div>
+            <div style="max-width:420px;font-size:13.5px;color:var(--t-text-muted);line-height:1.5;">
+              Решите задачу в режиме тренировки и нажмите «Завершить» — здесь появится история всех ваших попыток с кодом, тестами и динамикой метрик, как на LeetCode.
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      const listHtml = history.map((h) => {
+        const isSel = h.id === selectedId;
+        const band = scoreBandClass(h.score);
+        const testsTxt = h.testsTotal ? `Тесты ${h.testsPassed ?? 0}/${h.testsTotal}` : "Без автотестов";
+        const tokTxt = h.tokensTotal ? ` · ${Number(h.tokensTotal).toLocaleString("ru-RU")} ток.` : "";
+        const hintTxt = h.hintsCount ? ` · ${h.hintsCount} подск.` : "";
+        return `
+          <button type="button" class="th-item ${isSel ? "active" : ""}" data-th-item="${esc(h.id)}">
+            <div class="th-item-top">
+              <div>
+                <span class="th-item-num">Попытка #${h.attemptNumber}</span>
+                <span class="th-item-date"> · ${esc(fmtHistoryDateTime(h.submittedAt || h.createdAt))}</span>
+              </div>
+              <span class="th-score-badge ${band}">${h.score != null ? `${h.score}/100` : "—"}</span>
+            </div>
+            ${(h.isBest || h.isCurrent) ? `
+              <div class="th-item-tags">
+                ${h.isBest ? `<span class="th-mini-tag best">★ Лучший балл</span>` : ""}
+                ${h.isCurrent ? `<span class="th-mini-tag">✓ Текущий отчёт</span>` : ""}
+              </div>
+            ` : ""}
+            <div class="th-item-meta">${esc(testsTxt + tokTxt + hintTxt)}</div>
+          </button>
+        `;
+      }).join("");
+
+      const curSummary = history.find((h) => h.id === selectedId) || history[0];
+      const detail = curSummary ? detailCacheLocal.get(curSummary.id) : null;
+      const isDetailLoading = Boolean(curSummary && detailLoadingId === curSummary.id && !detail);
+
+      let detailHtml = "";
+      if (isDetailLoading) {
+        detailHtml = `
+          <div class="th-detail-scroll" style="justify-content:center;align-items:center;color:var(--t-text-muted);font-size:13.5px;">
+            Загружаем код и метрики попытки #${curSummary.attemptNumber}…
+          </div>
+        `;
+      } else if (curSummary) {
+        const att = (detail && detail.attempt) || curSummary;
+        const ev = (detail && detail.evaluation) || null;
+        const blob = (detail && detail.blob) || null;
+        const tMeta = (detail && detail.taskMeta) || {};
+        const fname = tMeta.file || "solution.py";
+        const starter = (blob && blob.starterCode) || "";
+        const finalCode = (blob && (blob.finalCode || blob.currentCode)) || "";
+        const axes = (ev && Array.isArray(ev.axes)) ? ev.axes : [];
+        const msgsCount = detail && Array.isArray(detail.messages) ? detail.messages.filter((m) => m.role === "user").length : null;
+        const verdictText = (ev && ev.verdict) || curSummary.verdictShort || "";
+
+        let tabBodyHtml = "";
+        if (activeTab === "code") {
+          if (blob && window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+            tabBodyHtml = `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:13px;font-weight:600;color:var(--t-text-primary);">Файл: <code>${esc(fname)}</code></span>
+                <button type="button" id="th-copy-code" class="ns-btn ns-btn-outline" style="height:30px;padding:0 10px;font-size:12px;">Копировать код</button>
+              </div>
+              <div id="th-code-viewer">${window.__CODE_VIEW__.renderDiffHtml(starter, finalCode, { title: fname, defaultMode: "code" })}</div>
+            `;
+          } else if (finalCode) {
+            tabBodyHtml = `<pre style="margin:0;padding:12px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);overflow:auto;font-family:'IBM Plex Mono',monospace;font-size:12.5px;line-height:1.5;">${esc(finalCode)}</pre>`;
+          } else {
+            tabBodyHtml = `<div style="padding:24px;text-align:center;color:var(--t-text-muted);font-size:13px;">Код решения недоступен для этой попытки.</div>`;
+          }
+        } else {
+          tabBodyHtml = axes.length ? `
+            <div class="th-axis-list">
+              ${axes.map((ax) => {
+                const val = Number(ax.score || 0);
+                const pct = Math.max(0, Math.min(100, (val / 5) * 100));
+                const low = val < 3;
+                return `
+                  <div class="th-axis-row">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                      <strong style="font-size:13.5px;">${esc(ax.name)}</strong>
+                      <span style="font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--t-text-muted);">
+                        <strong style="color:${low ? "var(--t-status-negative)" : "var(--t-text-primary)"};">${val}/5</strong>${ax.weight ? ` · вес ${ax.weight}%` : ""}
+                      </span>
+                    </div>
+                    <div class="ns-skill-track" style="height:6px;margin-bottom:${ax.summary || ax.comment ? "6px" : "0"};">
+                      <div class="ns-skill-fill ${low ? "low" : ""}" style="width:${pct}%;"></div>
+                    </div>
+                    ${(ax.summary || ax.comment) ? `<div style="font-size:12.5px;color:var(--t-text-muted);line-height:1.45;">${esc(ax.summary || ax.comment)}</div>` : ""}
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : `<div style="padding:24px;text-align:center;color:var(--t-text-muted);font-size:13px;">Детализация по навыкам не сохранена для этой попытки.</div>`;
+        }
+
+        const isViewingSameInReport = Boolean(currentAttemptId && curSummary.id === currentAttemptId);
+        const footRightHtml = isViewingSameInReport
+          ? `<span style="font-size:12.5px;color:var(--t-text-muted);">Вы сейчас просматриваете этот отчёт</span>`
+          : `<button type="button" id="th-open-report" class="ns-btn ns-btn-primary" style="height:36px;padding:0 14px;font-size:13px;">${currentAttemptId ? "Переключиться на этот отчёт →" : "Открыть полный отчёт →"}</button>`;
+
+        const loadToIdeBtnHtml = inWorkspace && finalCode && typeof onLoadCodeToWorkspace === "function"
+          ? `<button type="button" id="th-load-ide" class="ns-btn ns-btn-outline" style="height:36px;padding:0 14px;font-size:13px;">Загрузить код в редактор</button>`
+          : "";
+
+        detailHtml = `
+          <div class="th-detail-scroll">
+            <div class="th-detail-hero">
+              <div>
+                <div style="display:flex;align-items:baseline;gap:8px;">
+                  <span class="th-detail-score">${curSummary.score != null ? curSummary.score : "—"}</span>
+                  <span style="font-size:13px;color:var(--t-text-muted);">/ 100 · Попытка #${curSummary.attemptNumber}</span>
+                </div>
+                <div style="font-size:12px;color:var(--t-text-faint);margin-top:3px;">${esc(fmtHistoryDateTime(curSummary.submittedAt || curSummary.createdAt))}</div>
+              </div>
+              <div class="th-detail-kpis">
+                <span>Тесты: <strong>${curSummary.testsTotal ? `${curSummary.testsPassed ?? 0}/${curSummary.testsTotal}` : "—"}</strong></span>
+                <span>Токены: <strong>${Number(curSummary.tokensTotal || 0).toLocaleString("ru-RU")}</strong></span>
+                <span>Запусков: <strong>${att.testRunsUsed ?? curSummary.testRunsUsed ?? 0}</strong></span>
+                ${msgsCount !== null ? `<span>Запросов к ИИ: <strong>${msgsCount}</strong></span>` : ""}
+                ${(curSummary.hintsCount || 0) > 0 ? `<span>Подсказок: <strong>${curSummary.hintsCount}</strong></span>` : ""}
+              </div>
+              ${verdictText ? `<div style="width:100%;font-size:13px;color:var(--t-text-muted);line-height:1.45;padding-top:6px;border-top:1px solid var(--t-border-rule);">${esc(verdictText)}</div>` : ""}
+            </div>
+
+            <div class="th-detail-tabs" role="tablist">
+              <button type="button" class="th-detail-tab ${activeTab === "code" ? "active" : ""}" data-th-tab="code">Код решения</button>
+              <button type="button" class="th-detail-tab ${activeTab === "metrics" ? "active" : ""}" data-th-tab="metrics">Метрики (${axes.length})</button>
+            </div>
+
+            ${tabBodyHtml}
+          </div>
+          <div class="th-detail-foot">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">${loadToIdeBtnHtml}</div>
+            <div>${footRightHtml}</div>
+          </div>
+        `;
+      }
+
+      bodyEl.innerHTML = `
+        <div class="th-list-col">${listHtml}</div>
+        <div class="th-detail-col">${detailHtml}</div>
+      `;
+
+      bodyEl.querySelectorAll("[data-th-item]").forEach((btn) => {
+        btn.addEventListener("click", () => selectAttempt(btn.dataset.thItem));
+      });
+      bodyEl.querySelectorAll("[data-th-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeTab = btn.dataset.thTab;
+          renderModal();
+        });
+      });
+
+      const viewer = bodyEl.querySelector("#th-code-viewer");
+      if (viewer && window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
+        window.__CODE_VIEW__.bindCodeViewToggles(viewer);
+      }
+
+      const copyBtn = bodyEl.querySelector("#th-copy-code");
+      if (copyBtn && detail && detail.blob) {
+        copyBtn.addEventListener("click", async () => {
+          const codeTxt = detail.blob.finalCode || detail.blob.currentCode || "";
+          try {
+            await navigator.clipboard.writeText(codeTxt);
+            if (enhApi.showToast) enhApi.showToast("Код решения скопирован");
+          } catch (_) {
+            if (enhApi.showToast) enhApi.showToast("Не удалось скопировать в буфер");
+          }
+        });
+      }
+
+      const loadIdeBtn = bodyEl.querySelector("#th-load-ide");
+      if (loadIdeBtn && detail && detail.blob && typeof onLoadCodeToWorkspace === "function") {
+        loadIdeBtn.addEventListener("click", () => {
+          const codeTxt = detail.blob.finalCode || detail.blob.currentCode || "";
+          onLoadCodeToWorkspace(codeTxt, curSummary);
+          if (enhApi.closeRichModal) enhApi.closeRichModal();
+        });
+      }
+
+      const openRepBtn = bodyEl.querySelector("#th-open-report");
+      if (openRepBtn && curSummary) {
+        openRepBtn.addEventListener("click", () => {
+          if (enhApi.closeRichModal) enhApi.closeRichModal();
+          if (typeof onOpenAttemptReport === "function") {
+            onOpenAttemptReport(curSummary.id);
+          } else if (authApi && authApi.setViewingAttemptId) {
+            authApi.setViewingAttemptId(curSummary.id);
+            if (window.__APP_NAVIGATE__) window.__APP_NAVIGATE__("1:2542");
+          }
+        });
+      }
+    }
+
+    async function loadDetail(attId) {
+      if (!attId || !authApi || !authApi.getAttemptDetail) return;
+      if (detailCacheLocal.has(attId)) {
+        renderModal();
+        return;
+      }
+      detailLoadingId = attId;
+      renderModal();
+      const res = await authApi.getAttemptDetail(attId, { useCache: true });
+      if (!getModalEl()) return;
+      if (res && res.ok) {
+        detailCacheLocal.set(attId, res);
+      }
+      if (detailLoadingId === attId) detailLoadingId = null;
+      renderModal();
+    }
+
+    function selectAttempt(attId) {
+      if (!attId) return;
+      selectedId = attId;
+      renderModal();
+      loadDetail(attId);
+    }
+
+    renderModal();
+
+    if (!history && authApi && authApi.isHttp && authApi.getTaskHistory) {
+      authApi.getTaskHistory(tid).then((res) => {
+        if (!getModalEl()) return;
+        loadingList = false;
+        if (res && res.ok) {
+          history = (res.history || []).map((h) => ({
+            ...h,
+            isCurrent: Boolean(currentAttemptId && h.id === currentAttemptId)
+          }));
+          if (res.taskTitle && (!taskTitle || taskTitle === tid)) resolvedTitle = res.taskTitle;
+          selectedId = (currentAttemptId && history.some((h) => h.id === currentAttemptId))
+            ? currentAttemptId
+            : (history[0] ? history[0].id : null);
+        } else {
+          history = [];
+        }
+        renderModal();
+        if (selectedId) loadDetail(selectedId);
+      });
+    } else if (selectedId) {
+      loadDetail(selectedId);
+    }
+  }
+
+  window.__TASK_HISTORY__ = {
+    openTaskHistoryModal,
+    HISTORY_ICON
+  };
+
   // =========================================================================
   // 5.3 Конструктор оценки (1:5537, 25:6871, 25:6962) — Real Team Rubric Profiles
   // =========================================================================
@@ -566,6 +953,15 @@
     }
 
     const siblings = (is43 && dbData && Array.isArray(dbData.siblingAttempts)) ? dbData.siblingAttempts : [];
+    const taskHistory = (!is43 && dbData && Array.isArray(dbData.taskHistory)) ? dbData.taskHistory : null;
+    const reportTaskId = (dbData && dbData.attempt && dbData.attempt.taskId)
+      || (dbData && dbData.taskMeta && dbData.taskMeta.id)
+      || (st.wsTaskId || "orders_dedupe");
+    const reportTaskTitle = (dbData && dbData.taskMeta && dbData.taskMeta.title)
+      || (dbData && dbData.attempt && dbData.attempt.taskTitle)
+      || (st.wsTaskMeta && st.wsTaskMeta.title)
+      || reportTaskId;
+    const reportHistoryCount = taskHistory ? taskHistory.length : null;
     const siblingDropdownHtml = siblings.length > 1 ? `
       <div class="ns-head-actions" style="position:relative;">
         <button type="button" id="ns-sib-toggle" class="ns-btn ns-btn-outline" style="height:36px;padding:0 14px;font-size:13px;">
@@ -787,7 +1183,14 @@
                 <p class="ns-page-sub">${esc(cm.sub)}</p>
                 <button type="button" id="ns-rep-dist" class="ns-link-back" style="margin:6px 0 0;font-size:13.5px;text-decoration:underline;">${esc(cm.pct)}</button>
               </div>
-              ${!is43 ? `<div class="ns-head-actions"><button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button></div>` : siblingDropdownHtml}
+              ${!is43 ? `
+                <div class="ns-head-actions">
+                  <button type="button" id="ns-rep-history" class="ns-btn ns-btn-outline" style="display:inline-flex;align-items:center;gap:6px;">
+                    ${HISTORY_ICON}<span>История решений${reportHistoryCount != null ? ` (${reportHistoryCount})` : ""}</span>
+                  </button>
+                  <button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button>
+                </div>
+              ` : siblingDropdownHtml}
             </div>
 
             <div class="ns-utabs" data-nm="Вкладки" style="margin-bottom:0;">
@@ -879,6 +1282,37 @@
         }
       });
     });
+
+    // 2.4 Task Attempt History button (LeetCode-style Submissions switcher)
+    const repHistoryBtn = root.querySelector("#ns-rep-history");
+    if (repHistoryBtn) {
+      let cachedTaskHist = taskHistory;
+      if (!cachedTaskHist && authApi && authApi.isHttp && authApi.getTaskHistory) {
+        authApi.getTaskHistory(reportTaskId).then((res) => {
+          if (!document.contains(repHistoryBtn)) return;
+          if (res && res.ok) {
+            cachedTaskHist = res.history || [];
+            const lbl = repHistoryBtn.querySelector("span");
+            if (lbl) lbl.textContent = `История решений (${cachedTaskHist.length})`;
+          }
+        });
+      }
+      repHistoryBtn.addEventListener("click", () => {
+        openTaskHistoryModal({
+          taskId: reportTaskId,
+          taskTitle: reportTaskTitle,
+          currentAttemptId: (dbData && dbData.attempt && dbData.attempt.id) || null,
+          initialHistory: cachedTaskHist,
+          inWorkspace: false,
+          onOpenAttemptReport: (nextAttId) => {
+            if (nextAttId && authApi && authApi.setViewingAttemptId) {
+              authApi.setViewingAttemptId(nextAttId);
+              navigateTo(screenId);
+            }
+          }
+        });
+      });
+    }
 
     // Distribution modal link
     root.querySelector("#ns-rep-dist").addEventListener("click", () => {
@@ -1034,7 +1468,7 @@
           <span class="ns-ws-mode-pill">${esc(modeLabel)}</span>
         </div>
         <div class="ns-ws-top-right">
-          ${isInterview ? `<div class="ns-ws-timer" data-nm="Таймер"><span class="ft">3:00:00</span></div>` : ""}
+          ${isInterview ? `<div class="ns-ws-timer" data-nm="Таймер"><span class="ft">3:00:00</span></div>` : `<button type="button" id="ns-ws-history-btn" class="th-ws-btn" title="История ваших прошлых решений по этой задаче">${HISTORY_ICON}<span class="th-ws-label">История</span><span id="ns-ws-history-cnt" class="th-ws-cnt" style="display:none;">0</span></button>`}
           <button type="button" class="ns-theme-btn" id="ns-ws-theme-btn" title="Переключить тему" aria-label="Переключить тему">${isDarkInit ? dash().ICONS.sun : dash().ICONS.moon}</button>
           <button type="button" class="ns-btn ns-btn-primary" data-nm="${esc(finishName)}">${esc(finishText)}</button>
         </div>
@@ -1122,6 +1556,55 @@
     const restartBtn = root.querySelector("#ws-restart-task-btn");
     const topRight = root.querySelector(".ns-ws-top-right");
     if (restartBtn && topRight) topRight.appendChild(restartBtn);
+
+    // LeetCode-style Task History button inside Training/Guided IDE (strictly hidden in Interview)
+    const wsHistBtn = root.querySelector("#ns-ws-history-btn");
+    const wsHistCnt = root.querySelector("#ns-ws-history-cnt");
+    if (wsHistBtn && !isInterview) {
+      const authApi = window.__APP_AUTH__;
+      const refreshWsHistoryBadge = (tidOverride) => {
+        const curTid = tidOverride || (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe";
+        if (!authApi || !authApi.isHttp || !authApi.getTaskHistory) return;
+        const cached = authApi.getCachedTaskHistory && authApi.getCachedTaskHistory(curTid);
+        if (cached && wsHistCnt) {
+          wsHistCnt.textContent = String(cached.totalCount || 0);
+          wsHistCnt.style.display = cached.totalCount > 0 ? "inline-flex" : "none";
+        }
+        authApi.getTaskHistory(curTid).then((res) => {
+          if (!document.contains(wsHistBtn) || !wsHistCnt) return;
+          if (res && res.ok) {
+            wsHistCnt.textContent = String(res.totalCount || 0);
+            wsHistCnt.style.display = res.totalCount > 0 ? "inline-flex" : "none";
+          }
+        });
+      };
+      root.__refreshWsHistoryBadge = refreshWsHistoryBadge;
+      refreshWsHistoryBadge();
+
+      wsHistBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const curSt = (enh().getState && enh().getState()) || {};
+        const curTid = curSt.wsTaskId || (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe";
+        const curTitle = (curSt.wsTaskMeta && curSt.wsTaskMeta.title) || taskTitle;
+        openTaskHistoryModal({
+          taskId: curTid,
+          taskTitle: curTitle,
+          currentAttemptId: null,
+          inWorkspace: true,
+          onLoadCodeToWorkspace: (codeTxt, summary) => {
+            if (enh().applyCodeToWorkspace) {
+              enh().applyCodeToWorkspace(codeTxt, summary);
+            }
+          },
+          onOpenAttemptReport: (attId) => {
+            if (attId && authApi && authApi.setViewingAttemptId) {
+              authApi.setViewingAttemptId(attId);
+              navigateTo("1:2542");
+            }
+          }
+        });
+      });
+    }
     return root;
   }
 

@@ -867,7 +867,9 @@ class AppHandler(SimpleHTTPRequestHandler):
                 status, payload = list_my_invitations(db, user)
                 return self._send_json(payload, status)
             if path == "/api/attempts/mine":
-                status, payload = list_my_attempts(db, user)
+                qs = parse_qs(urlparse(self.path).query)
+                q_task_id = (qs.get("taskId") or [None])[0]
+                status, payload = list_my_attempts(db, user, task_id=q_task_id)
                 return self._send_json(payload, status)
             m_att_comments = re.fullmatch(r"/api/attempts/([^/]+)/comments", path)
             if m_att_comments:

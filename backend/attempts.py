@@ -1077,11 +1077,109 @@ def submit_and_grade_attempt(
 
 
 # =============================================================================
-# 8. List My Attempts (`GET /api/attempts/mine`) — Powers 2.6 & 2.1
+# 8. List My Attempts (`GET /api/attempts/mine`) — Powers 2.6, 2.1 & Task History
 # =============================================================================
 
-def list_my_attempts(db: Database, user_row: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _load_user_task_history(
+    db: Database,
+    user_id: str,
+    task_id: str,
+    *,
+    current_attempt_id: str | None = None,
+    tmap: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Return all graded personal (training/guided) attempts by `user_id` for `task_id`
+    (LeetCode-style submission history). Strictly excludes interview attempts to preserve
+    team-only interview score privacy and anti-cheating boundaries.
+    """
+    tid = normalize_task_id(task_id)
+    tmap = tmap if tmap is not None else _task_meta_map()
+    tmeta = tmap.get(tid) or {}
+    rows = db.fetchall(
+        """
+        SELECT
+            id, task_id, mode, status, score, skill_pct, test_pct,
+            tests_passed, tests_total, tokens_input, tokens_output,
+            test_runs_used, hints_count, hint_penalty, verdict_short,
+            submitted_at, created_at
+        FROM attempts
+        WHERE user_id = ?
+          AND task_id = ?
+          AND mode != 'interview'
+          AND status = 'graded'
+        ORDER BY COALESCE(submitted_at, created_at) ASC, created_at ASC
+        """,
+        (user_id, tid),
+    )
+    if not rows:
+        return []
+
+    best_score: int | None = None
+    best_idx = -1
+    for idx, r in enumerate(rows):
+        sc = r.get("score")
+        if sc is not None:
+            sc_int = int(sc)
+            if best_score is None or sc_int >= best_score:
+                best_score = sc_int
+                best_idx = idx
+
+    items: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        tok_in = int(r.get("tokens_input") or 0)
+        tok_out = int(r.get("tokens_output") or 0)
+        items.append({
+            "id": r["id"],
+            "attemptNumber": idx + 1,
+            "taskId": tid,
+            "taskTitle": tmeta.get("title") or tid,
+            "mode": r.get("mode") or "training",
+            "status": r.get("status") or "graded",
+            "score": r.get("score"),
+            "skillPct": r.get("skill_pct"),
+            "testPct": r.get("test_pct"),
+            "testsPassed": r.get("tests_passed"),
+            "testsTotal": r.get("tests_total"),
+            "tokensInput": tok_in,
+            "tokensOutput": tok_out,
+            "tokensTotal": tok_in + tok_out,
+            "testRunsUsed": int(r.get("test_runs_used") or 0),
+            "hintsCount": int(r.get("hints_count") or 0),
+            "hintPenalty": int(r.get("hint_penalty") or 0),
+            "verdictShort": r.get("verdict_short") or "",
+            "submittedAt": r.get("submitted_at"),
+            "createdAt": r.get("created_at"),
+            "isBest": idx == best_idx,
+            "isCurrent": bool(current_attempt_id and r["id"] == current_attempt_id),
+        })
+    items.reverse()  # Newest first for UI display (attemptNumber stays chronological 1..N)
+    return items
+
+
+def list_my_attempts(
+    db: Database,
+    user_row: dict[str, Any],
+    *,
+    task_id: str | None = None,
+) -> tuple[int, dict[str, Any]]:
     uid = user_row["id"]
+    tmap = _task_meta_map()
+
+    if task_id and str(task_id).strip():
+        tid = normalize_task_id(task_id)
+        tmeta = tmap.get(tid) or {}
+        history = _load_user_task_history(db, uid, tid, tmap=tmap)
+        scores = [int(h["score"]) for h in history if h.get("score") is not None]
+        return 200, {
+            "ok": True,
+            "taskId": tid,
+            "taskTitle": tmeta.get("title") or tid,
+            "history": history,
+            "totalCount": len(history),
+            "bestScore": max(scores) if scores else None,
+        }
+
     rows = db.fetchall(
         """
         SELECT
@@ -1101,7 +1199,6 @@ def list_my_attempts(db: Database, user_row: dict[str, Any]) -> tuple[int, dict[
         """,
         (uid, uid, user_row["email"]),
     )
-    tmap = _task_meta_map()
     attempts_out: list[dict[str, Any]] = []
     task_statuses: dict[str, dict[str, Any]] = {}
     graded_training_tasks = {r["task_id"] for r in rows if r["mode"] != "interview" and r["status"] == "graded"}
@@ -1141,6 +1238,8 @@ def list_my_attempts(db: Database, user_row: dict[str, Any]) -> tuple[int, dict[
                 "submittedAt": r.get("submitted_at"),
             })
         else:
+            tok_in = int(r.get("tokens_input") or 0)
+            tok_out = int(r.get("tokens_output") or 0)
             attempts_out.append({
                 "id": r["id"],
                 "taskId": tid,
@@ -1150,6 +1249,9 @@ def list_my_attempts(db: Database, user_row: dict[str, Any]) -> tuple[int, dict[
                 "score": r.get("score"),
                 "testsPassed": r.get("tests_passed"),
                 "testsTotal": r.get("tests_total"),
+                "tokensTotal": tok_in + tok_out,
+                "testRunsUsed": int(r.get("test_runs_used") or 0),
+                "hintsCount": int(r.get("hints_count") or 0),
                 "verdictShort": r.get("verdict_short") or "",
                 "createdAt": r.get("created_at"),
                 "submittedAt": r.get("submitted_at"),
@@ -1322,6 +1424,11 @@ def get_attempt_detail(
         "evaluation": evaluation,
         "metricScores": metric_scores,
     }
+
+    if is_owner and att.get("mode") != "interview":
+        result["taskHistory"] = _load_user_task_history(
+            db, uid, att["task_id"], current_attempt_id=attempt_id, tmap=tmap
+        )
 
     if is_team_reviewer:
         cand = db.fetchone("SELECT * FROM candidates WHERE id = ?", (att["candidate_id"],)) if att.get("candidate_id") else None
