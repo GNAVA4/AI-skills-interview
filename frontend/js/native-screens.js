@@ -704,6 +704,7 @@
       `
     });
 
+    let loadedInv = null;
     async function loadPreview(codeStr) {
       if (!api || !api.isHttp || !codeStr) {
         root.querySelector("#ns-acc-title").textContent = "Принятие приглашения";
@@ -711,12 +712,14 @@
       }
       const res = await api.previewInviteCode(codeStr);
       if (!res.ok) {
+        loadedInv = null;
         root.querySelector("#ns-acc-title").textContent = "Приглашение не найдено";
         root.querySelector("#ns-acc-desc").textContent = res.error || "Проверьте код приглашения у рекрутера.";
         root.querySelector("#ns-acc-kv").innerHTML = "";
         return;
       }
       const inv = res.invitation;
+      loadedInv = inv;
       const spec = TASK_SPECS[inv.taskId] || { title: inv.taskId };
       root.querySelector("#ns-acc-team").textContent = `Приглашение от команды «${inv.teamName}»`;
       root.querySelector("#ns-acc-title").textContent = spec.title;
@@ -770,6 +773,15 @@
         errEl.textContent = res.error || "Не удалось принять приглашение.";
         errEl.style.display = "block";
         return;
+      }
+      if (loadedInv) {
+        api.setActiveInvitation({
+          ...loadedInv,
+          taskTitle: (TASK_SPECS[loadedInv.taskId] && TASK_SPECS[loadedInv.taskId].title) || loadedInv.taskId
+        });
+        if (window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.selectTaskId) {
+          window.__PROTO_ENHANCE__.selectTaskId(loadedInv.taskId);
+        }
       }
       showMsg("Приглашение принято!");
       navigateTo("1:3442", { replaceHistory: true });

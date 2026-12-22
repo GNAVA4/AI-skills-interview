@@ -428,6 +428,115 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("ai_interview_session=", cleared)
 
+    def test_06_stage2_invitations_1_to_n_and_rubric_profiles(self):
+        # 1. Svetlana Guseva (registered in test_04 via DM-097A) logs in -> GET /api/invitations/mine shows her 1 pending invite!
+        st, _, guseva_cookie = self._req("POST", "/api/auth/login", {
+            "email": "guseva@demo.local",
+            "password": "Password123!",
+        }, ip_header="10.0.0.20")
+        self.assertEqual(st, 200)
+        st, mine, _ = self._req("GET", "/api/invitations/mine", cookie=guseva_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(mine["pendingCount"], 1)
+        self.assertEqual(mine["pending"][0]["code"], "DM-097A")
+        self.assertEqual(mine["pending"][0]["taskId"], "ml_leakage_cv")
+
+        # 2. Recruiter Olga logs in (new password from test_03) and sends TWO different tasks to ONE candidate (1:N!)
+        st, olga_login, olga_cookie = self._req("POST", "/api/auth/login", {
+            "email": "olga@test.ru",
+            "password": "NewPassword456!",
+        }, ip_header="10.0.0.21")
+        self.assertEqual(st, 200)
+        olga_team_id = olga_login["user"]["activeTeamId"]
+
+        # Create a custom team rubric profile (5.3)
+        st, rp_res, _ = self._req("POST", "/api/rubric-profiles", {
+            "name": "Senior Backend (Команда Альфа)",
+            "codeWeight": 10,
+            "passThreshold": 80,
+            "metrics": [
+                {"name": "Постановка запроса", "weight": 30},
+                {"name": "Проверка ответа ИИ", "weight": 40},
+                {"name": "Понимание решения", "weight": 30},
+            ],
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        rp_id = rp_res["profile"]["id"]
+
+        # Update team rubric profile
+        st, rp_upd, _ = self._req("PATCH", f"/api/rubric-profiles/{rp_id}", {
+            "name": "Senior Backend v2",
+            "passThreshold": 82,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(rp_upd["profile"]["passThreshold"], 82)
+
+        # Invite candidate Pavel (existing user pavel@test.ru!) to Task 1 (orders_dedupe) AND Task 2 (django_prod_500)
+        st, inv1, _ = self._req("POST", "/api/invitations", {
+            "candidateName": "Павел Коллега",
+            "candidateEmail": "pavel@test.ru",
+            "taskId": "orders_dedupe",
+            "vacancy": "Backend Middle",
+            "timeLimitMin": 120,
+            "deadlineDays": 7,
+            "testRunLimit": 10,
+            "aiAllowed": True,
+            "rubricProfileId": rp_id,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        self.assertTrue(inv1["invitation"]["candidateAccountLinked"])
+        cand_code_1 = inv1["invitation"]["candidateCode"]
+
+        st, inv2, _ = self._req("POST", "/api/invitations", {
+            "candidateName": "Павел Коллега",
+            "candidateEmail": "pavel@test.ru",
+            "taskId": "django_prod_500",
+            "vacancy": "Backend Middle",
+            "timeLimitMin": 180,
+            "deadlineDays": 7,
+            "testRunLimit": None,
+            "aiAllowed": True,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        # Same candidate card reused (1:N!)
+        self.assertEqual(inv2["invitation"]["candidateCode"], cand_code_1)
+        self.assertEqual(inv2["invitation"]["candidateId"], inv1["invitation"]["candidateId"])
+
+        # 3. Verify 4.1 GET /api/candidates returns 1 candidate with 2 invitations, AND taskId filter works!
+        st, cands_all, _ = self._req("GET", "/api/candidates", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(cands_all["candidates"]), 1)
+        self.assertEqual(cands_all["candidates"][0]["tasksCount"], 2)
+        self.assertEqual(len(cands_all["availableTasks"]), 2)
+
+        st, cands_django, _ = self._req("GET", "/api/candidates?taskId=django_prod_500", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(cands_django["candidates"]), 1)
+        self.assertEqual(cands_django["candidates"][0]["tasksCount"], 1)
+        self.assertEqual(cands_django["candidates"][0]["invitations"][0]["taskId"], "django_prod_500")
+
+        # 4. Pavel logs in on his own account -> immediately sees BOTH invitations from Olga's team in 3.2!
+        st, _, pavel_cookie = self._req("POST", "/api/auth/login", {
+            "email": "pavel@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.22")
+        self.assertEqual(st, 200)
+        st, pavel_invs, _ = self._req("GET", "/api/invitations/mine", cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(pavel_invs["pendingCount"], 2)
+        self.assertEqual({x["taskId"] for x in pavel_invs["pending"]}, {"orders_dedupe", "django_prod_500"})
+
+        # 5. Cross-team IDOR check: Pavel cannot read Olga's team candidates or modify Olga's rubric profile!
+        st, _, _ = self._req("GET", f"/api/candidates?teamId={olga_team_id}", cookie=pavel_cookie)
+        self.assertEqual(st, 403)
+        st, _, _ = self._req("PATCH", f"/api/rubric-profiles/{rp_id}", {"name": "Hacked"}, cookie=pavel_cookie)
+        self.assertEqual(st, 403)
+
+        # 6. Remind works for Olga
+        st, rem, _ = self._req("POST", f"/api/invitations/{inv1['invitation']['id']}/remind", {}, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(rem["reminderCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

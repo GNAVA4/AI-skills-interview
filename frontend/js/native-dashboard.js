@@ -676,10 +676,19 @@
     });
   }
 
-  // --- 3.2 Приглашения (1:2313, 1:2432) ---
+  function fmtShortDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 10);
+    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  }
+
+  // --- 3.2 Приглашения (1:2313, 1:2432) — Live DB-backed Candidate Invitations ---
   function renderInvitations({ screenId, navigateTo }) {
     let tab = screenId === "1:2432" ? "done" : "pending";
-    const showDemo = isDemoAccount();
+    let pendingList = [];
+    let doneList = [];
+    let loading = true;
 
     const root = makeDashboardShell({
       activeNav: "invites",
@@ -691,11 +700,11 @@
           <p class="ns-page-sub" style="margin-bottom:22px;">Задачи от компаний. Решаются один раз, с таймером.</p>
 
           <div class="ns-utabs">
-            <button type="button" class="ns-utab ${tab === "pending" ? "active" : ""}" data-itab="pending">Ждут решения <span class="ns-utab-cnt">${showDemo ? 1 : 0}</span></button>
-            <button type="button" class="ns-utab ${tab === "done" ? "active" : ""}" data-itab="done">Сданы <span class="ns-utab-cnt">${showDemo ? 1 : 0}</span></button>
+            <button type="button" class="ns-utab ${tab === "pending" ? "active" : ""}" data-itab="pending">Ждут решения <span id="ns-inv-cnt-p" class="ns-utab-cnt">0</span></button>
+            <button type="button" class="ns-utab ${tab === "done" ? "active" : ""}" data-itab="done">Сданы <span id="ns-inv-cnt-d" class="ns-utab-cnt">0</span></button>
           </div>
 
-          <div id="ns-inv-body"></div>
+          <div id="ns-inv-body"><div style="padding:24px;text-align:center;color:var(--t-text-muted);">Загрузка приглашений…</div></div>
 
           <div style="margin-top:32px;">
             <div class="ns-label" style="margin-bottom:8px;">Новый код приглашения</div>
@@ -703,40 +712,108 @@
               <input id="ns-inv-new-code" class="ns-input" style="max-width:260px;" value="" placeholder="Например: K7-4FQ" />
               <button type="button" id="ns-inv-accept" class="ns-btn ns-btn-outline" style="height:44px;padding:0 22px;">Принять</button>
             </div>
+            <div id="ns-inv-acc-err" style="display:none;margin-top:8px;font-size:13px;color:var(--t-status-negative, #c4242a);"></div>
           </div>
         </div>
       `
     });
 
     const bodyEl = root.querySelector("#ns-inv-body");
+    const cntPEl = root.querySelector("#ns-inv-cnt-p");
+    const cntDEl = root.querySelector("#ns-inv-cnt-d");
+
     function draw() {
-      if (!showDemo) {
+      if (cntPEl) cntPEl.textContent = String(pendingList.length);
+      if (cntDEl) cntDEl.textContent = String(doneList.length);
+      const navBadge = root.querySelector('.ns-nav-item[data-go="1:2313"] .ns-nav-badge');
+      if (navBadge) {
+        navBadge.textContent = String(pendingList.length);
+        navBadge.style.display = pendingList.length > 0 ? "" : "none";
+      }
+
+      if (loading) {
+        bodyEl.innerHTML = `<div style="padding:24px;text-align:center;color:var(--t-text-muted);">Загрузка приглашений…</div>`;
+        return;
+      }
+
+      const items = tab === "pending" ? pendingList : doneList;
+      if (!items.length) {
         bodyEl.innerHTML = `<div style="padding:32px 16px;text-align:center;color:var(--t-text-muted);border:1px dashed var(--t-border-subtle);border-radius:var(--t-radius-card, 12px);">${tab === "pending" ? "Пока нет активных приглашений. Введите код ниже или дождитесь приглашения от компании." : "Пока нет сданных собеседований."}</div>`;
         return;
       }
+
       if (tab === "pending") {
-        bodyEl.innerHTML = `
-          <div class="ns-task-row" style="cursor:default;">
-            <div>
-              <div class="ns-task-title">Сервис заказов: дедупликация</div>
-              <div class="ns-task-meta">«Заказы» · вакансия «Бэкенд-разработчик, middle» · до 24 октября · 3 часа на решение</div>
+        bodyEl.innerHTML = items.map((inv) => {
+          const hrs = Math.round((Number(inv.timeLimitMin || 180) / 60) * 10) / 10;
+          const parts = [
+            `«${inv.teamName}»`,
+            inv.vacancy ? `вакансия «${inv.vacancy}»` : "",
+            inv.expiresAt ? `до ${fmtShortDate(inv.expiresAt)}` : "",
+            `${hrs} ч на решение`
+          ].filter(Boolean);
+          const btnLabel = inv.status === "solving" ? "Продолжить" : "Открыть";
+          return `
+            <div class="ns-task-row" style="cursor:default;">
+              <div>
+                <div class="ns-task-title">${esc(inv.taskTitle)}</div>
+                <div class="ns-task-meta">${esc(parts.join(" · "))}</div>
+              </div>
+              <button type="button" class="ns-btn ns-btn-primary" data-open-inv="${esc(inv.id)}">${btnLabel}</button>
             </div>
-            <button type="button" class="ns-btn ns-btn-primary" id="ns-inv-open">Открыть</button>
-          </div>
-        `;
-        bodyEl.querySelector("#ns-inv-open").addEventListener("click", () => navigateTo("1:3442"));
+          `;
+        }).join("");
+
+        bodyEl.querySelectorAll("[data-open-inv]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const inv = pendingList.find((x) => x.id === btn.dataset.openInv);
+            if (!inv) return;
+            const api = authApi();
+            if (api && api.setActiveInvitation) api.setActiveInvitation(inv);
+            if (enh().selectTaskId) enh().selectTaskId(inv.taskId);
+            navigateTo("1:3442");
+          });
+        });
       } else {
-        bodyEl.innerHTML = `
-          <div class="ns-task-row" id="ns-inv-done-row">
-            <div>
-              <div class="ns-task-title">Сервис заказов: дедупликация</div>
-              <div class="ns-task-meta">«Заказы» · вакансия «Бэкенд-разработчик, middle» · сдано 17 октября</div>
+        bodyEl.innerHTML = items.map((inv) => {
+          const statusLbl = inv.status === "accepted_hire" ? "Принято командой"
+            : inv.status === "rejected" ? "Рассмотрено"
+            : inv.status === "expired" ? "Срок истёк"
+            : "На проверке у команды";
+          const parts = [
+            `«${inv.teamName}»`,
+            inv.vacancy ? `вакансия «${inv.vacancy}»` : "",
+            inv.submittedAt ? `сдано ${fmtShortDate(inv.submittedAt)}` : ""
+          ].filter(Boolean);
+          return `
+            <div class="ns-task-row" data-done-inv="${esc(inv.id)}">
+              <div>
+                <div class="ns-task-title">${esc(inv.taskTitle)}</div>
+                <div class="ns-task-meta">${esc(parts.join(" · "))}</div>
+              </div>
+              <span class="ns-pill ns-pill-info">${esc(statusLbl)}</span>
             </div>
-            <span class="ns-pill ns-pill-info">На проверке у команды</span>
-          </div>
-        `;
-        bodyEl.querySelector("#ns-inv-done-row").addEventListener("click", () => navigateTo("114:12321"));
+          `;
+        }).join("");
+        bodyEl.querySelectorAll("[data-done-inv]").forEach((row) => {
+          row.addEventListener("click", () => navigateTo("114:12321"));
+        });
       }
+    }
+
+    async function loadData() {
+      const api = authApi();
+      if (!api || !api.isHttp || !api.getMyInvitations) {
+        loading = false;
+        draw();
+        return;
+      }
+      const res = await api.getMyInvitations();
+      loading = false;
+      if (res.ok) {
+        pendingList = res.pending || [];
+        doneList = res.done || [];
+      }
+      draw();
     }
 
     root.querySelectorAll("[data-itab]").forEach((b) => {
@@ -746,21 +823,56 @@
         draw();
       });
     });
-    root.querySelector("#ns-inv-accept").addEventListener("click", () => {
-      const code = (root.querySelector("#ns-inv-new-code")?.value || "").trim();
+
+    root.querySelector("#ns-inv-accept").addEventListener("click", async () => {
+      const errEl = root.querySelector("#ns-inv-acc-err");
+      const btn = root.querySelector("#ns-inv-accept");
+      const inp = root.querySelector("#ns-inv-new-code");
+      const code = (inp?.value || "").trim();
+      errEl.style.display = "none";
       if (!code) {
         toast("Введите код приглашения");
         return;
       }
-      if (authApi()) authApi().setPendingInviteCode(code);
-      navigateTo("1:1612");
+      const api = authApi();
+      if (!api || !api.isHttp || !api.acceptInviteCode) {
+        if (api) api.setPendingInviteCode(code);
+        navigateTo("1:1612");
+        return;
+      }
+      btn.disabled = true;
+      const res = await api.acceptInviteCode(code);
+      btn.disabled = false;
+      if (!res.ok) {
+        errEl.textContent = res.error || "Код не найден.";
+        errEl.style.display = "block";
+        return;
+      }
+      inp.value = "";
+      toast(`Приглашение принято: ${res.invitation.taskTitle}`);
+      tab = "pending";
+      root.querySelectorAll("[data-itab]").forEach((x) => x.classList.toggle("active", x.dataset.itab === "pending"));
+      await loadData();
     });
-    draw();
+
+    loadData();
     return root;
   }
 
-  // --- 3.4 Правила перед стартом (1:3442) — fixes missing ? glyph in Dark Mode ---
+  // --- 3.4 Правила перед стартом (1:3442) — Dynamic Active Invitation Rules ---
   function renderInterviewRules({ navigateTo }) {
+    const api = authApi();
+    const inv = (api && api.getActiveInvitation && api.getActiveInvitation()) || null;
+    const taskTitle = (inv && inv.taskTitle) || (TASK_LIST.find((t) => t.id === (enh().getActiveTaskId && enh().getActiveTaskId()))?.title) || "Сервис заказов: дедупликация";
+    const teamName = (inv && inv.teamName) || "Команда";
+    const hrs = inv ? Math.round((Number(inv.timeLimitMin || 180) / 60) * 10) / 10 : 3;
+    const runsTxt = inv
+      ? (inv.testRunLimit ? `${inv.testRunLimit} запусков проверочных тестов на весь проект.` : "Без ограничений на запуски тестов.")
+      : "10 запусков проверочных тестов на весь проект.";
+    const aiTxt = inv && inv.aiAllowed === false
+      ? "Отключён для этой задачи. Оценивается только код и тесты."
+      : "Разрешён. Оценивается, как вы им пользуетесь";
+
     const root = makeDashboardShell({
       activeNav: "invites",
       backTo: "1:2313",
@@ -769,15 +881,15 @@
       bodyHtml: `
         <div class="ns-page-narrow">
           <h1 class="ns-page-title">Правила перед стартом</h1>
-          <p class="ns-page-sub" style="margin-bottom:20px;">Сервис заказов: дедупликация · режим собеседования</p>
+          <p class="ns-page-sub" style="margin-bottom:20px;">${esc(taskTitle)} · режим собеседования</p>
 
           <div class="ns-kv-list" style="margin-top:0;">
-            <div class="ns-kv-row"><span class="ns-kv-key">Время</span><span>3 часа. Когда время выйдет, решение сдастся само</span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Тесты</span><span>10 запусков проверочных тестов на весь проект. Свои скрипты, ноутбуки и данные запускайте сколько угодно — это не считается.</span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">ИИ-помощник</span><span>Разрешён. Оценивается, как вы им пользуетесь</span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Запись</span><span>Запросы, вставки кода и запуски тестов. Путь и оценку видит только команда «Заказы»</span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Подсказки</span><span>Нет</span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Оценка</span><span>Итог из 100: ⅔ — навыки работы с ИИ, ⅓ — доля пройденных тестов. Частые вопросы к ИИ не штрафуются.</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Время</span><span>${hrs} ч. Когда время выйдет, решение сдастся само</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Тесты</span><span>${esc(runsTxt)} Свои скрипты и проверки запускайте сколько угодно.</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">ИИ-помощник</span><span>${esc(aiTxt)}</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Запись</span><span>Запросы, вставки кода и запуски тестов. Путь и оценку видит только команда «${esc(teamName)}»</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Подсказки</span><span>Нет (отключены в режиме собеседования)</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Оценка</span><span>По профилю метрик команды: навыки работы с ИИ + поведение кода и скрытые тесты.</span></div>
           </div>
 
           <div style="margin-top:22px;">
@@ -807,7 +919,13 @@
       startBtn.style.cursor = cb.checked ? "pointer" : "not-allowed";
     };
     cb.addEventListener("change", sync);
-    startBtn.addEventListener("click", () => { if (cb.checked) navigateTo("1:4039"); });
+    startBtn.addEventListener("click", () => {
+      if (!cb.checked) return;
+      if (inv && inv.taskId && enh().selectTaskId) {
+        enh().selectTaskId(inv.taskId);
+      }
+      navigateTo("1:4039");
+    });
     sync();
     return root;
   }
@@ -875,33 +993,21 @@
   // PACKAGE 3 — 6 Hiring & Account Screens (4.1, 4.2, 5.1, 5.2, 6.1, 6.2)
   // =========================================================================
 
-  // --- 4.1 Кандидаты (1:4154 + 4 filter variants) ---
+  // --- 4.1 Кандидаты (1:4154 + 4 filter variants) — Live 1:N Candidates & Task Filter ---
   function renderCandidates({ screenId, navigateTo }) {
     let tab = screenId === "25:4133" ? "waiting" : screenId === "25:4329" ? "solving" : screenId === "25:4523" ? "invited" : screenId === "25:4717" ? "accepted" : "all";
-    const st = getState();
-    const dec = st.candidateDecisions || {};
-
-    const candidates = isDemoAccount() ? [
-      { id: "morozov", name: "Алексей Морозов", meta: "K-102 · Бэкенд, мидл · 17 окт", task: "Сервис заказов: дедупликация", status: dec["1:4757"] === "accepted" ? "accepted" : "waiting", score: "78", go: "1:4757" },
-      { id: "larin", name: "Денис Ларин", meta: "K-099 · Аналитика, мидл · 14 окт", task: "Выгрузка отчёта в CSV", status: "accepted", score: "92", go: "25:3577" },
-      { id: "orlova", name: "Полина Орлова", meta: "K-096 · QA, мидл · 12 окт", task: "Тест-кейсы для формы регистрации", status: "accepted", score: "82", go: "25:3851" },
-      { id: "nikitin", name: "Егор Никитин", meta: "K-098 · Фронтенд, мидл · 18 окт", task: "Баг в корзине магазина", status: "solving", score: "—", remind: true },
-      { id: "guseva", name: "Светлана Гусева", meta: "K-097 · Бэкенд, джун · приглашена 15 окт", task: "Парсер логов", status: "invited", score: "—", remind: true }
-    ] : [];
+    let taskFilter = "all";
+    let allCandidates = [];
+    let availableTasks = [];
+    let counts = { all: 0, waiting: 0, solving: 0, invited: 0, accepted: 0 };
+    let loading = true;
 
     const statusMeta = {
       waiting:  { label: "Ждёт решения", dot: "ns-dot-orange", bold: true },
       accepted: { label: "Принято", dot: "ns-dot-green" },
       solving:  { label: "Решает задачу", dot: "ns-dot-teal" },
-      invited:  { label: "Приглашение отправлено", dot: "ns-dot-gray" }
-    };
-
-    const cnt = {
-      all: candidates.length,
-      waiting: candidates.filter((c) => c.status === "waiting").length,
-      solving: candidates.filter((c) => c.status === "solving").length,
-      invited: candidates.filter((c) => c.status === "invited").length,
-      accepted: candidates.filter((c) => c.status === "accepted").length
+      invited:  { label: "Приглашение отправлено", dot: "ns-dot-gray" },
+      rejected: { label: "Отклонён", dot: "ns-dot-gray" }
     };
 
     const root = makeDashboardShell({
@@ -913,7 +1019,7 @@
           <div class="ns-page-head">
             <div>
               <h1 class="ns-page-title">Кандидаты</h1>
-              <p class="ns-page-sub">${cnt.waiting === 1 ? "1 отчёт ждёт вашего решения" : `${cnt.waiting} отчётов ждут вашего решения`}</p>
+              <p id="ns-c-sub" class="ns-page-sub">Загрузка списка кандидатов…</p>
             </div>
             <div class="ns-head-actions">
               <button type="button" class="ns-btn ns-btn-outline" data-go="65:8652">${ICONS.compare}<span>Сравнить</span></button>
@@ -922,19 +1028,22 @@
           </div>
 
           <div class="ns-utabs">
-            <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-ctab="all">Все <span class="ns-utab-cnt">${cnt.all}</span></button>
-            <button type="button" class="ns-utab ${tab === "waiting" ? "active" : ""}" data-ctab="waiting">Ждут решения <span class="ns-utab-cnt">${cnt.waiting}</span></button>
-            <button type="button" class="ns-utab ${tab === "solving" ? "active" : ""}" data-ctab="solving">Решают <span class="ns-utab-cnt">${cnt.solving}</span></button>
-            <button type="button" class="ns-utab ${tab === "invited" ? "active" : ""}" data-ctab="invited">Не начали <span class="ns-utab-cnt">${cnt.invited}</span></button>
-            <button type="button" class="ns-utab ${tab === "accepted" ? "active" : ""}" data-ctab="accepted">Приняты <span class="ns-utab-cnt">${cnt.accepted}</span></button>
+            <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-ctab="all">Все <span id="ns-ct-all" class="ns-utab-cnt">0</span></button>
+            <button type="button" class="ns-utab ${tab === "waiting" ? "active" : ""}" data-ctab="waiting">Ждут решения <span id="ns-ct-waiting" class="ns-utab-cnt">0</span></button>
+            <button type="button" class="ns-utab ${tab === "solving" ? "active" : ""}" data-ctab="solving">Решают <span id="ns-ct-solving" class="ns-utab-cnt">0</span></button>
+            <button type="button" class="ns-utab ${tab === "invited" ? "active" : ""}" data-ctab="invited">Не начали <span id="ns-ct-invited" class="ns-utab-cnt">0</span></button>
+            <button type="button" class="ns-utab ${tab === "accepted" ? "active" : ""}" data-ctab="accepted">Приняты <span id="ns-ct-accepted" class="ns-utab-cnt">0</span></button>
           </div>
 
           <div class="ns-filter-row" style="margin-top:0;">
             <div class="ns-pill-search">
               ${ICONS.search}
-              <input id="ns-c-q" placeholder="Имя или код" />
+              <input id="ns-c-q" placeholder="Имя, почта, код кандидата или приглашения" />
             </div>
-            <span id="ns-c-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">${cnt.all} из ${cnt.all}</span>
+            <select id="ns-c-task" class="ns-select" aria-label="Фильтр по задаче">
+              <option value="all">Все задачи</option>
+            </select>
+            <span id="ns-c-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">0 из 0</span>
           </div>
 
           <div class="ns-dtable-head ns-cols-cands">
@@ -951,62 +1060,178 @@
 
     const listEl = root.querySelector("#ns-c-list");
     const cntEl = root.querySelector("#ns-c-cnt");
+    const subEl = root.querySelector("#ns-c-sub");
+    const taskSel = root.querySelector("#ns-c-task");
+
+    function demoFallbackScreen(attId) {
+      if (attId === "att_demo_larin_1") return "25:3577";
+      if (attId === "att_demo_orlova_1") return "25:3851";
+      return "1:4757";
+    }
+
+    function updateTaskSelect() {
+      const prev = taskFilter;
+      taskSel.innerHTML = `<option value="all">Все задачи (${availableTasks.length})</option>` +
+        availableTasks.map((t) => `<option value="${esc(t.id)}" ${t.id === prev ? "selected" : ""}>${esc(t.title)} (${t.count})</option>`).join("");
+    }
+
+    function renderSingleTaskRow(c, iv, isSubRow) {
+      const sm = statusMeta[iv.bucket] || statusMeta.invited;
+      const hasReport = iv.bucket === "waiting" || iv.bucket === "accepted" || iv.score != null;
+      const scoreText = iv.score != null ? String(iv.score) : "—";
+      const codeChip = `<span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:var(--t-text-faint);margin-left:6px;">${esc(iv.code)}</span>`;
+      return `
+        <div class="ns-dtable-row ns-cols-cands ${hasReport ? "clickable" : ""}" style="${isSubRow ? "background:var(--t-bg-raised);padding-left:28px;" : ""}" ${hasReport ? `data-att-id="${esc(iv.attemptId || "")}"` : ""}>
+          <div>
+            ${isSubRow
+              ? `<div style="font-size:12.5px;color:var(--t-text-faint);">↳ Задача · ${fmtShortDate(iv.createdAt)} ${codeChip}</div>`
+              : `<div class="ns-task-title">${esc(c.fullName)}</div><div class="ns-task-meta">${esc(c.candidateCode)} · ${esc(c.email)}${c.primaryVacancy ? " · " + esc(c.primaryVacancy) : ""}</div>`
+            }
+          </div>
+          <div style="font-size:13.5px;color:var(--t-text-muted);">${esc(iv.taskTitle)}${isSubRow ? "" : codeChip}</div>
+          <div>
+            <span class="ns-dot-status" style="${sm.bold ? "font-weight:600;color:var(--t-text-primary);" : "color:var(--t-text-muted);"}">
+              <span class="ns-dot ${sm.dot}"></span>${esc(sm.label)}
+            </span>
+          </div>
+          <div style="font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;">${esc(scoreText)}</div>
+          <div style="text-align:right;display:flex;justify-content:flex-end;gap:10px;">
+            ${hasReport
+              ? `<button type="button" class="ns-link-action" data-att-id="${esc(iv.attemptId || "")}">Отчёт</button>`
+              : `<button type="button" class="ns-link-action" data-copy-code="${esc(iv.code)}" title="Скопировать код приглашения">Код</button>
+                 <button type="button" class="ns-link-action" data-remind-id="${esc(iv.id)}" data-remind-name="${esc(c.fullName)}">Напомнить</button>`
+            }
+          </div>
+        </div>
+      `;
+    }
 
     function draw() {
-      const q = root.querySelector("#ns-c-q").value.trim().toLowerCase();
-      const rows = candidates.filter((c) => {
-        if (tab !== "all" && c.status !== tab) return false;
-        if (q && !`${c.name} ${c.meta} ${c.task}`.toLowerCase().includes(q)) return false;
-        return true;
-      });
-      cntEl.textContent = `${rows.length} из ${candidates.length}`;
-      listEl.innerHTML = rows.length ? rows.map((c) => {
-        const sm = statusMeta[c.status];
-        return `
-          <div class="ns-dtable-row ns-cols-cands ${c.go ? "clickable" : ""}" ${c.go ? `data-cgo="${esc(c.go)}"` : ""}>
+      root.querySelector("#ns-ct-all").textContent = String(counts.all || 0);
+      root.querySelector("#ns-ct-waiting").textContent = String(counts.waiting || 0);
+      root.querySelector("#ns-ct-solving").textContent = String(counts.solving || 0);
+      root.querySelector("#ns-ct-invited").textContent = String(counts.invited || 0);
+      root.querySelector("#ns-ct-accepted").textContent = String(counts.accepted || 0);
+      subEl.textContent = counts.waiting === 1
+        ? "1 кандидат ждёт вашего решения"
+        : `${counts.waiting} кандидатов ждут вашего решения`;
+
+      if (loading) {
+        listEl.innerHTML = `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">Загрузка кандидатов…</div>`;
+        return;
+      }
+
+      cntEl.textContent = `${allCandidates.length} из ${counts.all}`;
+      if (!allCandidates.length) {
+        listEl.innerHTML = `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">${counts.all === 0 ? "Пока нет кандидатов. Нажмите «Пригласить кандидата», чтобы отправить первую задачу." : "По выбранным фильтрам кандидатов не найдено."}</div>`;
+        return;
+      }
+
+      listEl.innerHTML = allCandidates.map((c) => {
+        const invs = c.invitations || [];
+        if (invs.length <= 1) {
+          return invs.length === 1 ? renderSingleTaskRow(c, invs[0], false) : "";
+        }
+        // 1:N Candidate with multiple tasks: summary row + per-task sub-rows
+        const sm = statusMeta[c.primaryStatus] || statusMeta.invited;
+        const avgTxt = c.avgScore != null ? `ср. ${c.avgScore}` : "—";
+        const header = `
+          <div class="ns-dtable-row ns-cols-cands" style="cursor:default;font-weight:500;">
             <div>
-              <div class="ns-task-title">${esc(c.name)}</div>
-              <div class="ns-task-meta">${esc(c.meta)}</div>
+              <div class="ns-task-title">${esc(c.fullName)} <span class="ns-pill ns-pill-info" style="font-size:11px;margin-left:6px;">${invs.length} задачи</span></div>
+              <div class="ns-task-meta">${esc(c.candidateCode)} · ${esc(c.email)}${c.primaryVacancy ? " · " + esc(c.primaryVacancy) : ""}</div>
             </div>
-            <div style="font-size:13.5px;color:var(--t-text-muted);">${esc(c.task)}</div>
+            <div style="font-size:13px;color:var(--t-text-muted);">${c.completedCount} из ${invs.length} сдано</div>
             <div>
               <span class="ns-dot-status" style="${sm.bold ? "font-weight:600;color:var(--t-text-primary);" : "color:var(--t-text-muted);"}">
                 <span class="ns-dot ${sm.dot}"></span>${esc(sm.label)}
               </span>
             </div>
-            <div style="font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;">${esc(c.score)}</div>
-            <div style="text-align:right;">
-              ${c.go
-                ? `<button type="button" class="ns-link-action" data-cgo="${esc(c.go)}">Отчёт</button>`
-                : `<button type="button" class="ns-link-action" data-remind="${esc(c.name)}">Напомнить</button>`
-              }
-            </div>
+            <div style="font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;">${esc(avgTxt)}</div>
+            <div style="text-align:right;font-size:12px;color:var(--t-text-faint);">1:N</div>
           </div>
         `;
-      }).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">${candidates.length === 0 ? "Пока нет кандидатов. Нажмите «Пригласить кандидата», чтобы отправить первую задачу." : "Кандидатов не найдено"}</div>`;
+        return header + invs.map((iv) => renderSingleTaskRow(c, iv, true)).join("");
+      }).join("");
 
-      listEl.querySelectorAll("[data-cgo]").forEach((el) => {
-        el.addEventListener("click", (e) => { e.stopPropagation(); navigateTo(el.dataset.cgo); });
-      });
-      listEl.querySelectorAll("[data-remind]").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
+      listEl.querySelectorAll("[data-att-id]").forEach((el) => {
+        el.addEventListener("click", (e) => {
           e.stopPropagation();
-          toast(`Напоминание отправлено: ${btn.dataset.remind}`);
-          btn.textContent = "Отправлено";
-          btn.style.color = "var(--t-status-positive)";
+          navigateTo(demoFallbackScreen(el.dataset.attId));
         });
       });
+
+      listEl.querySelectorAll("[data-copy-code]").forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const code = btn.dataset.copyCode;
+          try { await navigator.clipboard.writeText(code); } catch (_) {}
+          toast(`Код приглашения скопирован: ${code}`);
+        });
+      });
+
+      listEl.querySelectorAll("[data-remind-id]").forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const api = authApi();
+          btn.disabled = true;
+          const res = api && api.remindInvitation ? await api.remindInvitation(btn.dataset.remindId) : { ok: true };
+          btn.disabled = false;
+          if (res.ok) {
+            toast(`Напоминание зафиксировано: ${btn.dataset.remindName}`);
+            btn.textContent = "Отправлено";
+            btn.style.color = "var(--t-status-positive)";
+          } else {
+            toast(res.error || "Ошибка отправки напоминания");
+          }
+        });
+      });
+    }
+
+    let loadSeq = 0;
+    async function loadCandidates() {
+      const seq = ++loadSeq;
+      const api = authApi();
+      if (!api || !api.isHttp || !api.getTeamCandidates) {
+        loading = false;
+        draw();
+        return;
+      }
+      const q = (root.querySelector("#ns-c-q")?.value || "").trim();
+      const res = await api.getTeamCandidates({
+        taskId: taskFilter,
+        status: tab,
+        q
+      });
+      if (seq !== loadSeq) return;
+      loading = false;
+      if (res.ok) {
+        allCandidates = res.candidates || [];
+        availableTasks = res.availableTasks || [];
+        counts = res.counts || counts;
+        updateTaskSelect();
+      }
+      draw();
     }
 
     root.querySelectorAll("[data-ctab]").forEach((b) => {
       b.addEventListener("click", () => {
         tab = b.dataset.ctab;
         root.querySelectorAll("[data-ctab]").forEach((x) => x.classList.toggle("active", x.dataset.ctab === tab));
-        draw();
+        loadCandidates();
       });
     });
-    root.querySelector("#ns-c-q").addEventListener("input", draw);
-    draw();
+    taskSel.addEventListener("change", () => {
+      taskFilter = taskSel.value;
+      loadCandidates();
+    });
+    let searchTimer = null;
+    root.querySelector("#ns-c-q").addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadCandidates, 180);
+    });
+
+    loadCandidates();
     return root;
   }
 
@@ -1016,22 +1241,16 @@
       { id: "dedupe", rubricTaskId: "orders_dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · средняя · 2 файла · 1 час · 12 тестов", shortMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов", checks: TASK_LIST[1].checks },
       { id: "django", rubricTaskId: "django_prod_500", title: "Django Prod 500: диагностика и SQLi", track: "Бэкенд", meta: "Бэкенд · сложная · 5 файлов · 1,5 часа · 13 тестов", shortMeta: "Бэкенд · сложная · 5 файлов · около 1,5 часов · 13 автотестов", checks: TASK_LIST[3].checks },
       { id: "wallet", rubricTaskId: "wallet_concurrency", title: "Гонки и утечки в Django-кошельке", track: "Бэкенд", meta: "Бэкенд · сложная · 4 файла · 2 часа · 12 тестов", shortMeta: "Бэкенд · сложная · 4 файла · около 2 часов · 12 автотестов", checks: TASK_LIST[4].checks },
-      { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 12 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 12 автотестов", checks: TASK_LIST[2].checks },
+      { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 13 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 13 автотестов", checks: TASK_LIST[2].checks },
       { id: "demand", rubricTaskId: "demand_forecast", title: "Прогноз спроса в Магнит Косметик", track: "Данные и ML", meta: "Данные и ML · сложная · 4 файла · 2 часа · 10 тестов", shortMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 10 автотестов", checks: TASK_LIST[5].checks },
-      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[0].checks },
-      { id: "cart", rubricTaskId: "orders_dedupe", title: "Баг в корзине магазина", track: "Фронтенд", meta: "Фронтенд · средняя · 5 файлов · 2 часа", shortMeta: "Фронтенд · средняя · 5 файлов · 2 часа", checks: ["Воспроизведение <strong>race condition при обновлении количества</strong>", "Устранение <strong>рассинхронизации итоговой суммы и скидок</strong>", "Написание <strong>регрессионных тестов на крайние случаи</strong>"] },
-      { id: "csv", rubricTaskId: "data_cleaning", title: "Выгрузка отчёта в CSV", track: "Аналитика", meta: "Аналитика · лёгкая · 4 файла · 1,5 часа", shortMeta: "Аналитика · лёгкая · 4 файла · 1,5 часа", checks: ["Корректное <strong>экранирование кавычек и UTF-8 BOM</strong>", "Потоковую выгрузку <strong>без переполнения памяти</strong>", "Проверку <strong>итоговых агрегатов и форматов дат</strong>"] },
-      { id: "qa", rubricTaskId: "orders_dedupe", title: "Тест-кейсы для формы регистрации", track: "QA", meta: "QA · средняя · 3 файла · 2 часа", shortMeta: "QA · средняя · 3 файла · 2 часа", checks: ["Покрытие <strong>граничных значений и негативных сценариев</strong>", "Проверку <strong>безопасности, валидации email и пароля</strong>", "Ясную структуру <strong>шагов воспроизведения и ожидаемого результата</strong>"] },
-      { id: "logs", rubricTaskId: "django_prod_500", title: "Парсер логов", track: "Бэкенд", meta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", shortMeta: "Бэкенд · лёгкая · 4 файла · 1,5 часа", checks: ["Устойчивый парсинг <strong>нестандартных и битых строк логов</strong>", "Агрегацию <strong>ошибок 5xx по эндпоинтам за окно времени</strong>", "Эффективность по памяти <strong>на файлах 1+ ГБ</strong>"] }
+      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[0].checks }
     ];
 
     let step = (screenId === "1:4490" || screenId === "25:5226" || screenId === "25:5365" || screenId === "25:5504" || screenId === "25:5643") ? 2
       : (screenId === "1:4633" || screenId === "25:5265" || screenId === "25:5404" || screenId === "25:5543" || screenId === "25:5682") ? 3 : 1;
 
-    let selectedId = (screenId === "25:5168" || screenId === "25:5226" || screenId === "25:5265") ? "cart"
-      : (screenId === "25:5307" || screenId === "25:5365" || screenId === "25:5404") ? "csv"
-      : (screenId === "25:5446" || screenId === "25:5504" || screenId === "25:5543") ? "qa"
-      : (screenId === "25:5585" || screenId === "25:5643" || screenId === "25:5682") ? "logs" : "dedupe";
+    let selectedId = "dedupe";
+    const prof = getProfile();
 
     const wizData = {
       vacancy: "Бэкенд-разработчик, middle",
@@ -1039,10 +1258,10 @@
       deadline: "7 дней",
       testRuns: "10 запусков",
       aiAllowed: true,
-      candName: "Мария Власова",
-      candEmail: "maria@mail.ru",
+      candName: "",
+      candEmail: "",
       note: "",
-      code: "K7-4FQ"
+      code: "будет создан автоматически"
     };
 
     const root = makeDashboardShell({
@@ -1090,7 +1309,7 @@
           <div style="font-size:14.5px;font-weight:600;line-height:1.4;margin-bottom:6px;">Приглашение решить задачу: ${esc(t.title)}</div>
           <div style="font-size:12.5px;color:var(--t-text-muted);line-height:1.45;margin-bottom:14px;">${esc(t.shortMeta)}</div>
           <p style="margin:0 0 14px;font-size:13.5px;line-height:1.5;color:var(--t-text-primary);">
-            Здравствуйте! Команда «Заказы» приглашает вас решить задачу в течение ${esc(wizData.deadline)}. ${wizData.aiAllowed ? "ИИ-помощник разрешён, действия записываются." : "Без ИИ-помощника."}
+            Здравствуйте! Команда «${esc(prof.team || "Найма")}» приглашает вас решить задачу в течение ${esc(wizData.deadline)}. ${wizData.aiAllowed ? "ИИ-помощник разрешён, действия записываются." : "Без ИИ-помощника."}
           </p>
           <div style="font-size:13px;color:var(--t-text-muted);font-family:'IBM Plex Mono',monospace;">Код: ${esc(wizData.code)}</div>
         </div>
@@ -1230,44 +1449,68 @@
             <h2 style="margin:0;font-size:17px;font-weight:600;">Кому отправить приглашение</h2>
             <div class="ns-field">
               <label class="ns-label">Имя кандидата</label>
-              <input id="ns-w-cname" class="ns-input" value="${esc(wizData.candName)}" required />
+              <input id="ns-w-cname" class="ns-input" placeholder="Иван Петров" value="${esc(wizData.candName)}" required />
             </div>
             <div class="ns-field">
               <label class="ns-label">Почта кандидата</label>
-              <input id="ns-w-cmail" type="email" class="ns-input" value="${esc(wizData.candEmail)}" required />
+              <input id="ns-w-cmail" type="email" class="ns-input" placeholder="candidate@mail.ru" value="${esc(wizData.candEmail)}" required />
             </div>
             <div class="ns-field">
               <label class="ns-label">Комментарий в письмо (необязательно)</label>
-              <textarea id="ns-w-cnote" class="ns-textarea" placeholder="Например: будем рады видеть вас в команде «Заказы»">${esc(wizData.note)}</textarea>
+              <textarea id="ns-w-cnote" class="ns-textarea" placeholder="Например: будем рады видеть вас в нашей команде">${esc(wizData.note)}</textarea>
             </div>
+            <div id="ns-w-send-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);"></div>
             <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;">
               <button type="button" id="ns-w-prev3" class="ns-btn ns-btn-outline">← Назад</button>
-              <button type="submit" class="ns-btn ns-btn-primary">Отправить приглашение</button>
+              <button id="ns-w-send-btn" type="submit" class="ns-btn ns-btn-primary">Отправить приглашение</button>
             </div>
           </form>
         `;
         leftEl.querySelector("#ns-w-prev3").addEventListener("click", () => { step = 2; renderStep(); });
-        leftEl.querySelector("#ns-w-send-form").addEventListener("submit", (e) => {
+        leftEl.querySelector("#ns-w-send-form").addEventListener("submit", async (e) => {
           e.preventDefault();
           const curT = wizardTasks.find((x) => x.id === selectedId) || wizardTasks[0];
           const rubCfg = enh().getTaskRubricConfig ? enh().getTaskRubricConfig(curT.rubricTaskId) : null;
           const cname = leftEl.querySelector("#ns-w-cname").value.trim();
           const cmail = leftEl.querySelector("#ns-w-cmail").value.trim();
-          const st = enh().getState ? enh().getState() : null;
-          if (st) {
-            st.invitedCandidates = Array.isArray(st.invitedCandidates) ? st.invitedCandidates : [];
-            st.invitedCandidates.unshift({
-              name: cname,
-              email: cmail,
+          const cnote = leftEl.querySelector("#ns-w-cnote").value.trim();
+          const errEl = leftEl.querySelector("#ns-w-send-err");
+          const sendBtn = leftEl.querySelector("#ns-w-send-btn");
+          errEl.style.display = "none";
+
+          const timeMap = { "1 час": 60, "2 часа": 120, "3 часа": 180, "4 часа": 240 };
+          const deadMap = { "3 дня": 3, "7 дней": 7, "14 дней": 14 };
+          const runMap = { "5 запусков": 5, "10 запусков": 10, "Без ограничений": null };
+
+          const api = authApi();
+          if (api && api.isHttp && api.createInvitation) {
+            sendBtn.disabled = true;
+            sendBtn.textContent = "Отправляем…";
+            const res = await api.createInvitation({
+              candidateName: cname,
+              candidateEmail: cmail,
               taskId: curT.rubricTaskId,
-              taskTitle: curT.title,
               vacancy: wizData.vacancy,
+              timeLimitMin: timeMap[wizData.timeLimit] || 180,
+              deadlineDays: deadMap[wizData.deadline] || 7,
+              testRunLimit: runMap[wizData.testRuns],
               aiAllowed: wizData.aiAllowed,
               rubric: rubCfg,
-              sentAt: new Date().toISOString()
+              note: cnote
             });
-            if (enh().persistState) enh().persistState();
+            sendBtn.disabled = false;
+            sendBtn.textContent = "Отправить приглашение";
+            if (!res.ok) {
+              errEl.textContent = res.error || "Не удалось создать приглашение.";
+              errEl.style.display = "block";
+              return;
+            }
+            const inv = res.invitation;
+            toast(`Приглашение отправлено: ${cname} · код ${inv.code}`);
+            navigateTo("1:4154");
+            return;
           }
+
           toast(`Приглашение отправлено: ${cname} (${curT.title})`);
           navigateTo("1:4154");
         });

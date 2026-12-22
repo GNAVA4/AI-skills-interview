@@ -12,9 +12,13 @@
   }
 
   // =========================================================================
-  // 5.3 Конструктор оценки (1:5537, 25:6871, 25:6962)
+  // 5.3 Конструктор оценки (1:5537, 25:6871, 25:6962) — Real Team Rubric Profiles
   // =========================================================================
   function renderRubricBuilder({ navigateTo }) {
+    const auth = window.__APP_AUTH__ || null;
+    let profiles = [];
+    let activeProfile = null;
+
     const root = dash().makeDashboardShell({
       activeNav: "rubric",
       crumbs: [{ label: "Найм" }, { label: "Конструктор оценки" }],
@@ -25,8 +29,8 @@
             <div>
               <h1 class="ns-page-title">Конструктор оценки</h1>
               <p class="ns-page-sub">
-                Соберите оценку под вакансию: что смотреть у кандидата и сколько это весит.<br/>
-                Итоги в отчётах пересчитаются, принятые решения останутся как были.
+                Соберите профиль оценки команды: что проверять у кандидата и сколько весит каждая метрика.<br/>
+                Сохранённые профили доступны команде в мастере приглашений.
               </p>
             </div>
             <div class="ns-head-actions">
@@ -38,15 +42,13 @@
             <div class="ns-field">
               <label class="ns-label">Профиль оценки</label>
               <select id="ns-rb-prof" class="ns-select" style="width:100%;height:42px;">
-                <option selected>Бэкенд-разработчик, middle</option>
-                <option>Данные и ML, middle</option>
-                <option>QA-инженер, middle</option>
+                <option>Загрузка профилей…</option>
               </select>
             </div>
-            <div style="font-size:13px;line-height:1.45;color:var(--t-text-muted);">
-              Применяется к вакансиям «Бэкенд-разработчик, middle» и «senior» и к задачам из банка, где выбран этот профиль. Кандидат видит веса до старта.
+            <div id="ns-rb-prof-hint" style="font-size:13px;line-height:1.45;color:var(--t-text-muted);">
+              Профили команды сохраняются в базе данных и применяются при отправке приглашений.
             </div>
-            <button type="button" class="ns-link-action" data-nm="Кнопка / Новый профиль" style="font-weight:600;">+ Новый профиль</button>
+            <button type="button" id="ns-rb-new" class="ns-link-action" style="font-weight:600;">+ Новый профиль</button>
           </div>
 
           <div data-nm="Колонки" style="width:100%;">
@@ -59,11 +61,134 @@
       `
     });
 
-    root.querySelector("#ns-rb-save").addEventListener("click", () => {
-      if (enh().showToast) enh().showToast("Профиль оценки сохранён");
+    const selEl = root.querySelector("#ns-rb-prof");
+    const hintEl = root.querySelector("#ns-rb-prof-hint");
+    const saveBtn = root.querySelector("#ns-rb-save");
+    const newBtn = root.querySelector("#ns-rb-new");
+
+    function applyProfileToBuilder(prof) {
+      activeProfile = prof || null;
+      const st = enh().getState ? enh().getState() : null;
+      if (st && prof && Array.isArray(prof.metrics) && prof.metrics.length) {
+        st.rubricMetrics = prof.metrics.map((m) => ({ name: m.name, weight: Number(m.weight) || 0 }));
+        st.codeWeight = typeof prof.codeWeight === "number" ? prof.codeWeight : 5;
+        st.rubricThreshold = typeof prof.passThreshold === "number" ? prof.passThreshold : 75;
+        st.useCustomRubric = true;
+        if (enh().persistState) enh().persistState();
+      }
+      if (hintEl && prof) {
+        hintEl.textContent = prof.isSystem
+          ? "Системный пресет. При сохранении будет создана копия профиля для вашей команды."
+          : `Сохранённый профиль вашей команды · порог рекомендации ${prof.passThreshold} · вес кода ${prof.codeWeight}%.`;
+      }
+      if (enh().mountRubricBuilder) enh().mountRubricBuilder(root);
+    }
+
+    function drawOptions() {
+      if (!profiles.length) {
+        selEl.innerHTML = `<option value="">Базовый профиль</option>`;
+        return;
+      }
+      selEl.innerHTML = profiles.map((p) => {
+        const tag = p.isSystem ? " (пресет)" : " (команда)";
+        const sel = activeProfile && activeProfile.id === p.id ? "selected" : "";
+        return `<option value="${esc(p.id)}" ${sel}>${esc(p.name + tag)}</option>`;
+      }).join("");
+    }
+
+    async function loadProfiles(selectId) {
+      if (!auth || !auth.isHttp || !auth.getRubricProfiles) {
+        if (enh().mountRubricBuilder) enh().mountRubricBuilder(root);
+        return;
+      }
+      const res = await auth.getRubricProfiles();
+      if (!res.ok) {
+        if (enh().mountRubricBuilder) enh().mountRubricBuilder(root);
+        return;
+      }
+      profiles = res.profiles || [];
+      const chosen = (selectId && profiles.find((p) => p.id === selectId))
+        || profiles.find((p) => !p.isSystem)
+        || profiles[0]
+        || null;
+      activeProfile = chosen;
+      drawOptions();
+      if (chosen) applyProfileToBuilder(chosen);
+      else if (enh().mountRubricBuilder) enh().mountRubricBuilder(root);
+    }
+
+    selEl.addEventListener("change", () => {
+      const found = profiles.find((p) => p.id === selEl.value);
+      if (found) applyProfileToBuilder(found);
     });
 
-    if (enh().mountRubricBuilder) enh().mountRubricBuilder(root);
+    newBtn.addEventListener("click", async () => {
+      const name = window.prompt("Название нового профиля метрик команды:", "Бэкенд-разработчик, senior");
+      if (!name || !name.trim()) return;
+      const st = enh().getState ? enh().getState() : {};
+      const metrics = Array.isArray(st.rubricMetrics) && st.rubricMetrics.length
+        ? st.rubricMetrics
+        : [{ name: "Постановка запроса", weight: 25 }, { name: "Проверка ответа ИИ", weight: 25 }, { name: "Итерации и правки", weight: 25 }, { name: "Понимание решения", weight: 25 }];
+      if (!auth || !auth.createRubricProfile) return;
+      const res = await auth.createRubricProfile({
+        name: name.trim(),
+        metrics,
+        codeWeight: typeof st.codeWeight === "number" ? st.codeWeight : 5,
+        passThreshold: typeof st.rubricThreshold === "number" ? st.rubricThreshold : 75
+      });
+      if (!res.ok) {
+        if (enh().showToast) enh().showToast(res.error || "Не удалось создать профиль");
+        return;
+      }
+      if (enh().showToast) enh().showToast(`Создан профиль: ${res.profile.name}`);
+      await loadProfiles(res.profile.id);
+    });
+
+    saveBtn.addEventListener("click", async () => {
+      const st = enh().getState ? enh().getState() : {};
+      const metrics = Array.isArray(st.rubricMetrics) ? st.rubricMetrics : [];
+      const totalW = metrics.reduce((acc, m) => acc + (Number(m.weight) || 0), 0);
+      if (totalW !== 100) {
+        if (enh().showToast) enh().showToast(`Сумма весов должна быть 100% (сейчас ${totalW}%)`);
+        return;
+      }
+      if (!auth || !auth.isHttp) {
+        if (enh().showToast) enh().showToast("Профиль оценки сохранён");
+        return;
+      }
+      saveBtn.disabled = true;
+      let res;
+      if (activeProfile && !activeProfile.isSystem) {
+        res = await auth.updateRubricProfile(activeProfile.id, {
+          name: activeProfile.name,
+          metrics,
+          codeWeight: typeof st.codeWeight === "number" ? st.codeWeight : 5,
+          passThreshold: typeof st.rubricThreshold === "number" ? st.rubricThreshold : 75
+        });
+      } else {
+        const defaultName = activeProfile ? `${activeProfile.name} (команда)` : "Профиль команды";
+        const customName = window.prompt("Сохранить как профиль команды:", defaultName);
+        if (!customName || !customName.trim()) {
+          saveBtn.disabled = false;
+          return;
+        }
+        res = await auth.createRubricProfile({
+          name: customName.trim(),
+          metrics,
+          codeWeight: typeof st.codeWeight === "number" ? st.codeWeight : 5,
+          passThreshold: typeof st.rubricThreshold === "number" ? st.rubricThreshold : 75
+        });
+      }
+      saveBtn.disabled = false;
+      if (!res || !res.ok) {
+        if (enh().showToast) enh().showToast((res && res.error) || "Не удалось сохранить профиль");
+        return;
+      }
+      if (enh().showToast) enh().showToast(`Профиль сохранён в БД: ${res.profile.name}`);
+      await loadProfiles(res.profile.id);
+    });
+
+    loadProfiles();
     return root;
   }
 

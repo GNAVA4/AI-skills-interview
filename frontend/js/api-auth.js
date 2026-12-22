@@ -9,6 +9,7 @@
   let authChecked = false;
   let dbBackend = "sqlite";
   let pendingInviteCode = "";
+  let activeInvitation = null;
   let regDraft = null;
 
   function syncUserToLegacyState(user) {
@@ -167,6 +168,118 @@
     return { ok: false, error: (res.data && res.data.error) || "Не удалось сбросить демо-данные." };
   }
 
+  // === Stage 2 API: Candidate Invitations, 1:N Team Candidates, Team Rubric Profiles ===
+
+  async function getMyInvitations() {
+    const res = await apiJson("/api/invitations/mine", { method: "GET" });
+    if (res.ok && res.data) {
+      if (currentUser) {
+        currentUser.pendingInvitesCount = Number(res.data.pendingCount || 0);
+        syncUserToLegacyState(currentUser);
+      }
+      return {
+        ok: true,
+        pending: res.data.pending || [],
+        done: res.data.done || [],
+        pendingCount: Number(res.data.pendingCount || 0),
+        doneCount: Number(res.data.doneCount || 0)
+      };
+    }
+    return { ok: false, pending: [], done: [], pendingCount: 0, doneCount: 0, error: (res.data && res.data.error) || "Не удалось загрузить приглашения." };
+  }
+
+  async function acceptInviteCode(code) {
+    const res = await apiJson("/api/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ code: String(code || "").trim() })
+    });
+    if (res.ok && res.data && res.data.invitation) {
+      activeInvitation = res.data.invitation;
+      return { ok: true, invitation: res.data.invitation };
+    }
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось принять код приглашения." };
+  }
+
+  async function createInvitation(payload) {
+    const res = await apiJson("/api/invitations", {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.invitation) {
+      return { ok: true, invitation: res.data.invitation };
+    }
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось отправить приглашение." };
+  }
+
+  async function remindInvitation(invitationId) {
+    const res = await apiJson(`/api/invitations/${encodeURIComponent(invitationId)}/remind`, {
+      method: "POST",
+      body: "{}"
+    });
+    if (res.ok) return { ok: true, ...(res.data || {}) };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось отправить напоминание." };
+  }
+
+  async function getTeamCandidates(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.teamId) qs.set("teamId", params.teamId);
+    if (params.taskId && params.taskId !== "all") qs.set("taskId", params.taskId);
+    if (params.status && params.status !== "all") qs.set("status", params.status);
+    if (params.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await apiJson(`/api/candidates${suffix}`, { method: "GET" });
+    if (res.ok && res.data) {
+      return {
+        ok: true,
+        teamId: res.data.teamId || null,
+        teamName: res.data.teamName || "",
+        candidates: res.data.candidates || [],
+        availableTasks: res.data.availableTasks || [],
+        counts: res.data.counts || { all: 0, waiting: 0, solving: 0, invited: 0, accepted: 0 }
+      };
+    }
+    return {
+      ok: false,
+      candidates: [],
+      availableTasks: [],
+      counts: { all: 0, waiting: 0, solving: 0, invited: 0, accepted: 0 },
+      error: (res.data && res.data.error) || "Не удалось загрузить кандидатов."
+    };
+  }
+
+  async function getRubricProfiles(teamId) {
+    const q = teamId ? `?teamId=${encodeURIComponent(teamId)}` : "";
+    const res = await apiJson(`/api/rubric-profiles${q}`, { method: "GET" });
+    if (res.ok && res.data) {
+      return { ok: true, teamId: res.data.teamId || null, profiles: res.data.profiles || [] };
+    }
+    return { ok: false, profiles: [], error: (res.data && res.data.error) || "Не удалось загрузить профили." };
+  }
+
+  async function createRubricProfile(payload) {
+    const res = await apiJson("/api/rubric-profiles", {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.profile) return { ok: true, profile: res.data.profile };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось создать профиль." };
+  }
+
+  async function updateRubricProfile(id, payload) {
+    const res = await apiJson(`/api/rubric-profiles/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.profile) return { ok: true, profile: res.data.profile };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось обновить профиль." };
+  }
+
+  async function deleteRubricProfile(id) {
+    const res = await apiJson(`/api/rubric-profiles/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (res.ok) return { ok: true };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось удалить профиль." };
+  }
+
   window.__APP_AUTH__ = {
     isHttp,
     bootstrap,
@@ -176,6 +289,15 @@
     updateProfile,
     previewInviteCode,
     resetDemoData,
+    getMyInvitations,
+    acceptInviteCode,
+    createInvitation,
+    remindInvitation,
+    getTeamCandidates,
+    getRubricProfiles,
+    createRubricProfile,
+    updateRubricProfile,
+    deleteRubricProfile,
     getUser: () => currentUser,
     isAuthenticated: () => Boolean(currentUser),
     isChecked: () => authChecked,
@@ -184,6 +306,8 @@
     getDbBackend: () => dbBackend,
     setPendingInviteCode: (c) => { pendingInviteCode = String(c || "").trim(); },
     getPendingInviteCode: () => pendingInviteCode,
+    setActiveInvitation: (inv) => { activeInvitation = inv || null; },
+    getActiveInvitation: () => activeInvitation,
     setRegDraft: (d) => { regDraft = d ? { ...d } : null; },
     getRegDraft: () => regDraft
   };

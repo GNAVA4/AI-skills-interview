@@ -54,6 +54,17 @@ from backend.auth import (
     verify_session_cookie,
 )
 from backend.db import get_db
+from backend.hiring import (
+    accept_invitation_by_code,
+    create_invitation,
+    create_rubric_profile,
+    delete_rubric_profile,
+    list_my_invitations,
+    list_rubric_profiles,
+    list_team_candidates,
+    remind_invitation,
+    update_rubric_profile,
+)
 from urllib.parse import parse_qs, urlparse
 from backend.grader import grade_attempt_with_llm
 from backend.llm_client import is_live_llm_provider, provider_display_name
@@ -831,6 +842,24 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": True, "user": serialize_user(db, user)})
             if path == "/api/teams":
                 return self._send_json({"ok": True, "teams": list_user_teams(db, user["id"])})
+            if path == "/api/invitations/mine":
+                status, payload = list_my_invitations(db, user)
+                return self._send_json(payload, status)
+            if path == "/api/candidates":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = list_team_candidates(
+                    db,
+                    user,
+                    team_id=(qs.get("teamId") or [None])[0],
+                    task_id=(qs.get("taskId") or [None])[0],
+                    status_filter=(qs.get("status") or [None])[0],
+                    q=(qs.get("q") or [None])[0],
+                )
+                return self._send_json(payload, status)
+            if path == "/api/rubric-profiles":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = list_rubric_profiles(db, user, team_id=(qs.get("teamId") or [None])[0])
+                return self._send_json(payload, status)
             m_team_members = re.fullmatch(r"/api/teams/([^/]+)/members", path)
             if m_team_members:
                 status, payload = list_team_members(db, user, m_team_members.group(1))
@@ -881,6 +910,11 @@ class AppHandler(SimpleHTTPRequestHandler):
                 }
             return self._send_json(payload, status, extra_headers=extra)
 
+        m_rp = re.fullmatch(r"/api/rubric-profiles/([^/]+)", path)
+        if m_rp:
+            status, payload = update_rubric_profile(db, user, m_rp.group(1), body)
+            return self._send_json(payload, status)
+
         return self._send_json({"ok": False, "error": "Not found"}, 404)
 
     def do_DELETE(self):
@@ -893,6 +927,11 @@ class AppHandler(SimpleHTTPRequestHandler):
         m_rm = re.fullmatch(r"/api/teams/([^/]+)/members/([^/]+)", path)
         if m_rm:
             status, payload = remove_team_member(db, user, m_rm.group(1), m_rm.group(2))
+            return self._send_json(payload, status)
+
+        m_rp_del = re.fullmatch(r"/api/rubric-profiles/([^/]+)", path)
+        if m_rp_del:
+            status, payload = delete_rubric_profile(db, user, m_rp_del.group(1))
             return self._send_json(payload, status)
 
         return self._send_json({"ok": False, "error": "Not found"}, 404)
@@ -988,6 +1027,23 @@ class AppHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/teams":
             status, payload = create_team(db, user, body.get("name", ""))
+            return self._send_json(payload, status)
+
+        if path == "/api/invitations":
+            status, payload = create_invitation(db, user, body)
+            return self._send_json(payload, status)
+
+        if path == "/api/invitations/accept":
+            status, payload = accept_invitation_by_code(db, user, body.get("code", ""))
+            return self._send_json(payload, status)
+
+        m_remind = re.fullmatch(r"/api/invitations/([^/]+)/remind", path)
+        if m_remind:
+            status, payload = remind_invitation(db, user, m_remind.group(1))
+            return self._send_json(payload, status)
+
+        if path == "/api/rubric-profiles":
+            status, payload = create_rubric_profile(db, user, body)
             return self._send_json(payload, status)
 
         m_add_mem = re.fullmatch(r"/api/teams/([^/]+)/members", path)
