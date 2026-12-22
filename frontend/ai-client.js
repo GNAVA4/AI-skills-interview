@@ -278,17 +278,19 @@
     };
   }
 
-  async function streamChat({ taskId, taskProfile, prompt, history, currentCode, agentMode, lastTestResult, testsStale, signal, onThinking, onToken, onDone, onAbort }) {
+  async function streamChat({ taskId, taskProfile, attemptId, prompt, history, currentCode, agentMode, lastTestResult, testsStale, signal, onThinking, onToken, onDone, onAbort, onError }) {
     // 1. Primary path: talk to local Python backend POST /api/ai/chat (SSE)!
     if (isHttp) {
       try {
         const res = await fetch("/api/ai/chat", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           signal,
           body: JSON.stringify({
             taskId: taskId || "orders_dedupe",
             taskProfile: taskProfile || undefined,
+            attemptId: attemptId || undefined,
             prompt,
             history,
             currentCode,
@@ -297,6 +299,20 @@
             testsStale: Boolean(testsStale)
           })
         });
+        if (!res.ok) {
+          let errPayload = {};
+          try { errPayload = await res.json(); } catch (_) {}
+          const msg = errPayload.error || `Ошибка сервера (${res.status})`;
+          if (onError) {
+            onError({ status: res.status, error: msg });
+            return;
+          }
+          if (onDone) {
+            onDone({ text: msg, code: null, error: msg, status: res.status, source: "Server Guard" });
+            return;
+          }
+          return;
+        }
         if (res.ok && res.body) {
           backendOnline = true;
           const reader = res.body.getReader();
@@ -397,18 +413,34 @@
     return null;
   }
 
-  async function runTestsBackend(code, taskId) {
+  async function runTestsBackend(code, taskId, attemptId) {
     if (isHttp) {
       try {
         const res = await fetch("/api/workspace/run-tests", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, taskId: taskId || "orders_dedupe" })
+          body: JSON.stringify({
+            code,
+            taskId: taskId || "orders_dedupe",
+            attemptId: attemptId || undefined
+          })
         });
         if (res.ok) {
           backendOnline = true;
           return await res.json();
         }
+        let errPayload = {};
+        try { errPayload = await res.json(); } catch (_) {}
+        return {
+          ok: false,
+          status: res.status,
+          limitReached: Boolean(errPayload.limitReached),
+          expired: Boolean(errPayload.expired),
+          testRunsUsed: errPayload.testRunsUsed,
+          testRunLimit: errPayload.testRunLimit,
+          error: errPayload.error || `Ошибка запуска тестов (${res.status})`
+        };
       } catch (_) {}
     }
     return evaluateDedupeCode(code);

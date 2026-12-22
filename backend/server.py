@@ -37,6 +37,18 @@ from backend.accounts import (
     serialize_user,
     update_user_profile,
 )
+from backend.attempts import (
+    get_attempt_detail,
+    list_my_attempts,
+    prepare_attempt_chat,
+    record_attempt_chat_turn,
+    record_attempt_test_run,
+    save_attempt_draft,
+    start_attempt_comprehension,
+    start_or_resume_attempt,
+    submit_and_grade_attempt,
+    unlock_attempt_hint,
+)
 from backend.assistant import apply_gate, load_task_spec, run_assistant_turn
 from backend.auth import (
     build_clear_cookie,
@@ -64,6 +76,15 @@ from backend.hiring import (
     list_team_candidates,
     remind_invitation,
     update_rubric_profile,
+)
+from backend.review import (
+    add_attempt_comment,
+    get_team_comparison,
+    list_attempt_comments,
+    override_attempt_evaluation,
+    re_evaluate_attempt,
+    submit_attempt_decision,
+    submit_hiring_decision,
 )
 from urllib.parse import parse_qs, urlparse
 from backend.grader import grade_attempt_with_llm
@@ -845,6 +866,26 @@ class AppHandler(SimpleHTTPRequestHandler):
             if path == "/api/invitations/mine":
                 status, payload = list_my_invitations(db, user)
                 return self._send_json(payload, status)
+            if path == "/api/attempts/mine":
+                status, payload = list_my_attempts(db, user)
+                return self._send_json(payload, status)
+            m_att_comments = re.fullmatch(r"/api/attempts/([^/]+)/comments", path)
+            if m_att_comments:
+                status, payload = list_attempt_comments(db, user, m_att_comments.group(1))
+                return self._send_json(payload, status)
+            m_att = re.fullmatch(r"/api/attempts/([^/]+)", path)
+            if m_att:
+                status, payload = get_attempt_detail(db, user, m_att.group(1))
+                return self._send_json(payload, status)
+            if path == "/api/comparison":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = get_team_comparison(
+                    db,
+                    user,
+                    team_id=(qs.get("teamId") or [None])[0],
+                    task_id=(qs.get("taskId") or [None])[0],
+                )
+                return self._send_json(payload, status)
             if path == "/api/candidates":
                 qs = parse_qs(urlparse(self.path).query)
                 status, payload = list_team_candidates(
@@ -913,6 +954,11 @@ class AppHandler(SimpleHTTPRequestHandler):
         m_rp = re.fullmatch(r"/api/rubric-profiles/([^/]+)", path)
         if m_rp:
             status, payload = update_rubric_profile(db, user, m_rp.group(1), body)
+            return self._send_json(payload, status)
+
+        m_draft = re.fullmatch(r"/api/attempts/([^/]+)/draft", path)
+        if m_draft:
+            status, payload = save_attempt_draft(db, user, m_draft.group(1), body)
             return self._send_json(payload, status)
 
         return self._send_json({"ok": False, "error": "Not found"}, 404)
@@ -1042,8 +1088,56 @@ class AppHandler(SimpleHTTPRequestHandler):
             status, payload = remind_invitation(db, user, m_remind.group(1))
             return self._send_json(payload, status)
 
+        m_inv_dec = re.fullmatch(r"/api/invitations/([^/]+)/decision", path)
+        if m_inv_dec:
+            status, payload = submit_hiring_decision(db, user, m_inv_dec.group(1), body)
+            return self._send_json(payload, status)
+
         if path == "/api/rubric-profiles":
             status, payload = create_rubric_profile(db, user, body)
+            return self._send_json(payload, status)
+
+        if path == "/api/attempts/start":
+            status, payload = start_or_resume_attempt(db, user, body)
+            return self._send_json(payload, status)
+
+        m_att_hints = re.fullmatch(r"/api/attempts/([^/]+)/hints", path)
+        if m_att_hints:
+            status, payload = unlock_attempt_hint(db, user, m_att_hints.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_comp = re.fullmatch(r"/api/attempts/([^/]+)/comprehension-start", path)
+        if m_att_comp:
+            status, payload = start_attempt_comprehension(db, user, m_att_comp.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_submit = re.fullmatch(r"/api/attempts/([^/]+)/submit", path)
+        if m_att_submit:
+            if not check_ai_rate_limit(actor):
+                return self._send_json({"ok": False, "error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
+            status, payload = submit_and_grade_attempt(db, user, m_att_submit.group(1), body, load_ai_config())
+            return self._send_json(payload, status)
+
+        m_att_dec = re.fullmatch(r"/api/attempts/([^/]+)/decision", path)
+        if m_att_dec:
+            status, payload = submit_attempt_decision(db, user, m_att_dec.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_comm = re.fullmatch(r"/api/attempts/([^/]+)/comments", path)
+        if m_att_comm:
+            status, payload = add_attempt_comment(db, user, m_att_comm.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_reeval = re.fullmatch(r"/api/attempts/([^/]+)/re-evaluate", path)
+        if m_att_reeval:
+            if not check_ai_rate_limit(actor):
+                return self._send_json({"ok": False, "error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
+            status, payload = re_evaluate_attempt(db, user, m_att_reeval.group(1), body, load_ai_config())
+            return self._send_json(payload, status)
+
+        m_att_override = re.fullmatch(r"/api/attempts/([^/]+)/override", path)
+        if m_att_override:
+            status, payload = override_attempt_evaluation(db, user, m_att_override.group(1), body)
             return self._send_json(payload, status)
 
         m_add_mem = re.fullmatch(r"/api/teams/([^/]+)/members", path)
@@ -1125,6 +1219,10 @@ class AppHandler(SimpleHTTPRequestHandler):
         if path == "/api/workspace/run-tests":
             if not check_test_run_rate_limit(actor):
                 return self._send_json({"ok": False, "error": "Слишком частые запуски тестов. Подождите минуту."}, 429)
+            attempt_id = str(body.get("attemptId") or "").strip()
+            if attempt_id:
+                status, res = record_attempt_test_run(db, user, attempt_id, body.get("code", ""))
+                return self._send_json(res, status)
             task_id = normalize_task_id(body.get("taskId"))
             res = run_task_tests(task_id, body.get("code", ""), include_hidden=False)
             return self._send_json(res)
@@ -1132,17 +1230,29 @@ class AppHandler(SimpleHTTPRequestHandler):
         if path == "/api/ai/evaluate":
             if not check_ai_rate_limit(actor):
                 return self._send_json({"error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
+            attempt_id = str(body.get("attemptId") or "").strip()
+            if attempt_id:
+                status, payload = submit_and_grade_attempt(db, user, attempt_id, body, load_ai_config())
+                if status == 200 and isinstance(payload.get("evaluation"), dict):
+                    return self._send_json(payload["evaluation"], 200)
+                return self._send_json(payload, status)
             res = grade_attempt_with_llm(body, load_ai_config())
             return self._send_json(res)
 
         if path == "/api/ai/chat":
             if not check_ai_rate_limit(actor):
                 return self._send_json({"error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
-            return self._handle_ai_chat_sse(body)
+            attempt_id = str(body.get("attemptId") or "").strip()
+            chat_ctx = None
+            if attempt_id:
+                st_code, chat_ctx, err_msg = prepare_attempt_chat(db, user, attempt_id)
+                if err_msg or not chat_ctx:
+                    return self._send_json({"ok": False, "error": err_msg or "Чат недоступен."}, st_code)
+            return self._handle_ai_chat_sse(body, attempt_ctx=chat_ctx, db=db)
 
         return self._send_json({"error": "Not found"}, 404)
 
-    def _handle_ai_chat_sse(self, body: dict):
+    def _handle_ai_chat_sse(self, body: dict, attempt_ctx: dict | None = None, db=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1150,9 +1260,14 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
         cfg = load_ai_config()
-        task_id = normalize_task_id(body.get("taskId"))
+        att_row = attempt_ctx.get("attempt") if isinstance(attempt_ctx, dict) else None
+        task_id = normalize_task_id(att_row["task_id"] if att_row else body.get("taskId"))
         prompt = body.get("prompt", "")
-        history = body.get("history", [])
+        if att_row and att_row.get("mode") == "interview":
+            # Authoritative server-recorded transcript in interview mode
+            history = attempt_ctx.get("history") or []
+        else:
+            history = body.get("history", [])
         current_code = body.get("currentCode", "")
         agent_mode = body.get("agentMode", "approve")
         last_test_result = body.get("lastTestResult")
@@ -1166,6 +1281,22 @@ class AppHandler(SimpleHTTPRequestHandler):
         ]
         if str(prompt or "").strip():
             user_texts.append(str(prompt).strip())
+
+        def _finish_sse(done_payload: dict):
+            if att_row and db is not None:
+                try:
+                    tok = record_attempt_chat_turn(
+                        db,
+                        att_row["id"],
+                        prompt=prompt,
+                        agent_mode=agent_mode,
+                        current_code=current_code,
+                        res=done_payload,
+                    )
+                    done_payload = {**done_payload, "attemptId": att_row["id"], "usage": tok}
+                except Exception as rec_err:
+                    print(f"[ai/chat] attempt record failed: {rec_err.__class__.__name__}: {rec_err}")
+            self._sse_event("done", done_payload)
 
         # === REAL LLM PROXY BRANCH (LM Studio or NeuroAdapter) ===
         if is_live_llm_provider(cfg):
@@ -1183,7 +1314,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     last_test_result=last_test_result,
                     tests_stale=tests_stale,
                 )
-                self._sse_event("done", res)
+                _finish_sse(res)
                 return
             except Exception as e:
                 print(f"[ai/chat] LLM fallback ({cfg.get('provider')}): {e.__class__.__name__}")
@@ -1196,7 +1327,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     acc += (" " if i else "") + w
                     self._sse_event("token", {"text": acc})
                     time.sleep(0.015)
-                self._sse_event("done", {
+                _finish_sse({
                     **plan,
                     "text": acc,
                     "code": gated_stub["code"],
@@ -1219,7 +1350,7 @@ class AppHandler(SimpleHTTPRequestHandler):
             time.sleep(0.018)
         in_tok = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
         out_tok = 180 + int((len(gated_stub["text"]) + len(gated_stub.get("code") or "")) * 0.45)
-        self._sse_event("done", {
+        _finish_sse({
             **plan,
             "text": acc,
             "code": gated_stub["code"],

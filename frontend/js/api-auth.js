@@ -10,6 +10,10 @@
   let dbBackend = "sqlite";
   let pendingInviteCode = "";
   let activeInvitation = null;
+  let activeAttempt = null;
+  let viewingAttemptId = null;
+  let viewingAttemptData = null;
+  let lastSubmissionInfo = null;
   let regDraft = null;
 
   function syncUserToLegacyState(user) {
@@ -280,6 +284,183 @@
     return { ok: false, error: (res.data && res.data.error) || "Не удалось удалить профиль." };
   }
 
+  // === Stage 3 API: Server-Recorded Attempts, Integrity & Cross-Account Reports ===
+
+  async function startAttempt(payload) {
+    const res = await apiJson("/api/attempts/start", {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.attempt) {
+      activeAttempt = res.data;
+      return { ok: true, ...res.data };
+    }
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось запустить попытку." };
+  }
+
+  async function saveAttemptDraft(attemptId, payload) {
+    if (!attemptId) return { ok: false };
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/draft`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {})
+    });
+    return { ok: res.ok, status: res.status, ...(res.data || {}) };
+  }
+
+  async function unlockAttemptHint(attemptId, hintPayload) {
+    if (!attemptId) return { ok: false, error: "Нет активной попытки." };
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/hints`, {
+      method: "POST",
+      body: JSON.stringify(hintPayload || {})
+    });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Подсказка недоступна." };
+  }
+
+  async function startComprehension(attemptId, payload = {}) {
+    if (!attemptId) return { ok: false, error: "Нет активной попытки." };
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/comprehension-start`, {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось перейти к контрольным вопросам." };
+  }
+
+  async function submitAttempt(attemptId, payload = {}) {
+    if (!attemptId) return { ok: false, error: "Нет активной попытки." };
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/submit`, {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось отправить решение." };
+  }
+
+  async function getMyAttempts() {
+    const res = await apiJson("/api/attempts/mine", { method: "GET" });
+    if (res.ok && res.data) {
+      return {
+        ok: true,
+        attempts: res.data.attempts || [],
+        taskStatuses: res.data.taskStatuses || {},
+        skillAverages: res.data.skillAverages || []
+      };
+    }
+    return { ok: false, attempts: [], taskStatuses: {}, skillAverages: [], error: (res.data && res.data.error) || "Не удалось загрузить результаты." };
+  }
+
+  async function getAttemptDetail(attemptId) {
+    if (!attemptId) return { ok: false, error: "Не указан ID попытки." };
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}`, { method: "GET" });
+    if (res.ok && res.data) {
+      return { ok: true, ...res.data };
+    }
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось загрузить отчёт." };
+  }
+
+  // === Stage 4 API: Decisions, Comments, Versioned Re-Eval/Override, Dynamic 4.5 Comparison, Team Roster & Admin Invite Codes ===
+
+  async function submitDecision(invitationId, payload) {
+    const res = await apiJson(`/api/invitations/${encodeURIComponent(invitationId)}/decision`, {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось сохранить решение." };
+  }
+
+  async function addAttemptComment(attemptId, bodyText) {
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body: String(bodyText || "").trim() })
+    });
+    if (res.ok && res.data && res.data.comment) return { ok: true, comment: res.data.comment };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось добавить комментарий." };
+  }
+
+  async function reEvaluateAttempt(attemptId, payload) {
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/re-evaluate`, {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.evaluation) return { ok: true, ...res.data };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось пересчитать с ИИ." };
+  }
+
+  async function overrideAttemptEvaluation(attemptId, payload) {
+    const res = await apiJson(`/api/attempts/${encodeURIComponent(attemptId)}/override`, {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.evaluation) return { ok: true, ...res.data };
+    return { ok: false, status: res.status, error: (res.data && res.data.error) || "Не удалось сохранить ручную оценку." };
+  }
+
+  async function getComparison(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.teamId) qs.set("teamId", params.teamId);
+    if (params.taskId && params.taskId !== "all") qs.set("taskId", params.taskId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await apiJson(`/api/comparison${suffix}`, { method: "GET" });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return {
+      ok: false,
+      availableTasks: [],
+      axes: [],
+      candidates: [],
+      error: (res.data && res.data.error) || "Не удалось загрузить сравнение."
+    };
+  }
+
+  async function getTeamMembers(teamId) {
+    if (!teamId) return { ok: false, members: [] };
+    const res = await apiJson(`/api/teams/${encodeURIComponent(teamId)}/members`, { method: "GET" });
+    if (res.ok && res.data) return { ok: true, members: res.data.members || [] };
+    return { ok: false, members: [], error: (res.data && res.data.error) || "Не удалось загрузить состав команды." };
+  }
+
+  async function addTeamMember(teamId, email, role = "member") {
+    const res = await apiJson(`/api/teams/${encodeURIComponent(teamId)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ email: String(email || "").trim(), role })
+    });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось добавить участника." };
+  }
+
+  async function removeTeamMember(teamId, userId) {
+    const res = await apiJson(`/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, {
+      method: "DELETE"
+    });
+    if (res.ok) return { ok: true };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось убрать участника." };
+  }
+
+  async function listAdminInviteCodes() {
+    const res = await apiJson("/api/admin/invite-codes", { method: "GET" });
+    if (res.ok && res.data) return { ok: true, codes: res.data.codes || [] };
+    return { ok: false, codes: [], error: (res.data && res.data.error) || "Не удалось загрузить коды." };
+  }
+
+  async function createAdminInviteCode(payload) {
+    const res = await apiJson("/api/admin/invite-codes", {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data) return { ok: true, ...res.data };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось создать код." };
+  }
+
+  async function revokeAdminInviteCode(id) {
+    const res = await apiJson("/api/admin/invite-codes/revoke", {
+      method: "POST",
+      body: JSON.stringify({ id })
+    });
+    if (res.ok) return { ok: true };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось отозвать код." };
+  }
+
   window.__APP_AUTH__ = {
     isHttp,
     bootstrap,
@@ -298,6 +479,24 @@
     createRubricProfile,
     updateRubricProfile,
     deleteRubricProfile,
+    startAttempt,
+    saveAttemptDraft,
+    unlockAttemptHint,
+    startComprehension,
+    submitAttempt,
+    getMyAttempts,
+    getAttemptDetail,
+    submitDecision,
+    addAttemptComment,
+    reEvaluateAttempt,
+    overrideAttemptEvaluation,
+    getComparison,
+    getTeamMembers,
+    addTeamMember,
+    removeTeamMember,
+    listAdminInviteCodes,
+    createAdminInviteCode,
+    revokeAdminInviteCode,
     getUser: () => currentUser,
     isAuthenticated: () => Boolean(currentUser),
     isChecked: () => authChecked,
@@ -308,6 +507,19 @@
     getPendingInviteCode: () => pendingInviteCode,
     setActiveInvitation: (inv) => { activeInvitation = inv || null; },
     getActiveInvitation: () => activeInvitation,
+    setActiveAttempt: (att) => { activeAttempt = att || null; },
+    getActiveAttempt: () => activeAttempt,
+    setViewingAttemptId: (id) => {
+      viewingAttemptId = id ? String(id) : null;
+      if (!viewingAttemptId || (viewingAttemptData && viewingAttemptData.attempt && viewingAttemptData.attempt.id !== viewingAttemptId)) {
+        viewingAttemptData = null;
+      }
+    },
+    getViewingAttemptId: () => viewingAttemptId,
+    setViewingAttemptData: (d) => { viewingAttemptData = d || null; },
+    getViewingAttemptData: () => viewingAttemptData,
+    setLastSubmissionInfo: (info) => { lastSubmissionInfo = info || null; },
+    getLastSubmissionInfo: () => lastSubmissionInfo,
     setRegDraft: (d) => { regDraft = d ? { ...d } : null; },
     getRegDraft: () => regDraft
   };

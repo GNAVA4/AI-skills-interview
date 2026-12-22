@@ -193,25 +193,226 @@
   }
 
   // =========================================================================
-  // 4.5 Сравнение кандидатов (65:8652)
+  // 4.5 Сравнение кандидатов (65:8652) — Live DB Dynamic Axes & Task Filter
   // =========================================================================
+  function buildComparisonRadarSvg(axes, selectedCandidates, colors) {
+    if (!axes.length || axes.length < 3) {
+      return `<div style="padding:24px;text-align:center;color:var(--t-text-muted);font-size:13px;">Для радара нужно минимум 3 метрики оценки.</div>`;
+    }
+    const W = 440, H = 290, cx = 220, cy = 148, maxR = 92;
+    const N = axes.length;
+    const pt = (idx, ratio) => {
+      const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / N;
+      return [cx + Math.cos(ang) * maxR * ratio, cy + Math.sin(ang) * maxR * ratio];
+    };
+    const rings = [1, 2, 3, 4, 5].map((r) => {
+      const pts = axes.map((_, i) => pt(i, r / 5).map((n) => n.toFixed(1)).join(",")).join(" ");
+      return `<polygon points="${pts}" fill="none" stroke="var(--t-border-default)" stroke-width="1" opacity="${r === 5 ? "0.9" : "0.45"}"/>`;
+    }).join("");
+    const spokes = axes.map((ax, i) => {
+      const [x2, y2] = pt(i, 1);
+      const [lx, ly] = pt(i, 1.24);
+      const anchor = Math.abs(lx - cx) < 16 ? "middle" : (lx > cx ? "start" : "end");
+      const shortName = ax.name.length > 18 ? ax.name.slice(0, 17) + "…" : ax.name;
+      return `
+        <line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--t-border-default)" stroke-width="1" opacity="0.5"/>
+        <text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="${anchor}" fill="var(--t-text-muted)" font-size="11" font-family="IBM Plex Sans, sans-serif">${esc(shortName)}</text>
+      `;
+    }).join("");
+    const polys = selectedCandidates.map((c, cIdx) => {
+      const col = colors[cIdx % colors.length];
+      const vals = c.axesValues || [];
+      const pts = axes.map((_, i) => pt(i, Math.max(0, Math.min(5, Number(vals[i] || 0))) / 5).map((n) => n.toFixed(1)).join(",")).join(" ");
+      return `<polygon points="${pts}" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="2.2"/>`;
+    }).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:460px;height:auto;display:block;margin:0 auto;">${rings}${spokes}${polys}</svg>`;
+  }
+
   function renderComparison({ navigateTo }) {
+    const authApi = window.__APP_AUTH__;
+    if (!authApi || !authApi.isHttp || !authApi.getComparison) {
+      const root = dash().makeDashboardShell({
+        activeNav: "candidates",
+        backTo: "1:4154",
+        crumbs: [{ label: "Найм" }, { label: "Кандидаты", go: "1:4154" }, { label: "Сравнение" }],
+        navigateTo,
+        bodyHtml: `
+          <div class="ns-engine-page">
+            <div data-nm="Содержимое" class="report-flow-content" style="display:flex;flex-direction:column;gap:20px;width:100%;">
+              <div data-nm="Заголовок"></div>
+              <div data-nm="Сравнение"></div>
+            </div>
+          </div>
+        `
+      });
+      if (enh().mountComparison) enh().mountComparison(root);
+      return root;
+    }
+
+    const PALETTE = ["#1b6c80", "#d97706", "#7c3aed", "#059669", "#dc2626"];
+    let selectedTaskId = "";
+    let data = { availableTasks: [], axes: [], candidates: [] };
+    let selectedIds = new Set();
+    let loading = true;
+
     const root = dash().makeDashboardShell({
       activeNav: "candidates",
       backTo: "1:4154",
       crumbs: [{ label: "Найм" }, { label: "Кандидаты", go: "1:4154" }, { label: "Сравнение" }],
       navigateTo,
       bodyHtml: `
-        <div class="ns-engine-page">
-          <div data-nm="Содержимое" class="report-flow-content" style="display:flex;flex-direction:column;gap:20px;width:100%;">
-            <div data-nm="Заголовок"></div>
-            <div data-nm="Сравнение"></div>
+        <div class="ns-page">
+          <div class="ns-page-head">
+            <div>
+              <h1 class="ns-page-title">Сравнение кандидатов</h1>
+              <p id="ns-cmp-sub" class="ns-page-sub">Динамическое сравнение по реальным метрикам выбранной задачи</p>
+            </div>
+            <div class="ns-head-actions">
+              <select id="ns-cmp-task" class="ns-select" aria-label="Задача для сравнения">
+                <option value="">Загрузка задач…</option>
+              </select>
+            </div>
           </div>
+          <div id="ns-cmp-body"><div class="ns-card" style="padding:32px;text-align:center;color:var(--t-text-muted);">Загрузка оценок из базы…</div></div>
         </div>
       `
     });
 
-    if (enh().mountComparison) enh().mountComparison(root);
+    const taskSel = root.querySelector("#ns-cmp-task");
+    const bodyEl = root.querySelector("#ns-cmp-body");
+    const subEl = root.querySelector("#ns-cmp-sub");
+
+    function draw() {
+      const tasks = data.availableTasks || [];
+      if (tasks.length) {
+        taskSel.innerHTML = tasks.map((t) =>
+          `<option value="${esc(t.id)}" ${t.id === data.selectedTaskId ? "selected" : ""}>${esc(t.title)} (${t.count})</option>`
+        ).join("");
+        taskSel.style.display = "";
+      } else {
+        taskSel.innerHTML = `<option value="">Нет оценённых задач</option>`;
+      }
+
+      if (loading) {
+        bodyEl.innerHTML = `<div class="ns-card" style="padding:32px;text-align:center;color:var(--t-text-muted);">Загрузка оценок…</div>`;
+        return;
+      }
+
+      const cands = data.candidates || [];
+      const axes = data.axes || [];
+      if (!cands.length) {
+        subEl.textContent = "Пока нет оценённых попыток кандидатов в вашей команде.";
+        bodyEl.innerHTML = `
+          <div class="ns-card" style="padding:36px;text-align:center;color:var(--t-text-muted);">
+            Как только кандидаты сдадут задачи, здесь появится сравнение по всем метрикам выбранной задачи.
+            <div style="margin-top:16px;"><button type="button" class="ns-btn ns-btn-primary" data-go="1:4348">Пригласить кандидата</button></div>
+          </div>
+        `;
+        bodyEl.querySelector("[data-go]")?.addEventListener("click", () => navigateTo("1:4348"));
+        return;
+      }
+
+      const picked = cands.filter((c) => selectedIds.has(c.attemptId));
+      subEl.textContent = `${data.selectedTaskTitle || data.selectedTaskId} · ${cands.length} ${cands.length === 1 ? "кандидат" : cands.length < 5 ? "кандидата" : "кандидатов"} · ${axes.length} метрик`;
+
+      const chipsHtml = cands.map((c, idx) => {
+        const isSel = selectedIds.has(c.attemptId);
+        const col = PALETTE[idx % PALETTE.length];
+        return `
+          <button type="button" data-cmp-pick="${esc(c.attemptId)}" class="ns-btn ${isSel ? "ns-btn-primary" : "ns-btn-outline"}" style="height:34px;padding:0 12px;font-size:13px;${isSel ? `background:${col};border-color:${col};color:#fff;` : ""}">
+            ${esc(c.fullName)} · ${c.score}
+          </button>
+        `;
+      }).join("");
+
+      const statusLabel = (s) => s === "accepted_hire" ? "Принят" : s === "rejected" ? "Отклонён" : "Ждёт решения";
+
+      const tableRows = cands.map((c, idx) => {
+        const col = PALETTE[idx % PALETTE.length];
+        return `
+          <tr style="border-bottom:1px solid var(--t-border-rule);">
+            <td style="padding:12px 10px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="width:10px;height:10px;border-radius:999px;background:${col};flex-shrink:0;"></span>
+                <div>
+                  <div style="font-weight:600;font-size:13.5px;">${esc(c.fullName)}</div>
+                  <div style="font-size:12px;color:var(--t-text-faint);">${esc(c.candidateCode)} · ${esc(statusLabel(c.invitationStatus))}</div>
+                </div>
+              </div>
+            </td>
+            <td style="padding:12px 10px;font-weight:700;font-variant-numeric:tabular-nums;">${c.score}</td>
+            <td style="padding:12px 10px;font-size:13px;color:var(--t-text-muted);font-variant-numeric:tabular-nums;">${c.testsPassed}/${c.testsTotal}</td>
+            ${axes.map((ax) => {
+              const v = c.scoresByMetric ? c.scoresByMetric[ax.name] : null;
+              return `<td style="padding:12px 8px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums;${v != null && v <= 2 ? "color:var(--t-status-negative);font-weight:600;" : ""}">${v != null ? `${v}/5` : "—"}</td>`;
+            }).join("")}
+            <td style="padding:12px 10px;text-align:right;">
+              <button type="button" class="ns-link-action" data-cmp-open="${esc(c.attemptId)}">Отчёт →</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+      bodyEl.innerHTML = `
+        <div class="ns-card" style="margin-bottom:18px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <strong style="font-size:15.5px;">Выберите кандидатов для наложения на радар (до 5)</strong>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">${chipsHtml}</div>
+          </div>
+          ${buildComparisonRadarSvg(axes, picked.length ? picked : cands.slice(0, 3), PALETTE)}
+        </div>
+
+        <div class="ns-card" style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;min-width:640px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--t-border-default);text-align:left;font-size:12px;color:var(--t-text-faint);">
+                <th style="padding:8px 10px;">Кандидат</th>
+                <th style="padding:8px 10px;">Итог</th>
+                <th style="padding:8px 10px;">Тесты</th>
+                ${axes.map((ax) => `<th style="padding:8px;text-align:center;">${esc(ax.name)}<div style="font-weight:400;">${ax.weight}%</div></th>`).join("")}
+                <th style="padding:8px 10px;"></th>
+              </tr>
+            </thead>
+            <tbody>${tableRows}</tbody>
+          </table>
+        </div>
+      `;
+
+      bodyEl.querySelectorAll("[data-cmp-pick]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.cmpPick;
+          if (selectedIds.has(id)) {
+            if (selectedIds.size > 1) selectedIds.delete(id);
+          } else if (selectedIds.size < 5) {
+            selectedIds.add(id);
+          }
+          draw();
+        });
+      });
+
+      bodyEl.querySelectorAll("[data-cmp-open]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (authApi.setViewingAttemptId) authApi.setViewingAttemptId(btn.dataset.cmpOpen);
+          navigateTo("1:4757");
+        });
+      });
+    }
+
+    async function load(tid) {
+      loading = true;
+      draw();
+      const res = await authApi.getComparison({ taskId: tid || undefined });
+      loading = false;
+      if (res.ok) {
+        data = res;
+        selectedTaskId = res.selectedTaskId || "";
+        selectedIds = new Set((res.candidates || []).slice(0, 3).map((c) => c.attemptId));
+      }
+      draw();
+    }
+
+    taskSel.addEventListener("change", () => load(taskSel.value));
+    load("");
     return root;
   }
 
@@ -219,10 +420,99 @@
   // 2.4 Разбор попытки & 4.3 Отчёт по кандидату
   // (1:2542, 99:15900, 99:14307, 99:16164, 1:4757, 65:10840, 25:3577, 25:3851)
   // =========================================================================
+  function fmtReportDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 10);
+    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+  }
+
+  function buildRealPathConfig(dbData) {
+    const att = (dbData && dbData.attempt) || {};
+    const msgs = Array.isArray(dbData && dbData.messages) ? dbData.messages : [];
+    const logs = Array.isArray(dbData && dbData.blob && dbData.blob.log) ? dbData.blob.log : [];
+    const steps = [];
+    if (logs.length) {
+      logs.slice(0, 14).forEach((l) => {
+        steps.push({
+          t: l.time || "—",
+          ok: !String(l.text || "").toLowerCase().includes("failed"),
+          title: l.tag ? `${l.tag}: ${l.text || ""}` : (l.text || "Событие")
+        });
+      });
+    } else if (msgs.length) {
+      msgs.slice(0, 12).forEach((m, idx) => {
+        steps.push({
+          t: m.time || `#${idx + 1}`,
+          ok: true,
+          title: m.role === "user"
+            ? `Запрос к ИИ: ${String(m.text || "").slice(0, 90)}${String(m.text || "").length > 90 ? "…" : ""}`
+            : `Ответ ИИ${m.code ? " (предложен код)" : ""}`
+        });
+      });
+    }
+    if (!steps.length) {
+      steps.push({
+        t: fmtReportDate(att.submittedAt || att.createdAt) || "—",
+        ok: att.testsTotal ? att.testsPassed === att.testsTotal : true,
+        title: att.testsTotal
+          ? `Сдано: ${att.testsPassed ?? 0} из ${att.testsTotal} тестов · запусков: ${att.testRunsUsed ?? 0}`
+          : "Попытка зафиксирована и оценена сервером"
+      });
+    }
+    return {
+      sub: `${steps.length} ${steps.length === 1 ? "шаг" : steps.length < 5 ? "шага" : "шагов"} · реальная история из БД`,
+      steps
+    };
+  }
+
   function renderReport({ screenId, navigateTo }) {
     const is43 = screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851";
     const isCodeTab = screenId === "99:14307" || screenId === "99:16164";
     const effId = isCodeTab ? "1:2542" : screenId;
+    const authApi = window.__APP_AUTH__;
+    const targetAttId = authApi && authApi.getViewingAttemptId ? authApi.getViewingAttemptId() : null;
+    const cachedData = authApi && authApi.getViewingAttemptData ? authApi.getViewingAttemptData() : null;
+    const hasFreshDbData = Boolean(
+      targetAttId && cachedData && cachedData.attempt && cachedData.attempt.id === targetAttId
+    );
+
+    if (targetAttId && !hasFreshDbData && authApi && authApi.isHttp && authApi.getAttemptDetail) {
+      const loadingRoot = dash().makeDashboardShell({
+        activeNav: is43 ? "candidates" : "results",
+        backTo: is43 ? "1:4154" : "1:1992",
+        crumbs: is43
+          ? [{ label: "Найм" }, { label: "Кандидаты", go: "1:4154" }, { label: "Загрузка отчёта…" }]
+          : [{ label: "Практика" }, { label: "Результаты", go: "1:1992" }, { label: "Разбор попытки" }],
+        navigateTo,
+        bodyHtml: `<div class="ns-engine-page"><div class="ns-card" style="padding:36px;text-align:center;color:var(--t-text-muted);">Загружаем реальный отчёт из базы данных…</div></div>`
+      });
+      authApi.getAttemptDetail(targetAttId).then((res) => {
+        if (!document.contains(loadingRoot)) return;
+        if (!res.ok) {
+          const card = loadingRoot.querySelector(".ns-card");
+          if (card) card.textContent = res.error || "Не удалось загрузить отчёт.";
+          return;
+        }
+        if (authApi.setViewingAttemptData) authApi.setViewingAttemptData(res);
+        const built = buildReportDom({ screenId, navigateTo, is43, isCodeTab, effId, dbData: res });
+        loadingRoot.replaceWith(built);
+      });
+      return loadingRoot;
+    }
+
+    return buildReportDom({
+      screenId,
+      navigateTo,
+      is43,
+      isCodeTab,
+      effId,
+      dbData: hasFreshDbData ? cachedData : null
+    });
+  }
+
+  function buildReportDom({ screenId, navigateTo, is43, isCodeTab, effId, dbData }) {
+    const authApi = window.__APP_AUTH__;
     const report = (enh().getEffectiveReport && enh().getEffectiveReport(effId)) || {
       title: "Разбор попытки",
       axes: []
@@ -235,11 +525,58 @@
       "25:3577": { name: "Денис Ларин", sub: "Выгрузка отчёта в CSV · аналитика, мидл · сдано 14 октября", pct: "Лучше, чем 91% из 312 кандидатов, решавших эту задачу на платформе →" },
       "25:3851": { name: "Полина Орлова", sub: "Тест-кейсы для формы регистрации · QA, мидл · сдано 12 октября", pct: "Лучше, чем 76% из 265 кандидатов, решавших эту задачу на платформе →" }
     };
-    const cm = candMetaMap[screenId] || {
-      name: "Разбор попытки",
-      sub: (st.wsTaskMeta && st.wsTaskMeta.title) || "Сервис заказов: дедупликация",
-      pct: "Лучше, чем 64% из 3 572 решивших →"
-    };
+
+    let cm;
+    if (dbData && dbData.attempt) {
+      const att = dbData.attempt;
+      const cand = dbData.candidate;
+      const inv = dbData.invitation;
+      const tMeta = dbData.taskMeta || {};
+      const dateStr = fmtReportDate(att.submittedAt || att.createdAt);
+      if (is43 && cand) {
+        const subParts = [
+          tMeta.title || att.taskTitle || att.taskId,
+          cand.candidateCode,
+          (inv && inv.vacancy) || cand.primaryVacancy || cand.track,
+          dateStr ? `сдано ${dateStr}` : ""
+        ].filter(Boolean);
+        cm = {
+          name: cand.fullName,
+          sub: subParts.join(" · "),
+          pct: `Итог: ${att.score ?? report.score ?? 0}/100 · тесты ${att.testsPassed ?? 0}/${att.testsTotal ?? 0} · распределение →`
+        };
+      } else {
+        const subParts = [
+          tMeta.title || att.taskTitle || att.taskId,
+          att.mode === "interview" ? "собеседование" : "тренировка",
+          dateStr ? `сдано ${dateStr}` : ""
+        ].filter(Boolean);
+        cm = {
+          name: "Разбор попытки",
+          sub: subParts.join(" · "),
+          pct: `Итог: ${att.score ?? report.score ?? 0}/100 · тесты ${att.testsPassed ?? 0}/${att.testsTotal ?? 0} · распределение →`
+        };
+      }
+    } else {
+      cm = candMetaMap[screenId] || {
+        name: "Разбор попытки",
+        sub: (st.wsTaskMeta && st.wsTaskMeta.title) || "Сервис заказов: дедупликация",
+        pct: "Лучше, чем 64% из 3 572 решивших →"
+      };
+    }
+
+    const siblings = (is43 && dbData && Array.isArray(dbData.siblingAttempts)) ? dbData.siblingAttempts : [];
+    const siblingSwitcherHtml = siblings.length > 1 ? `
+      <div class="ns-card-raised" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;">
+        <span style="font-size:12.5px;font-weight:600;color:var(--t-text-muted);">Задачи кандидата (${siblings.length}):</span>
+        ${siblings.map((s) => {
+          const canOpen = Boolean(s.attemptId && (s.attemptStatus === "graded" || s.score != null));
+          const active = Boolean(s.isCurrent);
+          const badge = s.score != null ? ` · ${s.score}` : (s.invitationStatus === "solving" ? " · решает" : " · не начал");
+          return `<button type="button" class="ns-btn ${active ? "ns-btn-primary" : "ns-btn-outline"}" style="height:32px;padding:0 12px;font-size:12.5px;" ${canOpen && !active ? `data-sib-att="${esc(s.attemptId)}"` : "disabled"}>${esc(s.taskTitle)}${esc(badge)}</button>`;
+        }).join("")}
+      </div>
+    ` : "";
 
     const axesRowsHtml = (report.axes || []).map((ax) => `
       <div data-nm="Навык / ${esc(ax.name)}" style="padding:12px 0;border-bottom:1px solid var(--t-border-rule);">
@@ -290,17 +627,19 @@
         callout: { kind: "info", time: "5 мин", title: "Сверка с условием", text: "Сравнила ответ ИИ с условием и заметила, что он не сохраняет порядок заказов. Попросила исправить до вставки. Тесты при этом запустила только в конце." }
       }
     };
-    const pCfg = pathConfigByScreen[screenId === "65:10840" ? "1:4757" : screenId] || {
-      sub: "6 шагов · 1 отличие от эталона",
-      steps: [
-        { t: "2 мин", ok: true, title: "Запрос к ИИ" },
-        { t: "6 мин", ok: false, title: "Вставили код без проверки", desc: "По эталону здесь сначала проверка ответа: запуск тестов или пример руками." },
-        { t: "8 мин", ok: true, title: "Запуск тестов: 14 из 22" },
-        { t: "11 мин", ok: true, title: "Уточнили запрос по причине падения" },
-        { t: "15 мин", ok: true, title: "Ручная проверка на примере" },
-        { t: "19 мин", ok: true, title: "Тесты 22 из 22, сдача" }
-      ]
-    };
+    const pCfg = dbData
+      ? buildRealPathConfig(dbData)
+      : (pathConfigByScreen[screenId === "65:10840" ? "1:4757" : screenId] || {
+          sub: "6 шагов · 1 отличие от эталона",
+          steps: [
+            { t: "2 мин", ok: true, title: "Запрос к ИИ" },
+            { t: "6 мин", ok: false, title: "Вставили код без проверки", desc: "По эталону здесь сначала проверка ответа: запуск тестов или пример руками." },
+            { t: "8 мин", ok: true, title: "Запуск тестов: 14 из 22" },
+            { t: "11 мин", ok: true, title: "Уточнили запрос по причине падения" },
+            { t: "15 мин", ok: true, title: "Ручная проверка на примере" },
+            { t: "19 мин", ok: true, title: "Тесты 22 из 22, сдача" }
+          ]
+        });
     const timelineHtml = is43 && pCfg.candDots ? `
       <div class="ns-tl-wrap">
         <div class="ns-tl-row">
@@ -330,24 +669,78 @@
     ` : "";
 
     const decKey = screenId === "65:10840" ? "1:4757" : screenId;
-    const curDec = (st.candidateDecisions && st.candidateDecisions[decKey]) || "";
+    const isRealDbReport = Boolean(dbData && dbData.attempt);
+    const invInfo = (dbData && dbData.invitation) || null;
+    const evalInfo = (dbData && dbData.evaluation) || null;
+    const isLocked = Boolean(evalInfo && evalInfo.isLocked);
+    const invStatus = invInfo ? invInfo.status : "";
+    const teamRole = (dbData && dbData.teamRole) || "member";
+    const dbComments = (dbData && Array.isArray(dbData.comments)) ? dbData.comments : [];
+    const curDec = isRealDbReport
+      ? (invStatus === "accepted_hire" ? "Принято" : invStatus === "rejected" ? "Отклонено" : "")
+      : ((st.candidateDecisions && st.candidateDecisions[decKey]) || "");
     const savedComments = (st.candidateComments && st.candidateComments[screenId]) || [];
 
+    const badgeClass = invStatus === "accepted_hire" || (!isRealDbReport && curDec)
+      ? "ns-pill-positive"
+      : invStatus === "rejected"
+      ? "ns-pill-negative"
+      : "ns-pill-warning";
+    const badgeLabel = invStatus === "accepted_hire"
+      ? "✓ Принято"
+      : invStatus === "rejected"
+      ? "✕ Отклонено"
+      : (curDec ? `✓ ${curDec}` : "• Ожидает");
+
+    const roleRu = (r) => r === "team_lead" ? "тимлид" : "участник";
+    const commentsHtml = isRealDbReport
+      ? (dbComments.length
+          ? dbComments.map((c) => `
+              <div style="font-size:13px;line-height:1.45;">
+                <div><strong>${esc(c.authorName)}</strong> <span style="color:var(--t-text-faint);font-size:12px;">${esc(roleRu(c.authorRole))} · ${esc(fmtReportDate(c.createdAt) || "только что")}</span></div>
+                <div style="color:var(--t-text-muted);margin-top:2px;">${esc(c.body)}</div>
+              </div>
+            `).join("")
+          : `<div id="ns-comm-empty" style="font-size:13px;color:var(--t-text-faint);">Пока нет комментариев команды.</div>`)
+      : `
+          <div style="font-size:13px;line-height:1.45;">
+            <div><strong>Мария Власова</strong> <span style="color:var(--t-text-faint);font-size:12px;">тимлид · вчера</span></div>
+            <div style="color:var(--t-text-muted);margin-top:2px;">Хорошая работа с итерациями. Стоит обсудить проверку кода до вставки.</div>
+          </div>
+          <div style="font-size:13px;line-height:1.45;">
+            <div><strong>Алексей Волков</strong> <span style="color:var(--t-text-faint);font-size:12px;">нанимающий · сегодня</span></div>
+            <div style="color:var(--t-text-muted);margin-top:2px;">Берём на техническое интервью в четверг.</div>
+          </div>
+          ${savedComments.map((c) => `
+            <div style="font-size:13px;line-height:1.45;">
+              <div><strong>Вы</strong> <span style="color:var(--t-text-faint);font-size:12px;">только что</span></div>
+              <div style="color:var(--t-text-muted);margin-top:2px;">${esc(c)}</div>
+            </div>
+          `).join("")}
+        `;
+
     const asideHtml = is43 ? `
-      <aside class="ns-report-aside">
+      <aside class="ns-report-aside" ${isRealDbReport ? 'data-db-sidebar="1"' : ""}>
         <div class="ns-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;">
             <strong style="font-size:15.5px;">Ваше решение</strong>
-            <span id="ns-dec-badge" class="ns-pill ${curDec ? "ns-pill-positive" : "ns-pill-warning"}">
-              ${curDec ? `✓ ${esc(curDec)}` : "• Ожидает"}
-            </span>
+            <span id="ns-dec-badge" class="ns-pill ${badgeClass}">${esc(badgeLabel)}</span>
           </div>
-          <label class="ns-check-row" style="margin-bottom:14px;">
-            <input type="checkbox" id="ns-dec-reviewed" checked />
-            <span>Путь и разбор по навыкам просмотрены</span>
-          </label>
-          <button type="button" id="ns-dec-accept" class="ns-btn ns-btn-primary ns-btn-block">Принять оценку</button>
-          <button type="button" id="ns-dec-change" class="ns-btn ns-btn-block" style="margin-top:8px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);color:var(--t-text-primary);">Изменить оценку</button>
+          ${isLocked ? `
+            <p style="margin:0 0 12px;font-size:13px;color:var(--t-text-muted);line-height:1.45;">
+              Оценка зафиксирована решением команды${invInfo && invInfo.decisionNote ? `: «${esc(invInfo.decisionNote)}»` : "."}
+            </p>
+            ${teamRole === "team_lead" ? `<button type="button" id="ns-dec-reopen" class="ns-btn ns-btn-outline ns-btn-block" style="margin-bottom:8px;">Снять блокировку (тимлид)</button>` : ""}
+          ` : `
+            <label class="ns-check-row" style="margin-bottom:12px;">
+              <input type="checkbox" id="ns-dec-reviewed" checked />
+              <span>Путь и разбор по навыкам просмотрены</span>
+            </label>
+            <input id="ns-dec-note" class="ns-input" style="height:36px;font-size:13px;margin-bottom:10px;" placeholder="Заметка к решению (необязательно)" value="${esc((invInfo && invInfo.decisionNote) || "")}" />
+            <button type="button" id="ns-dec-accept" class="ns-btn ns-btn-primary ns-btn-block">Принять оценку</button>
+            <button type="button" id="ns-dec-reject" class="ns-btn ns-btn-outline ns-btn-block" style="margin-top:8px;color:var(--t-status-negative, #c4242a);">Отклонить кандидата</button>
+            <button type="button" id="ns-dec-change" class="ns-btn ns-btn-block" style="margin-top:8px;border:1px solid var(--t-border-default);background:var(--t-bg-raised);color:var(--t-text-primary);">Изменить оценку</button>
+          `}
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--t-border-rule);">
             <button type="button" class="ns-link-back" style="margin-bottom:0;color:var(--t-text-primary);" data-go="65:8652">
               ${dash().ICONS.compare}<span>Сравнить с другими</span>
@@ -358,26 +751,13 @@
         <div class="ns-card">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
             <strong style="font-size:15.5px;">Комментарии</strong>
-            <span id="ns-comm-cnt" style="font-size:12.5px;color:var(--t-text-faint);">${2 + savedComments.length}</span>
+            <span id="ns-comm-cnt" style="font-size:12.5px;color:var(--t-text-faint);">${isRealDbReport ? dbComments.length : (2 + savedComments.length)}</span>
           </div>
           <div id="ns-comm-list" style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
-            <div style="font-size:13px;line-height:1.45;">
-              <div><strong>Мария Власова</strong> <span style="color:var(--t-text-faint);font-size:12px;">тимлид · вчера</span></div>
-              <div style="color:var(--t-text-muted);margin-top:2px;">Хорошая работа с итерациями. Стоит обсудить проверку кода до вставки.</div>
-            </div>
-            <div style="font-size:13px;line-height:1.45;">
-              <div><strong>Алексей Волков</strong> <span style="color:var(--t-text-faint);font-size:12px;">нанимающий · сегодня</span></div>
-              <div style="color:var(--t-text-muted);margin-top:2px;">Берём на техническое интервью в четверг.</div>
-            </div>
-            ${savedComments.map((c) => `
-              <div style="font-size:13px;line-height:1.45;">
-                <div><strong>Вы</strong> <span style="color:var(--t-text-faint);font-size:12px;">только что</span></div>
-                <div style="color:var(--t-text-muted);margin-top:2px;">${esc(c)}</div>
-              </div>
-            `).join("")}
+            ${commentsHtml}
           </div>
           <div style="display:flex;gap:6px;">
-            <input id="ns-comm-inp" class="ns-input" style="height:36px;font-size:13px;" placeholder="Добавить заметку..." />
+            <input id="ns-comm-inp" class="ns-input" style="height:36px;font-size:13px;" placeholder="Добавить заметку команды..." />
             <button type="button" id="ns-comm-add" class="ns-btn ns-btn-outline" style="height:36px;padding:0 12px;font-size:13px;">+</button>
           </div>
         </div>
@@ -402,6 +782,8 @@
               </div>
               ${!is43 ? `<div class="ns-head-actions"><button type="button" data-nm="Кнопка / Решить заново" class="ns-btn ns-btn-outline">Решить заново</button></div>` : ""}
             </div>
+
+            ${siblingSwitcherHtml}
 
             <div class="ns-utabs" data-nm="Вкладки" style="margin-bottom:0;">
               <button type="button" class="ns-utab ${!isCodeTab ? "active" : ""}" data-nm="Вкладка / Разбор">Разбор</button>
@@ -467,38 +849,105 @@
       `
     });
 
+    // 1:N Candidate Task Switcher bindings
+    root.querySelectorAll("[data-sib-att]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextId = btn.dataset.sibAtt;
+        if (nextId && authApi && authApi.setViewingAttemptId) {
+          authApi.setViewingAttemptId(nextId);
+          navigateTo(screenId);
+        }
+      });
+    });
+
     // Distribution modal link
     root.querySelector("#ns-rep-dist").addEventListener("click", () => {
       if (enh().openOverlay) enh().openOverlay("114:12673");
     });
 
-    // 4.3 Decision & Comments interactive bindings
+    // 4.3 Decision & Comments interactive bindings (real DB-backed when viewing a DB attempt!)
     if (is43) {
       const accBtn = root.querySelector("#ns-dec-accept");
+      const rejBtn = root.querySelector("#ns-dec-reject");
+      const reopenBtn = root.querySelector("#ns-dec-reopen");
       const chgBtn = root.querySelector("#ns-dec-change");
       const badge = root.querySelector("#ns-dec-badge");
-      if (accBtn) {
-        accBtn.addEventListener("click", () => {
+      const revCb = root.querySelector("#ns-dec-reviewed");
+      const noteInp = root.querySelector("#ns-dec-note");
+
+      async function applyDecision(decisionType) {
+        if (!isRealDbReport || !invInfo || !authApi || !authApi.submitDecision) {
           const s = (enh().getState && enh().getState()) || {};
           s.candidateDecisions = s.candidateDecisions || {};
-          s.candidateDecisions[decKey] = "Принято";
+          s.candidateDecisions[decKey] = decisionType === "rejected" ? "Отклонено" : "Принято";
           if (enh().persistState) enh().persistState();
           if (badge) { badge.className = "ns-pill ns-pill-positive"; badge.textContent = "✓ Принято"; }
           if (enh().showToast) enh().showToast("Оценка кандидата принята");
+          return;
+        }
+        if (decisionType !== "reopen" && revCb && !revCb.checked) {
+          if (enh().showToast) enh().showToast("Подтвердите, что путь решения и разбор просмотрены");
+          return;
+        }
+        const res = await authApi.submitDecision(invInfo.id, {
+          decision: decisionType,
+          reviewedBeforeDecision: revCb ? revCb.checked : true,
+          note: noteInp ? noteInp.value.trim() : ""
         });
+        if (!res.ok) {
+          if (enh().showToast) enh().showToast(res.error || "Не удалось сохранить решение");
+          return;
+        }
+        if (enh().showToast) {
+          enh().showToast(
+            decisionType === "accepted_hire" ? "✓ Оценка принята и зафиксирована"
+            : decisionType === "rejected" ? "Решение «Отклонён» зафиксировано"
+            : "Блокировка снята — оценка открыта для правки"
+          );
+        }
+        if (authApi.setViewingAttemptData) authApi.setViewingAttemptData(null);
+        navigateTo(screenId);
       }
+
+      if (accBtn) accBtn.addEventListener("click", () => applyDecision("accepted_hire"));
+      if (rejBtn) rejBtn.addEventListener("click", () => applyDecision("rejected"));
+      if (reopenBtn) reopenBtn.addEventListener("click", () => applyDecision("reopen"));
       if (chgBtn) {
         chgBtn.addEventListener("click", () => {
           if (enh().openReportMetricsModal) enh().openReportMetricsModal("manual");
           else if (enh().openOverlay) enh().openOverlay("114:12554");
         });
       }
+
       const addComm = root.querySelector("#ns-comm-add");
       const inpComm = root.querySelector("#ns-comm-inp");
       if (addComm && inpComm) {
-        addComm.addEventListener("click", () => {
+        const submitComment = async () => {
           const txt = inpComm.value.trim();
           if (!txt) return;
+          if (isRealDbReport && authApi && authApi.addAttemptComment) {
+            addComm.disabled = true;
+            const res = await authApi.addAttemptComment(dbData.attempt.id, txt);
+            addComm.disabled = false;
+            if (!res.ok) {
+              if (enh().showToast) enh().showToast(res.error || "Ошибка сохранения комментария");
+              return;
+            }
+            const c = res.comment;
+            dbData.comments = dbData.comments || [];
+            dbData.comments.push(c);
+            const emptyEl = root.querySelector("#ns-comm-empty");
+            if (emptyEl) emptyEl.remove();
+            const row = document.createElement("div");
+            row.style.cssText = "font-size:13px;line-height:1.45;";
+            row.innerHTML = `<div><strong>${esc(c.authorName)}</strong> <span style="color:var(--t-text-faint);font-size:12px;">${esc(roleRu(c.authorRole))} · только что</span></div><div style="color:var(--t-text-muted);margin-top:2px;">${esc(c.body)}</div>`;
+            root.querySelector("#ns-comm-list").appendChild(row);
+            inpComm.value = "";
+            const cnt = root.querySelector("#ns-comm-cnt");
+            if (cnt) cnt.textContent = String(dbData.comments.length);
+            if (enh().showToast) enh().showToast("Комментарий сохранён в базе");
+            return;
+          }
           const s = (enh().getState && enh().getState()) || {};
           s.candidateComments = s.candidateComments || {};
           s.candidateComments[screenId] = s.candidateComments[screenId] || [];
@@ -512,17 +961,27 @@
           const cnt = root.querySelector("#ns-comm-cnt");
           if (cnt) cnt.textContent = String(2 + s.candidateComments[screenId].length);
           if (enh().showToast) enh().showToast("Комментарий добавлен");
+        };
+        addComm.addEventListener("click", submitComment);
+        inpComm.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); submitComment(); }
         });
       }
     }
 
-    // Bind "Настроить метрики (ИИ)" on both 2.4 and 4.3 reports
+    // Bind "Настроить метрики (ИИ)" on both 2.4 and 4.3 reports (hide if locked)
     const editMetricsBtn = root.querySelector("#ns-rep-edit-metrics");
     if (editMetricsBtn) {
-      editMetricsBtn.addEventListener("click", () => {
-        if (enh().openReportMetricsModal) enh().openReportMetricsModal("metrics");
-        else if (enh().openOverlay) enh().openOverlay("114:12554");
-      });
+      if (isLocked) {
+        editMetricsBtn.disabled = true;
+        editMetricsBtn.title = "Оценка зафиксирована принятым решением команды";
+        editMetricsBtn.style.opacity = "0.5";
+      } else {
+        editMetricsBtn.addEventListener("click", () => {
+          if (enh().openReportMetricsModal) enh().openReportMetricsModal("metrics");
+          else if (enh().openOverlay) enh().openOverlay("114:12554");
+        });
+      }
     }
 
     if (enh().mountReport) enh().mountReport(root, screenId);

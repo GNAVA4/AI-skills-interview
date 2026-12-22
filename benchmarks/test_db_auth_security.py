@@ -205,6 +205,8 @@ class TestTursoHranaHttpAdapter(unittest.TestCase):
 class TestStage1HttpEndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._prev_llm_provider = os.environ.get("LLM_PROVIDER")
+        os.environ["LLM_PROVIDER"] = "stub"
         os.environ["PLATFORM_INVITE_CODE"] = "SECRET-PLATFORM-2026"
         os.environ["DEMO_ADMIN_EMAIL"] = "demo@admin.test"
         os.environ["DEMO_ADMIN_PASSWORD"] = "DemoPass123!"
@@ -228,6 +230,10 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         set_db(None)
+        if cls._prev_llm_provider is None:
+            os.environ.pop("LLM_PROVIDER", None)
+        else:
+            os.environ["LLM_PROVIDER"] = cls._prev_llm_provider
 
     def _req(self, method: str, path: str, body: dict | None = None, cookie: str = "", ip_header: str = ""):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -536,6 +542,358 @@ class TestStage1HttpEndToEnd(unittest.TestCase):
         st, rem, _ = self._req("POST", f"/api/invitations/{inv1['invitation']['id']}/remind", {}, cookie=olga_cookie)
         self.assertEqual(st, 200)
         self.assertEqual(rem["reminderCount"], 1)
+
+    def test_07_stage3_cross_account_interview_integrity_and_reports(self):
+        # Olga invites a fresh candidate Ivan to orders_dedupe (testRunLimit=2) AND data_cleaning (1:N!)
+        st, _, olga_cookie = self._req("POST", "/api/auth/login", {
+            "email": "olga@test.ru",
+            "password": "NewPassword456!",
+        }, ip_header="10.0.0.30")
+        self.assertEqual(st, 200)
+
+        st, inv1, _ = self._req("POST", "/api/invitations", {
+            "candidateName": "Иван Кроссаккаунт",
+            "candidateEmail": "ivan.stage3@test.ru",
+            "taskId": "orders_dedupe",
+            "vacancy": "Backend Middle",
+            "timeLimitMin": 120,
+            "testRunLimit": 2,
+            "aiAllowed": True,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        inv1_id = inv1["invitation"]["id"]
+        inv1_code = inv1["invitation"]["code"]
+
+        st, inv2, _ = self._req("POST", "/api/invitations", {
+            "candidateName": "Иван Кроссаккаунт",
+            "candidateEmail": "ivan.stage3@test.ru",
+            "taskId": "data_cleaning",
+            "vacancy": "Backend Middle",
+            "timeLimitMin": 120,
+            "testRunLimit": 5,
+            "aiAllowed": True,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+
+        # Ivan registers directly with interview code inv1_code (no platform code needed!)
+        st, _, ivan_cookie = self._req("POST", "/api/auth/register", {
+            "fullName": "Иван Кроссаккаунт",
+            "email": "ivan.stage3@test.ru",
+            "password": "Password123!",
+            "inviteCode": inv1_code,
+        }, ip_header="10.0.0.31")
+        self.assertEqual(st, 201)
+
+        # Ivan starts interview attempt for inv1 -> server creates attempt + deadlineAt + updates status='solving'
+        st, start1, _ = self._req("POST", "/api/attempts/start", {"invitationId": inv1_id}, cookie=ivan_cookie)
+        self.assertEqual(st, 201)
+        att_id = start1["attempt"]["id"]
+        deadline_1 = start1["attempt"]["deadlineAt"]
+        self.assertEqual(start1["attempt"]["mode"], "interview")
+        self.assertEqual(start1["attempt"]["testRunLimit"], 2)
+        self.assertIsNotNone(deadline_1)
+
+        # Second start resumes same attempt without resetting deadline!
+        st, start_resume, _ = self._req("POST", "/api/attempts/start", {"invitationId": inv1_id}, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(start_resume["resumed"])
+        self.assertEqual(start_resume["attempt"]["id"], att_id)
+        self.assertEqual(start_resume["attempt"]["deadlineAt"], deadline_1)
+
+        # Hints strictly forbidden in interview mode -> 403
+        st, _, _ = self._req("POST", f"/api/attempts/{att_id}/hints", {
+            "hintId": "od_l1", "level": 1, "title": "Hint L1",
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 403)
+
+        # Chat turn recorded server-side into attempt_messages + token counters
+        st, sse_raw, _ = self._req("POST", "/api/ai/chat", {
+            "attemptId": att_id,
+            "taskId": "orders_dedupe",
+            "prompt": "В orders/dedupe.py проверь граничные случаи и обрезку created_at до минуты [:16], сохрани порядок и API",
+            "currentCode": start1["blob"]["currentCode"],
+            "agentMode": "approve",
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertIn("event: done", str(sse_raw))
+        msg_rows = self.db.fetchall("SELECT role FROM attempt_messages WHERE attempt_id = ? ORDER BY seq", (att_id,))
+        self.assertEqual([r["role"] for r in msg_rows], ["user", "ai"])
+
+        # Working code passes tests; server enforces test_run_limit=2!
+        good_code = (
+            'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+            '    seen = set()\n'
+            '    result = []\n'
+            '    for o in orders:\n'
+            '        ts_min = str(o.get("created_at") or "")[:16]\n'
+            '        key = (o["user_id"], o["sku"], ts_min)\n'
+            '        if key not in seen:\n'
+            '            seen.add(key)\n'
+            '            result.append(o)\n'
+            '    return result\n'
+        )
+        st, tr1, _ = self._req("POST", "/api/workspace/run-tests", {
+            "attemptId": att_id, "taskId": "orders_dedupe", "code": good_code,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(tr1["allPassed"])
+        self.assertEqual(tr1["testRunsUsed"], 1)
+
+        st, tr2, _ = self._req("POST", "/api/workspace/run-tests", {
+            "attemptId": att_id, "taskId": "orders_dedupe", "code": good_code,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(tr2["testRunsUsed"], 2)
+
+        # 3rd test run hits server test_run_limit -> 429!
+        st, tr3, _ = self._req("POST", "/api/workspace/run-tests", {
+            "attemptId": att_id, "taskId": "orders_dedupe", "code": good_code,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 429)
+        self.assertTrue(tr3["limitReached"])
+
+        # Autosave draft persists code & telemetry
+        st, dr, _ = self._req("PATCH", f"/api/attempts/{att_id}/draft", {
+            "currentCode": good_code,
+            "verifiedBeforeInsert": True,
+            "manualReviewed": True,
+            "diffsReviewedCount": 2,
+            "editedManually": True,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+
+        # Start comprehension Q&A -> returns task questions AND LOCKS /api/ai/chat with 409!
+        st, comp, _ = self._req("POST", f"/api/attempts/{att_id}/comprehension-start", {
+            "currentCode": good_code,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(comp["chatLocked"])
+        self.assertGreaterEqual(len(comp["questions"]), 1)
+        self.assertNotIn("rubric", comp["questions"][0])
+
+        st, locked_chat, _ = self._req("POST", "/api/ai/chat", {
+            "attemptId": att_id,
+            "prompt": "Помоги ответить на вопрос",
+            "currentCode": good_code,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 409)
+        self.assertIn("заблокирован", locked_chat["error"].lower())
+
+        # Submit interview attempt WITH tampering attempts (runs=99, sessionMode="training", fake empty messages)
+        qa_answers = [
+            {"id": q["id"], "question": q["question"], "answer": "Ключ строится по (user_id, sku, created_at[:16]), поэтому дубли в одной минуте схлопываются, а порядок и первый заказ сохраняются за O(n)."}
+            for q in comp["questions"]
+        ]
+        st, sub, _ = self._req("POST", f"/api/attempts/{att_id}/submit", {
+            "code": good_code,
+            "runs": 99,
+            "sessionMode": "training",
+            "messages": [],
+            "comprehensionAnswers": qa_answers,
+        }, cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(sub["invitationStatus"], "submitted")
+        # Privacy check: team-only score & evaluation are NOT returned to candidate!
+        self.assertNotIn("evaluation", sub)
+        self.assertNotIn("score", sub)
+
+        # Candidate GET /api/attempts/:id after submit is restricted (hides evaluation/comments)
+        st, cand_det, _ = self._req("GET", f"/api/attempts/{att_id}", cookie=ivan_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(cand_det.get("restricted"))
+        self.assertNotIn("evaluation", cand_det)
+        self.assertIsNone(cand_det["attempt"]["score"])
+
+        # Outsider (Pavel) trying to read Ivan's attempt -> 403 IDOR blocked!
+        st, _, pavel_cookie = self._req("POST", "/api/auth/login", {
+            "email": "pavel@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.32")
+        self.assertEqual(st, 200)
+        st, _, _ = self._req("GET", f"/api/attempts/{att_id}", cookie=pavel_cookie)
+        self.assertEqual(st, 403)
+
+        # RECRUITER OLGA opens 4.1 & 4.3 -> sees REAL score, authoritative runs=2 (not 99!), chat transcript, Q&A, AND 1:N siblingAttempts (2 tasks)!
+        st, rep, _ = self._req("GET", f"/api/attempts/{att_id}", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(rep["viewerRole"], "team")
+        self.assertEqual(rep["attempt"]["testRunsUsed"], 2)  # Ignored client tampering runs=99!
+        self.assertEqual(rep["attempt"]["mode"], "interview")  # Ignored client tampering sessionMode="training"!
+        self.assertGreater(rep["evaluation"]["score"], 0)
+        self.assertEqual(len(rep["messages"]), 2)
+        self.assertEqual(len(rep["blob"]["comprehensionAnswers"]), len(comp["questions"]))
+        self.assertEqual(len(rep["siblingAttempts"]), 2)  # 1:N switcher shows BOTH tasks!
+        self.assertGreater(len(rep["metricScores"]), 0)
+
+    def test_08_stage3_training_attempt_hints_and_my_results(self):
+        # Regular user Pavel solves orders_dedupe in training mode with a server-enforced L1 hint
+        st, _, pavel_cookie = self._req("POST", "/api/auth/login", {
+            "email": "pavel@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.35")
+        self.assertEqual(st, 200)
+
+        st, start_t, _ = self._req("POST", "/api/attempts/start", {
+            "taskId": "orders_dedupe",
+            "mode": "training",
+        }, cookie=pavel_cookie)
+        self.assertEqual(st, 201)
+        t_att_id = start_t["attempt"]["id"]
+
+        # Unlock L1 hint with tampered penalty=0 -> server enforces penalty=4!
+        st, hint_res, _ = self._req("POST", f"/api/attempts/{t_att_id}/hints", {
+            "hintId": "od_l1", "level": 1, "title": "Направление", "penalty": 0,
+        }, cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(hint_res["hintPenalty"], 4)
+
+        # Submit training via /api/ai/evaluate with attemptId -> persists evaluation + metric_scores!
+        good_code = (
+            'def deduplicate_orders(orders: list[dict]) -> list[dict]:\n'
+            '    seen = set()\n'
+            '    result = []\n'
+            '    for o in orders:\n'
+            '        key = (o["user_id"], o["sku"], str(o.get("created_at") or "")[:16])\n'
+            '        if key not in seen:\n'
+            '            seen.add(key)\n'
+            '            result.append(o)\n'
+            '    return result\n'
+        )
+        st, ev_res, _ = self._req("POST", "/api/ai/evaluate", {
+            "attemptId": t_att_id,
+            "taskId": "orders_dedupe",
+            "code": good_code,
+            "messages": [{"role": "user", "text": "В orders/dedupe.py обрежь created_at до минуты [:16], сохрани порядок и API"}],
+            "runs": 1,
+            "hintsTaken": [],  # Client tries to hide L1 hint -> server uses DB attempt_hints (penalty=4)!
+        }, cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(ev_res["attemptId"], t_att_id)
+        self.assertEqual(ev_res["hintPenalty"], 4)
+
+        # Check 2.6 & 2.1 GET /api/attempts/mine -> shows solved task + skillAverages from attempt_metric_scores
+        st, mine, _ = self._req("GET", "/api/attempts/mine", cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(mine["taskStatuses"]["orders_dedupe"]["status"], "solved")
+        self.assertGreater(len(mine["skillAverages"]), 0)
+
+        # Check 2.4 GET /api/attempts/:id returns full persisted training report
+        st, det, _ = self._req("GET", f"/api/attempts/{t_att_id}", cookie=pavel_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(det["evaluation"]["hintPenalty"], 4)
+        self.assertEqual(det["attempt"]["score"], ev_res["score"])
+
+    def test_09_stage4_decisions_locking_comments_overrides_and_comparison(self):
+        # Log in as team lead Olga, candidate Ivan, and outsider Pavel
+        st, olga_data, olga_cookie = self._req("POST", "/api/auth/login", {
+            "email": "olga@test.ru",
+            "password": "NewPassword456!",
+        }, ip_header="10.0.0.40")
+        self.assertEqual(st, 200)
+        olga_team_id = olga_data["user"]["activeTeamId"]
+
+        st, _, ivan_cookie = self._req("POST", "/api/auth/login", {
+            "email": "ivan.stage3@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.41")
+        self.assertEqual(st, 200)
+
+        st, _, pavel_cookie = self._req("POST", "/api/auth/login", {
+            "email": "pavel@test.ru",
+            "password": "Password123!",
+        }, ip_header="10.0.0.42")
+        self.assertEqual(st, 200)
+
+        # Locate Ivan's graded attempt from test_07
+        att_row = self.db.fetchone(
+            "SELECT id, invitation_id FROM attempts WHERE team_id = ? AND task_id = 'orders_dedupe' AND status = 'graded' ORDER BY created_at DESC LIMIT 1",
+            (olga_team_id,),
+        )
+        self.assertIsNotNone(att_row)
+        att_id = att_row["id"]
+        inv_id = att_row["invitation_id"]
+
+        # 1. Team-internal comments: Olga posts -> 201; candidate Ivan & outsider Pavel -> 403!
+        st, cm_res, _ = self._req("POST", f"/api/attempts/{att_id}/comments", {
+            "body": "Отличная проверка граничных случаев, зовём на финальное интервью.",
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 201)
+        self.assertEqual(cm_res["comment"]["authorRole"], "team_lead")
+
+        st, _, _ = self._req("GET", f"/api/attempts/{att_id}/comments", cookie=ivan_cookie)
+        self.assertEqual(st, 403)
+        st, _, _ = self._req("POST", f"/api/attempts/{att_id}/comments", {"body": "Подсмотреть"}, cookie=ivan_cookie)
+        self.assertEqual(st, 403)
+        st, _, _ = self._req("GET", f"/api/attempts/{att_id}/comments", cookie=pavel_cookie)
+        self.assertEqual(st, 403)
+
+        # 2. Versioned AI re-evaluation with custom 3-metric rubric -> version 2
+        st, re_res, _ = self._req("POST", f"/api/attempts/{att_id}/re-evaluate", {
+            "codeWeight": 10,
+            "customMetrics": [
+                {"name": "Постановка запроса", "weight": 35},
+                {"name": "Проверка ответа ИИ", "weight": 40},
+                {"name": "Понимание решения", "weight": 25},
+            ],
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(re_res["version"], 2)
+        self.assertEqual(len(re_res["evaluation"]["axes"]), 3)
+
+        # 3. Versioned manual override -> version 3 + updates attempt_metric_scores
+        st, ov_res, _ = self._req("POST", f"/api/attempts/{att_id}/override", {
+            "codeWeight": 10,
+            "reason": "Повысили оценку после детального разбора диалога",
+            "axes": [
+                {"name": "Постановка запроса", "score": 5, "weight": 35},
+                {"name": "Проверка ответа ИИ", "score": 5, "weight": 40},
+                {"name": "Понимание решения", "score": 4, "weight": 25},
+            ],
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(ov_res["version"], 3)
+        overridden_score = ov_res["evaluation"]["score"]
+        self.assertGreaterEqual(overridden_score, 90)
+
+        # 4. Dynamic 4.5 Comparison reflects the updated 3-metric scores & overridden score; outsider blocked (403)
+        st, cmp_res, _ = self._req("GET", "/api/comparison?taskId=orders_dedupe", cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertEqual(cmp_res["selectedTaskId"], "orders_dedupe")
+        self.assertEqual(len(cmp_res["axes"]), 3)
+        self.assertEqual(cmp_res["candidates"][0]["score"], overridden_score)
+        self.assertEqual(cmp_res["candidates"][0]["scoresByMetric"]["Постановка запроса"], 5.0)
+
+        st, _, _ = self._req("GET", f"/api/comparison?teamId={olga_team_id}", cookie=pavel_cookie)
+        self.assertEqual(st, 403)
+
+        # 5. Hiring decision accepted_hire locks evaluation (is_locked=1) -> override/re-eval blocked with 409!
+        st, dec_res, _ = self._req("POST", f"/api/invitations/{inv_id}/decision", {
+            "decision": "accepted_hire",
+            "reviewedBeforeDecision": True,
+            "note": "Берём на финальное техническое интервью",
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertTrue(dec_res["isLocked"])
+        self.assertEqual(dec_res["status"], "accepted_hire")
+        self.assertEqual(dec_res["candidateOverallStatus"], "hired")
+
+        st, _, _ = self._req("POST", f"/api/attempts/{att_id}/override", {
+            "axes": [{"name": "Постановка запроса", "score": 1, "weight": 100}],
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 409)
+
+        st, _, _ = self._req("POST", f"/api/attempts/{att_id}/re-evaluate", {
+            "codeWeight": 5,
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 409)
+
+        # 6. Team lead can reopen decision (unlocks is_locked=0)
+        st, reopen_res, _ = self._req("POST", f"/api/invitations/{inv_id}/decision", {
+            "decision": "reopen",
+        }, cookie=olga_cookie)
+        self.assertEqual(st, 200)
+        self.assertFalse(reopen_res["isLocked"])
+        self.assertEqual(reopen_res["status"], "submitted")
 
 
 if __name__ == "__main__":

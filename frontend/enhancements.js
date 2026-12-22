@@ -136,6 +136,9 @@
       const saved = state.taskSessions[nextId] || null;
       state.wsTaskId = nextId;
       state.wsTaskMeta = null;
+      state.wsAttemptId = null;
+      state.wsDeadlineAt = null;
+      state.wsTestRunLimit = null;
       state.wsActiveFile = 0;
       state.wsCode = saved ? saved.wsCode : "";
       state.wsDirty = saved ? Boolean(saved.wsDirty) : false;
@@ -1104,7 +1107,21 @@
     return screenId === "65:10840" ? "1:4757" : screenId;
   }
 
+  function getViewingDbAttempt() {
+    const auth = window.__APP_AUTH__;
+    if (!auth || !auth.getViewingAttemptId || !auth.getViewingAttemptData) return null;
+    const id = auth.getViewingAttemptId();
+    const data = auth.getViewingAttemptData();
+    if (id && data && data.attempt && data.attempt.id === id) return data;
+    return null;
+  }
+
   function getEffectiveReport(screenId) {
+    // Prefer real DB-persisted attempt evaluation whenever a specific attempt is being viewed!
+    const dbData = getViewingDbAttempt();
+    if (dbData && dbData.evaluation && Array.isArray(dbData.evaluation.axes)) {
+      return dbData.evaluation;
+    }
     // On 2.4 Разбор попытки, prefer real backend/Qwen 3.6 evaluation when available!
     if (screenId === "1:2542" || screenId === "99:15900") {
       if (state.wsLastEvaluation) return state.wsLastEvaluation;
@@ -1469,8 +1486,21 @@
     if (!content) return;
 
     const isTraining = screenId === "1:2542" || screenId === "99:15900";
+    const dbData = getViewingDbAttempt();
     let entries = [];
-    if (isTraining) {
+    if (dbData) {
+      const dbFile = (dbData.taskMeta && dbData.taskMeta.file) || "solution.py";
+      entries = (Array.isArray(dbData.messages) ? dbData.messages : []).map((m) => ({
+        time: m.time || "—",
+        role: m.role,
+        mode: m.mode,
+        text: m.text,
+        code: m.code,
+        prevCode: m.prevCode,
+        tool: m.toolSummary || (m.code ? `edit_file · ${dbFile}` : null),
+        badge: m.gated ? { kind: "warn", text: "Gate: запрос решения" } : m.badge
+      }));
+    } else if (isTraining) {
       // Combine actual live workspace chat messages & key tool/test events!
       const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
       entries = state.wsMessages.map((m) => ({
@@ -1506,13 +1536,20 @@
         return true;
       });
 
-      const answersBlock =
-        !isTraining && state.interviewAnswers.length
+      const dbQa = dbData && dbData.blob && Array.isArray(dbData.blob.comprehensionAnswers)
+        ? dbData.blob.comprehensionAnswers
+        : [];
+      const answersBlock = dbQa.length
+        ? `<div style="padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);">
+            <div class="rm-sec-label">Ответы на контрольные вопросы после сдачи (3.6)</div>
+            ${dbQa.map((a, i) => `<div style="font-size:13.5px;margin-top:6px;"><b>${escapeHtml(a.question || `Вопрос ${i + 1}`)}:</b><div style="color:var(--t-text-muted);margin-top:2px;">${escapeHtml(a.answer || "—")}</div></div>`).join("")}
+          </div>`
+        : (!isTraining && state.interviewAnswers.length
           ? `<div style="padding:12px 14px;border-radius:10px;background:var(--t-bg-raised);border:1px solid var(--t-border-default);">
               <div class="rm-sec-label">Ответы кандидата на контрольные вопросы после сдачи (3.6)</div>
               ${state.interviewAnswers.map((a, i) => `<div style="font-size:13.5px;margin-top:4px;"><b>Вопрос ${i + 1}:</b> ${escapeHtml(a)}</div>`).join("")}
             </div>`
-          : "";
+          : "");
 
       const commentsBlock =
         !isTraining && (state.candidateComments[screenId] || []).length
@@ -1797,6 +1834,28 @@
     panel.className = "r24-code-panel";
     panel.dataset.r24Panel = "code";
     const is43 = screenId === "1:4757" || screenId === "65:10840" || screenId === "25:3577" || screenId === "25:3851";
+
+    const dbData = getViewingDbAttempt();
+    if (dbData && dbData.blob) {
+      const fname = (dbData.taskMeta && dbData.taskMeta.file) || "solution.py";
+      const starter = dbData.blob.starterCode || "";
+      const finalCode = dbData.blob.finalCode || dbData.blob.currentCode || starter;
+      if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
+        const liveCard = document.createElement("div");
+        liveCard.className = "diff-anno-card";
+        liveCard.style.cssText = "position:relative;left:auto;top:auto;width:100%;max-width:1126px;box-sizing:border-box;";
+        liveCard.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div style="font-size:16px;font-weight:600;color:var(--t-text-primary);">${is43 ? "Код решения кандидата" : "Итоговый код решения"} · <code>${escapeHtml(fname)}</code></div>
+            <span style="font-size:12.5px;color:var(--t-text-muted);">Сравнение с исходным шаблоном (+ добавлено / − удалено)</span>
+          </div>
+          ${window.__CODE_VIEW__.renderDiffHtml(starter, finalCode, { title: fname, defaultMode: starter ? "diff" : "code" })}
+        `;
+        panel.appendChild(liveCard);
+        window.__CODE_VIEW__.bindCodeViewToggles(liveCard);
+      }
+      return panel;
+    }
 
     if (is43) {
       const decKey = getReportDecisionKey(screenId);
@@ -3097,9 +3156,45 @@
     if (!content) return;
 
     const isTraining = screenId === "1:2542" || screenId === "99:15900";
+    const dbData = getViewingDbAttempt();
     let cbData = null;
 
-    if (isTraining) {
+    const dbEval = dbData && dbData.evaluation;
+    const dbTestRes = (dbEval && dbEval.testResult && Array.isArray(dbEval.testResult.tests) && dbEval.testResult.tests.length && dbEval.testResult)
+      || (dbData && dbData.blob && dbData.blob.lastTestResult && Array.isArray(dbData.blob.lastTestResult.tests) && dbData.blob.lastTestResult.tests.length && dbData.blob.lastTestResult)
+      || null;
+
+    if (dbTestRes) {
+      const metaMap = CAT.codeBehaviorTestMeta || {};
+      const hasHiddenTier = dbTestRes.tests.some((t) => Boolean(t.hidden));
+      const groupsOrder = [];
+      const groupsMap = {};
+      dbTestRes.tests.forEach((t) => {
+        const m = metaMap[t.name] || {
+          group: hasHiddenTier ? (t.hidden ? "Скрытые проверки при сдаче" : "Видимые smoke-тесты") : "Автотесты проекта",
+          desc: t.name
+        };
+        if (!groupsMap[m.group]) {
+          groupsMap[m.group] = { name: m.group, tests: [] };
+          groupsOrder.push(groupsMap[m.group]);
+        }
+        groupsMap[m.group].tests.push({
+          name: t.name,
+          desc: m.desc,
+          pass: Boolean(t.pass),
+          ms: t.ms || "1ms",
+          err: t.err || ""
+        });
+      });
+      const total = dbTestRes.total || dbTestRes.tests.length || 12;
+      const passed = dbTestRes.passed !== undefined ? dbTestRes.passed : dbTestRes.tests.filter((x) => x.pass).length;
+      const maxPts = dbEval && typeof dbEval.codeWeight === "number" ? dbEval.codeWeight : 5;
+      const pts = dbEval && typeof dbEval.codePts === "number"
+        ? dbEval.codePts
+        : (passed < total && maxPts > 0 ? Math.min(maxPts - 1, Math.floor((passed / total) * maxPts)) : Math.round((passed / total) * maxPts));
+      const penalty = dbEval && typeof dbEval.codePenalty === "number" ? dbEval.codePenalty : 0;
+      cbData = { maxPts, pts, penalty, groups: groupsOrder };
+    } else if (isTraining) {
       const evalTests =
         state.wsLastEvaluation &&
         state.wsLastEvaluation.testResult &&
@@ -3418,6 +3513,116 @@
     }
 
     clearInterval(timerInterval);
+    let draftSaveTimer = null;
+    function scheduleDraftAutosave() {
+      const auth = window.__APP_AUTH__;
+      if (!auth || !auth.isHttp || !auth.saveAttemptDraft || !state.wsAttemptId) return;
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer = setTimeout(() => {
+        if (!state.wsAttemptId) return;
+        auth.saveAttemptDraft(state.wsAttemptId, {
+          currentCode: state.wsCode,
+          log: Array.isArray(state.wsLog) ? state.wsLog.slice(-150) : [],
+          agentMode: state.wsAgentMode,
+          verifiedBeforeInsert: Boolean(state.wsVerifiedBeforeInsert),
+          manualReviewed: Boolean(state.wsManualReviewed),
+          diffsReviewedCount: Number(state.wsDiffsReviewedCount || 0),
+          editedManually: Boolean(state.wsEditedManually)
+        }).catch(() => {});
+      }, 900);
+    }
+
+    function applyServerAttemptData(data) {
+      if (!data || !data.attempt) return;
+      const att = data.attempt;
+      state.wsAttemptId = att.id;
+      state.wsDeadlineAt = att.deadlineAt || null;
+      state.wsTestRunLimit = att.testRunLimit != null ? Number(att.testRunLimit) : null;
+      state.wsAiAllowed = att.aiAllowed !== false;
+      state.wsRuns = Number(att.testRunsUsed || 0);
+      if (att.tokens) {
+        state.wsTokens = {
+          input: Number(att.tokens.input || 0),
+          output: Number(att.tokens.output || 0)
+        };
+      }
+      if (data.taskPayload && data.taskPayload.ok) {
+        state.wsTaskId = data.taskPayload.taskId;
+        state.wsTaskMeta = data.taskPayload;
+      }
+      if (data.blob) {
+        if (typeof data.blob.currentCode === "string" && data.blob.currentCode) {
+          state.wsCode = data.blob.currentCode;
+        }
+        if (Array.isArray(data.blob.log) && data.blob.log.length) {
+          state.wsLog = data.blob.log;
+        }
+        if (data.blob.lastTestResult) {
+          state.wsLastTestResult = data.blob.lastTestResult;
+        }
+      }
+      if (Array.isArray(data.messages) && data.messages.length) {
+        state.wsMessages = data.messages.map((m) => ({
+          time: m.time || nowHHMM(),
+          role: m.role,
+          mode: m.mode,
+          text: m.text || "",
+          code: m.code,
+          prevCode: m.prevCode,
+          snippet: m.snippet,
+          source: m.source,
+          gated: Boolean(m.gated),
+          pendingDecisions: m.pendingDecisions || [],
+          agentTools: m.agentTools || []
+        }));
+      }
+      if (!isInterview && Array.isArray(data.hints) && data.hints.length) {
+        state.wsHintsTaken = data.hints.map((h) => ({
+          id: h.id,
+          level: h.level,
+          title: h.title,
+          penalty: h.penalty
+        }));
+      }
+      if (isInterview && att.deadlineAt) {
+        const rem = Math.max(0, Math.floor((Date.parse(att.deadlineAt) - Date.now()) / 1000));
+        if (!isNaN(rem)) timerSeconds = rem;
+      } else if (isInterview && typeof att.remainingSeconds === "number") {
+        timerSeconds = Math.max(0, att.remainingSeconds);
+      }
+      persistState();
+    }
+
+    // Hydrate immediately if 3.4 already started the interview attempt, or start/resume via DB API
+    const authInit = window.__APP_AUTH__;
+    if (authInit && authInit.isHttp && authInit.isAuthenticated && authInit.isAuthenticated()) {
+      const preAtt = authInit.getActiveAttempt ? authInit.getActiveAttempt() : null;
+      const activeInv = authInit.getActiveInvitation ? authInit.getActiveInvitation() : null;
+      if (isInterview && preAtt && preAtt.attempt && preAtt.attempt.mode === "interview") {
+        applyServerAttemptData(preAtt);
+      } else if (isInterview && activeInv && activeInv.id && authInit.startAttempt) {
+        authInit.startAttempt({ invitationId: activeInv.id }).then((res) => {
+          if (!res.ok || !document.contains(root)) return;
+          if (res.attempt && res.attempt.status === "comprehension" && appApi) {
+            appApi.navigateTo("1:3559");
+            return;
+          }
+          applyServerAttemptData(res);
+          if (typeof updateRunsCounter === "function") updateRunsCounter();
+          if (typeof renderChat === "function") renderChat();
+          if (typeof renderRightPane === "function") renderRightPane();
+        });
+      } else if (!isInterview && authInit.startAttempt) {
+        authInit.startAttempt({ taskId: curWsTid, mode: guidedStep ? "guided" : "training" }).then((res) => {
+          if (!res.ok || !document.contains(root)) return;
+          applyServerAttemptData(res);
+          if (typeof updateRunsCounter === "function") updateRunsCounter();
+          if (typeof renderChat === "function") renderChat();
+          if (typeof renderRightPane === "function") renderRightPane();
+        });
+      }
+    }
+
     if (isInterview) {
       const timerTxt = root.querySelector('[data-nm="Таймер"] .ft');
       if (timerTxt) {
@@ -3427,9 +3632,21 @@
           const s = sec % 60;
           return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
         };
+        const calcRem = () => {
+          if (state.wsDeadlineAt) {
+            const r = Math.floor((Date.parse(state.wsDeadlineAt) - Date.now()) / 1000);
+            if (!isNaN(r)) return Math.max(0, r);
+          }
+          return Math.max(0, timerSeconds);
+        };
+        timerSeconds = calcRem();
         timerTxt.textContent = fmt(timerSeconds);
         timerInterval = setInterval(() => {
-          if (timerSeconds > 0) timerSeconds--;
+          if (state.wsDeadlineAt) {
+            timerSeconds = calcRem();
+          } else if (timerSeconds > 0) {
+            timerSeconds--;
+          }
           timerTxt.textContent = fmt(timerSeconds);
         }, 1000);
       }
@@ -3580,10 +3797,24 @@
       });
       overlay.querySelectorAll("[data-close-hint-modal]").forEach((b) => b.addEventListener("click", closeModal));
       overlay.querySelectorAll("[data-unlock-hint]").forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
           const hid = btn.getAttribute("data-unlock-hint");
           const h = allHints.find((x) => x.id === hid);
           if (!h) return;
+          const authH = window.__APP_AUTH__;
+          if (authH && authH.isHttp && authH.unlockAttemptHint && state.wsAttemptId) {
+            btn.disabled = true;
+            const hRes = await authH.unlockAttemptHint(state.wsAttemptId, {
+              hintId: h.id,
+              level: h.level,
+              title: h.title
+            });
+            btn.disabled = false;
+            if (!hRes.ok) {
+              showToast(hRes.error || "Не удалось открыть подсказку");
+              return;
+            }
+          }
           if (!state.wsHintsTaken.some((x) => x.id === h.id)) {
             state.wsHintsTaken.push({ id: h.id, level: h.level, title: h.title, text: h.text, penalty: h.penalty });
             state.wsMessages.push({
@@ -3968,6 +4199,7 @@
         text: `Обновлён файл ${activeFileName}`
       });
       persistState();
+      scheduleDraftAutosave();
       renderChat();
       renderRightPane();
     }
@@ -3975,11 +4207,23 @@
     async function runTestsSuite(fromAgent) {
       showToast("Запуск реальных Python-тестов…");
       const ev = AI.runTestsBackend
-        ? await AI.runTestsBackend(state.wsCode, state.wsTaskId || "orders_dedupe")
+        ? await AI.runTestsBackend(state.wsCode, state.wsTaskId || "orders_dedupe", state.wsAttemptId || undefined)
         : AI.evaluateDedupeCode(state.wsCode);
+      if (ev && ev.ok === false && ev.error) {
+        if (typeof ev.testRunsUsed === "number") state.wsRuns = ev.testRunsUsed;
+        if (ev.testRunLimit != null) state.wsTestRunLimit = Number(ev.testRunLimit);
+        updateRunsCounter();
+        showToast(ev.error);
+        return ev;
+      }
       state.wsLastTestResult = ev;
       state.wsLastTestCode = state.wsCode;
-      state.wsRuns++;
+      if (typeof ev.testRunsUsed === "number") {
+        state.wsRuns = ev.testRunsUsed;
+      } else {
+        state.wsRuns++;
+      }
+      if (ev.testRunLimit != null) state.wsTestRunLimit = Number(ev.testRunLimit);
       state.wsDirty = true;
       const anyAiInserted = (state.wsMessages || []).some((m) => m.inserted);
       if (!fromAgent && !anyAiInserted) state.wsVerifiedBeforeInsert = true;
@@ -3989,6 +4233,7 @@
         text: `Запуск #${state.wsRuns} — ${ev.passed} из ${ev.total} (${ev.allPassed ? "PASSED" : "FAILED"})`
       });
       persistState();
+      scheduleDraftAutosave();
       state.wsActiveTab = "tests";
       renderRightPane();
       updateRunsCounter();
@@ -4338,6 +4583,7 @@
         await AI.streamChat({
           taskId: state.wsTaskId || "orders_dedupe",
           taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
+          attemptId: state.wsAttemptId || undefined,
           prompt: clean,
           history: state.wsMessages.slice(0, -1),
           currentCode: state.wsCode,
@@ -4345,6 +4591,15 @@
           lastTestResult: state.wsLastTestResult || null,
           testsStale: Boolean(state.wsLastTestResult && state.wsLastTestCode !== state.wsCode),
           signal: activeChatAbort ? activeChatAbort.signal : undefined,
+          onError(errObj) {
+            clearInterval(thinkInterval);
+            isStreaming = false;
+            activeChatAbort = null;
+            if (activeStreamBox && activeStreamBox.parentElement) activeStreamBox.remove();
+            activeStreamBox = null;
+            showToast((errObj && errObj.error) || "Чат с ИИ временно недоступен");
+            renderClaudeStyleComposer();
+          },
           onAbort() {
             clearInterval(thinkInterval);
             isStreaming = false;
@@ -4497,7 +4752,11 @@
 
     function updateRunsCounter() {
       const runCountTxt = runsFooter ? runsFooter.querySelector(".ft") : null;
-      if (runCountTxt) runCountTxt.textContent = `Запусков: ${state.wsRuns}`;
+      if (runCountTxt) {
+        runCountTxt.textContent = state.wsTestRunLimit != null
+          ? `Запусков: ${state.wsRuns} / ${state.wsTestRunLimit}`
+          : `Запусков: ${state.wsRuns}`;
+      }
     }
 
     function getCurrentTestPreview() {
@@ -4696,6 +4955,7 @@
               state.wsEditedManually = true;
               state.wsDirty = true;
               persistState();
+              scheduleDraftAutosave();
               updateTabUnderline();
             },
             onReset() {
@@ -4703,6 +4963,7 @@
               state.wsLastTestResult = null;
               state.wsEditedManually = false;
               persistState();
+              scheduleDraftAutosave();
               renderRightPane();
               showToast(`Код ${activeF.name} сброшен`);
             },
@@ -4987,7 +5248,13 @@
             }
             const tid = state.wsTaskId || "orders_dedupe";
             resetWorkspaceSession(tid);
+            state.wsAttemptId = null;
             await loadTaskIntoWorkspace(tid, true);
+            const authR = window.__APP_AUTH__;
+            if (authR && authR.isHttp && authR.startAttempt) {
+              const nr = await authR.startAttempt({ taskId: tid, mode: guidedStep ? "guided" : "training", forceNew: true });
+              if (nr.ok) applyServerAttemptData(nr);
+            }
             showToast("✓ Задание начато заново");
           });
           topBar.appendChild(restartBtn);
@@ -5685,6 +5952,9 @@
       }
     }
 
+    // Real DB-backed sidebar in native-engines.js already renders persisted decisions & comments
+    if (sideCol.dataset.dbSidebar === "1") return;
+
     const isPendingScreen = screenId === "1:4757" || screenId === "65:10840";
     const isAccepted = !isPendingScreen || state.candidateDecisions[screenId] === "Оценка принята";
     const hasComments = isPendingScreen;
@@ -5955,7 +6225,7 @@
       const taskId = state.wsTaskId || "orders_dedupe";
       return {
         taskId,
-        taskProfile: state.wsTaskProfile || "debug_existing",
+        taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
         code: state.wsCode || "",
         messages: Array.isArray(state.wsMessages) ? state.wsMessages : [],
         log: Array.isArray(state.wsLog) ? state.wsLog : [],
@@ -5969,7 +6239,7 @@
         manualReviewed: Boolean(state.wsManualReviewed),
         diffsReviewed: state.wsDiffsReviewedCount || 0,
         editedCodeManually: Boolean(state.wsEditedManually),
-        manualEdits: state.wsManualEditsCount || 0,
+        manualEdits: state.wsEditedManually ? 1 : 0,
         comprehensionAnswers: Array.isArray(state.wsComprehensionAnswers) ? state.wsComprehensionAnswers : [],
         customMetrics,
         codeWeight,
@@ -6397,6 +6667,26 @@
             render();
 
             try {
+              const dbData = getViewingDbAttempt();
+              const auth = window.__APP_AUTH__;
+              if (dbData && dbData.attempt && auth && auth.isHttp && auth.reEvaluateAttempt) {
+                const reRes = await auth.reEvaluateAttempt(dbData.attempt.id, {
+                  customMetrics,
+                  codeWeight: draftCodeWeight,
+                  codePenaltyMax: 0
+                });
+                if (!reRes.ok || !reRes.evaluation) {
+                  throw new Error(reRes.error || "Не удалось пересчитать с ИИ");
+                }
+                if (auth.setViewingAttemptData) auth.setViewingAttemptData(null);
+                isRecalculating = false;
+                if (appApi) {
+                  appApi.closeOverlay(true);
+                  if (appApi.reloadCurrent) appApi.reloadCurrent();
+                }
+                showToast(`✓ ИИ пересчитал и сохранил в БД: ${reRes.evaluation.score}/100 (v${reRes.version || 2})`);
+                return;
+              }
               const evalPayload = buildCandidateEvalPayloadForReport(targetScreen, customMetrics, draftCodeWeight);
               const res = AI && AI.evaluateAttemptBackend
                 ? await AI.evaluateAttemptBackend(evalPayload)
@@ -6459,8 +6749,30 @@
         }
         const saveBtn = modalEl.querySelector("#es-save");
         if (saveBtn) {
-          saveBtn.addEventListener("click", (e) => {
+          saveBtn.addEventListener("click", async (e) => {
             e.stopPropagation();
+            const dbData = getViewingDbAttempt();
+            const auth = window.__APP_AUTH__;
+            if (dbData && dbData.attempt && auth && auth.isHttp && auth.overrideAttemptEvaluation) {
+              saveBtn.disabled = true;
+              const ovRes = await auth.overrideAttemptEvaluation(dbData.attempt.id, {
+                axes: draftAxes.map((a) => ({ name: a.name, score: a.score, weight: a.weight })),
+                codeWeight: draftCodeWeight,
+                reason: draftReason.trim()
+              });
+              saveBtn.disabled = false;
+              if (!ovRes.ok) {
+                showToast(ovRes.error || "Не удалось сохранить ручную оценку");
+                return;
+              }
+              if (auth.setViewingAttemptData) auth.setViewingAttemptData(null);
+              if (appApi) {
+                appApi.closeOverlay(true);
+                if (appApi.reloadCurrent) appApi.reloadCurrent();
+              }
+              showToast(`✓ Ручная оценка сохранена в БД: ${ovRes.evaluation.score}/100 (v${ovRes.version || 2})`);
+              return;
+            }
             const res = calcManualTotals();
             if (!state.reportOverrides || typeof state.reportOverrides !== "object") state.reportOverrides = {};
             state.reportOverrides[decKey] = {
@@ -7174,6 +7486,7 @@
         const res = await AI.evaluateAttemptBackend({
           taskId: state.wsTaskId || "orders_dedupe",
           taskProfile: (state.wsTaskMeta && state.wsTaskMeta.taskProfile) || "debug_existing",
+          attemptId: state.wsAttemptId || undefined,
           code: state.wsCode,
           messages: state.wsMessages,
           log: state.wsLog,
@@ -7194,6 +7507,13 @@
           codePenaltyMax: activeRubric.codePenaltyMax
         });
         state.wsLastEvaluation = res;
+        const authDone = window.__APP_AUTH__;
+        if (authDone) {
+          const attId = (res && res.attemptId) || state.wsAttemptId;
+          if (attId && authDone.setViewingAttemptId) authDone.setViewingAttemptId(attId);
+          if (authDone.setActiveAttempt) authDone.setActiveAttempt(null);
+        }
+        state.wsAttemptId = null;
         if (!state.taskStatuses) state.taskStatuses = {};
         state.taskStatuses[state.wsTaskId || "orders_dedupe"] = {
           status: "solved",
@@ -8661,6 +8981,41 @@
       }
       if (modalId === "114:12554") {
         renderEditScoreModal(modalEl);
+      }
+      // Show live session counts + lock chat + route to 3.6 Q&A when clicking Submit Interview confirm!
+      if (modalId === "1:4128") {
+        const curTaskId = state.wsTaskId || "orders_dedupe";
+        const ev = state.wsLastTestResult || (curTaskId === "orders_dedupe" ? AI.evaluateDedupeCode(state.wsCode) : null);
+        const testSummaryText = ev ? `${ev.passed} из ${ev.total}` : `— из ${getActiveTaskInfo().smokeTotal}`;
+        const userPromptsCount = state.wsMessages.filter((m) => m.role === "user").length;
+        modalEl.querySelectorAll(".ft").forEach((t) => {
+          const s = t.textContent.trim();
+          if (s.includes("22 из 22")) t.textContent = testSummaryText;
+          else if (s === "2" && t.parentElement && t.parentElement.textContent.includes("Запуски")) t.textContent = String(state.wsRuns);
+          else if (s === "2" && t.parentElement && t.parentElement.textContent.includes("Запросов")) t.textContent = String(userPromptsCount);
+        });
+        const confirmBtn = modalEl.querySelector('[data-nm*="Сдать"], [data-nm*="Завершить"]');
+        if (confirmBtn) {
+          const clone = confirmBtn.cloneNode(true);
+          confirmBtn.replaceWith(clone);
+          clone.classList.add("is-clickable");
+          clone.addEventListener("click", async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            const authSub = window.__APP_AUTH__;
+            if (authSub && authSub.isHttp && authSub.startComprehension && state.wsAttemptId) {
+              await authSub.startComprehension(state.wsAttemptId, {
+                currentCode: state.wsCode,
+                log: Array.isArray(state.wsLog) ? state.wsLog : []
+              }).catch(() => {});
+            }
+            if (appApi) {
+              appApi.closeOverlay(true);
+              appApi.navigateTo("1:3559");
+            }
+          });
+        }
       }
       // Show live session counts + smooth analysis loader when clicking Finish Training confirm!
       if (modalId === "1:4110") {

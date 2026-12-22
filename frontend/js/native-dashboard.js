@@ -370,12 +370,12 @@
   // PACKAGE 2 — 8 Candidate Screens (2.1, 2.2, 2.6, 2.7, 3.2, 3.4, 3.6, 3.7)
   // =========================================================================
 
-  // --- 2.1 Каталог задач (1:1671 + 11 variants) ---
+  // --- 2.1 Каталог задач (1:1671 + 11 variants) — Live DB Solved / In-Progress Statuses ---
   function renderTasksCatalog({ screenId, navigateTo }) {
     const presetTrack = screenId === "99:10420" ? "Бэкенд" : screenId === "99:11129" ? "Данные и ML" : "all";
     const presetDiff = screenId === "99:11869" ? "Средняя" : screenId === "99:12101" ? "Сложная" : "all";
     const st = getState();
-    const solvedCount = st.wsLastTestResult && st.wsLastTestResult.passed === st.wsLastTestResult.total ? 1 : 0;
+    let dbTaskStatuses = {};
 
     const root = makeDashboardShell({
       activeNav: "tasks",
@@ -386,7 +386,7 @@
           <div class="ns-page-head">
             <div>
               <h1 class="ns-page-title">Задачи</h1>
-              <p class="ns-page-sub">Решено ${solvedCount} из ${TASK_LIST.length}</p>
+              <p id="ns-t-sub" class="ns-page-sub">Решено 0 из ${TASK_LIST.length}</p>
             </div>
           </div>
 
@@ -420,10 +420,13 @@
 
     const listEl = root.querySelector("#ns-t-list");
     const cntEl = root.querySelector("#ns-t-cnt");
+    const subEl = root.querySelector("#ns-t-sub");
     function draw() {
       const q = root.querySelector("#ns-t-q").value.trim().toLowerCase();
       const diff = root.querySelector("#ns-t-diff").value;
       const track = root.querySelector("#ns-t-track").value;
+      const solvedTotal = TASK_LIST.filter((t) => dbTaskStatuses[t.id] && dbTaskStatuses[t.id].status === "solved").length;
+      if (subEl) subEl.textContent = `Решено ${solvedTotal} из ${TASK_LIST.length}`;
       const rows = TASK_LIST.filter((t) => {
         if (diff !== "all" && t.diff !== diff) return false;
         if (track !== "all" && t.track !== track) return false;
@@ -432,11 +435,14 @@
       });
       cntEl.textContent = `${rows.length} ${rows.length === 1 ? "задача" : rows.length < 5 ? "задачи" : "задач"}`;
       listEl.innerHTML = rows.length ? rows.map((t) => {
+        const ts = dbTaskStatuses[t.id];
         let statusHtml = "";
-        if (st.wsTaskId === t.id && st.wsLastTestResult && st.wsLastTestResult.passed === st.wsLastTestResult.total) {
-          statusHtml = `<span class="ns-pill ns-pill-positive">Решена</span>`;
-        } else if (screenId === "99:10182" && t.id === "orders_dedupe") {
+        if (ts && ts.status === "solved") {
+          statusHtml = `<span class="ns-pill ns-pill-positive">Решена${ts.bestScore != null ? " · " + ts.bestScore : ""}</span>`;
+        } else if (ts && ts.status === "in_progress") {
           statusHtml = `<span class="ns-pill ns-pill-info">В процессе</span>`;
+        } else if (!authApi()?.isHttp && st.wsTaskId === t.id && st.wsLastTestResult && st.wsLastTestResult.passed === st.wsLastTestResult.total) {
+          statusHtml = `<span class="ns-pill ns-pill-positive">Решена</span>`;
         }
         return `
           <div class="ns-dtable-row ns-cols-tasks clickable" data-tid="${esc(t.id)}">
@@ -462,6 +468,15 @@
     root.querySelector("#ns-t-diff").addEventListener("change", draw);
     root.querySelector("#ns-t-track").addEventListener("change", draw);
     draw();
+    const api = authApi();
+    if (api && api.isHttp && api.getMyAttempts) {
+      api.getMyAttempts().then((res) => {
+        if (res.ok && res.taskStatuses) {
+          dbTaskStatuses = res.taskStatuses;
+          draw();
+        }
+      });
+    }
     return root;
   }
 
@@ -527,24 +542,12 @@
     return root;
   }
 
-  // --- 2.6 Мои результаты (1:1992, 99:6994, 99:7146) ---
+  // --- 2.6 Мои результаты (1:1992, 99:6994, 99:7146) — Live DB Attempts & Skills ---
   function renderMyResults({ screenId, navigateTo }) {
     let tab = screenId === "99:6994" ? "training" : screenId === "99:7146" ? "interview" : "all";
-    const showDemo = isDemoAccount();
-    const items = showDemo ? [
-      { id: "int1", type: "interview", title: "Сервис заказов: дедупликация", meta: "Собеседование · 17 окт", pill: "На проверке у команды", go: "114:12321" },
-      { id: "trn1", type: "training", title: "Сервис заказов: дедупликация", meta: "Тренировка · 15 окт", score: 78, go: "1:2542" }
-    ] : [];
-    const skills = showDemo ? [
-      { name: "Постановка запроса", val: 4, max: 5 },
-      { name: "Проверка ответа ИИ", val: 2, max: 5, low: true },
-      { name: "Итерации и правки", val: 4, max: 5 },
-      { name: "Понимание решения", val: 3, max: 5 },
-      { name: "Эффективность", val: 4, max: 5 }
-    ] : [];
-    const cntAll = items.length;
-    const cntTrn = items.filter((x) => x.type === "training").length;
-    const cntInt = items.filter((x) => x.type === "interview").length;
+    let items = [];
+    let skills = [];
+    let loading = true;
 
     const root = makeDashboardShell({
       activeNav: "results",
@@ -562,26 +565,20 @@
           <div class="ns-split-right">
             <div>
               <div class="ns-utabs" id="ns-res-tabs">
-                <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-tab="all">Все <span class="ns-utab-cnt">${cntAll}</span></button>
-                <button type="button" class="ns-utab ${tab === "training" ? "active" : ""}" data-tab="training">Тренировки <span class="ns-utab-cnt">${cntTrn}</span></button>
-                <button type="button" class="ns-utab ${tab === "interview" ? "active" : ""}" data-tab="interview">Собеседования <span class="ns-utab-cnt">${cntInt}</span></button>
+                <button type="button" class="ns-utab ${tab === "all" ? "active" : ""}" data-tab="all">Все <span id="ns-res-cnt-all" class="ns-utab-cnt">0</span></button>
+                <button type="button" class="ns-utab ${tab === "training" ? "active" : ""}" data-tab="training">Тренировки <span id="ns-res-cnt-trn" class="ns-utab-cnt">0</span></button>
+                <button type="button" class="ns-utab ${tab === "interview" ? "active" : ""}" data-tab="interview">Собеседования <span id="ns-res-cnt-int" class="ns-utab-cnt">0</span></button>
               </div>
               <div class="ns-table-head">
                 <span>Задача</span>
                 <span>Итог</span>
               </div>
-              <div id="ns-res-list"></div>
+              <div id="ns-res-list"><div style="padding:24px;text-align:center;color:var(--t-text-muted);">Загрузка результатов…</div></div>
             </div>
 
             <aside class="ns-card">
-              <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;">Навыки за месяц</h2>
-              ${skills.length ? skills.map((s) => `
-                <div class="ns-skill-row">
-                  <span>${esc(s.name)}</span>
-                  <div class="ns-skill-track"><div class="ns-skill-fill ${s.low ? "low" : ""}" style="width:${(s.val / s.max) * 100}%;"></div></div>
-                  <span style="text-align:right;color:var(--t-text-muted);font-variant-numeric:tabular-nums;">${s.val}/${s.max}</span>
-                </div>
-              `).join("") : `<p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Решите первую задачу в каталоге, чтобы увидеть динамику навыков.</p>`}
+              <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;">Навыки по тренировкам</h2>
+              <div id="ns-res-skills"><p style="margin:0;font-size:13px;color:var(--t-text-muted);">Загрузка…</p></div>
             </aside>
           </div>
         </div>
@@ -589,21 +586,83 @@
     });
 
     const listEl = root.querySelector("#ns-res-list");
+    const skillsEl = root.querySelector("#ns-res-skills");
     function draw() {
-      const filtered = tab === "all" ? items : items.filter((i) => i.type === tab);
-      listEl.innerHTML = filtered.length ? filtered.map((i) => `
-        <div class="ns-task-row" data-rgo="${esc(i.go)}">
-          <div>
-            <div class="ns-task-title">${esc(i.title)}</div>
-            <div class="ns-task-meta">${esc(i.meta)}</div>
-          </div>
-          <div>
-            ${i.pill ? `<span class="ns-pill ns-pill-info">${esc(i.pill)}</span>` : `<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong>`}
-          </div>
+      const cntAll = items.length;
+      const cntTrn = items.filter((x) => x.mode !== "interview").length;
+      const cntInt = items.filter((x) => x.mode === "interview").length;
+      root.querySelector("#ns-res-cnt-all").textContent = String(cntAll);
+      root.querySelector("#ns-res-cnt-trn").textContent = String(cntTrn);
+      root.querySelector("#ns-res-cnt-int").textContent = String(cntInt);
+
+      if (loading) {
+        listEl.innerHTML = `<div style="padding:24px;text-align:center;color:var(--t-text-muted);">Загрузка результатов…</div>`;
+        return;
+      }
+
+      skillsEl.innerHTML = skills.length ? skills.map((s) => `
+        <div class="ns-skill-row">
+          <span>${esc(s.name)}</span>
+          <div class="ns-skill-track"><div class="ns-skill-fill ${s.low ? "low" : ""}" style="width:${Math.min(100, (s.val / (s.max || 5)) * 100)}%;"></div></div>
+          <span style="text-align:right;color:var(--t-text-muted);font-variant-numeric:tabular-nums;">${s.val}/${s.max || 5}</span>
         </div>
-      `).join("") : `<div style="padding:32px 16px;text-align:center;color:var(--t-text-muted);border:1px dashed var(--t-border-subtle);border-radius:var(--t-radius-card, 12px);">Пока нет завершённых попыток. Выберите задачу в каталоге, чтобы начать.</div>`;
-      listEl.querySelectorAll("[data-rgo]").forEach((row) => {
-        row.addEventListener("click", () => navigateTo(row.dataset.rgo));
+      `).join("") : `<p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">Решите первую задачу в каталоге, чтобы увидеть динамику навыков.</p>`;
+
+      const filtered = tab === "all"
+        ? items
+        : tab === "interview"
+        ? items.filter((i) => i.mode === "interview")
+        : items.filter((i) => i.mode !== "interview");
+
+      listEl.innerHTML = filtered.length ? filtered.map((i) => {
+        const isInt = i.mode === "interview";
+        const dt = fmtShortDate(i.submittedAt || i.createdAt);
+        const meta = isInt
+          ? `Собеседование · «${i.teamName || "Команда"}»${dt ? " · " + dt : ""}`
+          : `Тренировка${dt ? " · " + dt : ""}${i.testsTotal ? ` · тесты ${i.testsPassed ?? 0}/${i.testsTotal}` : ""}`;
+        let rightHtml = "";
+        if (isInt) {
+          rightHtml = `<span class="ns-pill ns-pill-info">${esc(i.pill || "На проверке у команды")}</span>`;
+        } else if (i.status === "graded" && i.score != null) {
+          rightHtml = `<strong style="font-size:15px;font-variant-numeric:tabular-nums;">${i.score}</strong>`;
+        } else {
+          rightHtml = `<span class="ns-pill ns-pill-neutral">В процессе</span>`;
+        }
+        return `
+          <div class="ns-task-row" data-my-att="${esc(i.id)}">
+            <div>
+              <div class="ns-task-title">${esc(i.taskTitle || i.taskId)}</div>
+              <div class="ns-task-meta">${esc(meta)}</div>
+            </div>
+            <div>${rightHtml}</div>
+          </div>
+        `;
+      }).join("") : `<div style="padding:32px 16px;text-align:center;color:var(--t-text-muted);border:1px dashed var(--t-border-subtle);border-radius:var(--t-radius-card, 12px);">Пока нет завершённых попыток. Выберите задачу в каталоге, чтобы начать.</div>`;
+
+      listEl.querySelectorAll("[data-my-att]").forEach((row) => {
+        row.addEventListener("click", () => {
+          const att = items.find((x) => x.id === row.dataset.myAtt);
+          if (!att) return;
+          const api = authApi();
+          if (att.mode === "interview") {
+            if (api && api.setLastSubmissionInfo) {
+              api.setLastSubmissionInfo({
+                taskId: att.taskId,
+                taskTitle: att.taskTitle,
+                teamName: att.teamName,
+                submittedAt: att.submittedAt || att.createdAt,
+                invitationStatus: att.invitationStatus
+              });
+            }
+            navigateTo("114:12321");
+          } else if (att.status === "graded") {
+            if (api && api.setViewingAttemptId) api.setViewingAttemptId(att.id);
+            navigateTo("1:2542");
+          } else {
+            if (enh().selectTaskId) enh().selectTaskId(att.taskId);
+            navigateTo("1:3955");
+          }
+        });
       });
     }
 
@@ -614,7 +673,21 @@
         draw();
       });
     });
-    draw();
+
+    const api = authApi();
+    if (api && api.isHttp && api.getMyAttempts) {
+      api.getMyAttempts().then((res) => {
+        loading = false;
+        if (res.ok) {
+          items = res.attempts || [];
+          skills = res.skillAverages || [];
+        }
+        draw();
+      });
+    } else {
+      loading = false;
+      draw();
+    }
     return root;
   }
 
@@ -625,8 +698,19 @@
     const backTo = isSent ? "1:2313" : "1:1992";
     const backLabel = isSent ? "К приглашениям" : "К результатам";
     const parentCrumb = isSent ? { label: "Приглашения", go: "1:2313" } : { label: "Результаты", go: "1:1992" };
+    const api = authApi();
+    const info = (api && api.getLastSubmissionInfo && api.getLastSubmissionInfo())
+      || (api && api.getActiveInvitation && api.getActiveInvitation())
+      || {};
+    const prof = getProfile();
+    const taskTitle = info.taskTitle || "Задача собеседования";
+    const teamName = info.teamName || "Команда";
+    const submittedDate = info.submittedAt ? fmtShortDate(info.submittedAt) : "сегодня";
+    const emailTxt = prof.email || "вашу почту";
+    const invStatus = info.invitationStatus || info.status || "submitted";
+    const step2Done = invStatus === "accepted_hire" || invStatus === "rejected";
 
-    return makeDashboardShell({
+    const root = makeDashboardShell({
       activeNav,
       backTo,
       crumbs: [{ label: "Практика" }, parentCrumb, { label: title }],
@@ -634,7 +718,7 @@
       bodyHtml: `
         <div class="ns-page-narrow">
           <h1 class="ns-page-title">${esc(title)}</h1>
-          <p class="ns-page-sub" style="margin-bottom:24px;">Сервис заказов: дедупликация · команда «Заказы» · сдано 17 октября</p>
+          <p class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · команда «${esc(teamName)}» · сдано ${esc(submittedDate)}</p>
 
           <div class="ns-card" style="margin-bottom:22px;">
             <h2 style="margin:0 0 10px;font-size:16px;font-weight:600;">Что дальше</h2>
@@ -642,22 +726,22 @@
               <div class="ns-step-item">
                 <span class="ns-step-circle done">✓</span>
                 <div>
-                  <div style="font-size:14.5px;font-weight:600;">Решение и ответы у команды</div>
-                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Сегодня, 14:32</div>
+                  <div style="font-size:14.5px;font-weight:600;">Решение и ответы отправлены команде</div>
+                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">Зафиксировано в базе · ${esc(submittedDate)}</div>
                 </div>
               </div>
               <div class="ns-step-item">
-                <span class="ns-step-circle">2</span>
+                <span class="ns-step-circle ${step2Done ? "done" : ""}">${step2Done ? "✓" : "2"}</span>
                 <div>
                   <div style="font-size:14.5px;font-weight:600;">Тимлид команды проверит работу</div>
-                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">До 24 октября</div>
+                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">${step2Done ? "Проверка завершена командой" : "Отчёт уже доступен команде в разделе «Кандидаты»"}</div>
                 </div>
               </div>
               <div class="ns-step-item">
-                <span class="ns-step-circle">3</span>
+                <span class="ns-step-circle ${step2Done ? "done" : ""}">${step2Done ? "✓" : "3"}</span>
                 <div>
                   <div style="font-size:14.5px;font-weight:600;">Команда напишет о решении</div>
-                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">На maria@mail.ru и здесь, в «Приглашениях»</div>
+                  <div style="font-size:13px;color:var(--t-text-muted);margin-top:2px;">На ${esc(emailTxt)} и здесь, в «Приглашениях»</div>
                 </div>
               </div>
             </div>
@@ -669,11 +753,19 @@
 
           <div style="display:flex;gap:12px;flex-wrap:wrap;">
             <button type="button" class="ns-btn ns-btn-primary" data-go="${esc(backTo)}">${esc(backLabel)}</button>
-            <button type="button" class="ns-btn ns-btn-outline" data-go="1:1872">Потренироваться на этой задаче</button>
+            <button type="button" id="ns-sub-practice" class="ns-btn ns-btn-outline">Потренироваться на этой задаче</button>
           </div>
         </div>
       `
     });
+    const prBtn = root.querySelector("#ns-sub-practice");
+    if (prBtn) {
+      prBtn.addEventListener("click", () => {
+        if (info.taskId && enh().selectTaskId) enh().selectTaskId(info.taskId);
+        navigateTo("1:1872");
+      });
+    }
+    return root;
   }
 
   function fmtShortDate(iso) {
@@ -795,7 +887,20 @@
           `;
         }).join("");
         bodyEl.querySelectorAll("[data-done-inv]").forEach((row) => {
-          row.addEventListener("click", () => navigateTo("114:12321"));
+          row.addEventListener("click", () => {
+            const inv = doneList.find((x) => x.id === row.dataset.doneInv);
+            const api = authApi();
+            if (inv && api && api.setLastSubmissionInfo) {
+              api.setLastSubmissionInfo({
+                taskId: inv.taskId,
+                taskTitle: inv.taskTitle,
+                teamName: inv.teamName,
+                submittedAt: inv.submittedAt,
+                invitationStatus: inv.status
+              });
+            }
+            navigateTo("114:12321");
+          });
         });
       }
     }
@@ -919,10 +1024,25 @@
       startBtn.style.cursor = cb.checked ? "pointer" : "not-allowed";
     };
     cb.addEventListener("change", sync);
-    startBtn.addEventListener("click", () => {
+    startBtn.addEventListener("click", async () => {
       if (!cb.checked) return;
       if (inv && inv.taskId && enh().selectTaskId) {
         enh().selectTaskId(inv.taskId);
+      }
+      if (api && api.isHttp && api.startAttempt && inv && inv.id) {
+        startBtn.disabled = true;
+        startBtn.textContent = "Запускаем попытку…";
+        const res = await api.startAttempt({ invitationId: inv.id });
+        startBtn.disabled = false;
+        startBtn.textContent = "Начать и запустить таймер";
+        if (!res.ok) {
+          toast(res.error || "Не удалось запустить собеседование.");
+          return;
+        }
+        if (res.attempt && res.attempt.status === "comprehension") {
+          navigateTo("1:3559");
+          return;
+        }
       }
       navigateTo("1:4039");
     });
@@ -930,62 +1050,159 @@
     return root;
   }
 
-  // --- 3.6 Два вопроса после сдачи (1:3559) ---
+  // --- 3.6 Контрольные вопросы после сдачи (1:3559) — Dynamic Task Q&A + Server Grading ---
   function renderPostSubmitQuestions({ navigateTo }) {
+    const api = authApi();
+    const st = getState();
+    const activeAtt = (api && api.getActiveAttempt && api.getActiveAttempt()) || null;
+    const attemptId = (activeAtt && activeAtt.attempt && activeAtt.attempt.id) || st.wsAttemptId || null;
+    let questions = [];
+    let taskTitle = (activeAtt && activeAtt.attempt && activeAtt.attempt.taskTitle) || (st.wsTaskMeta && st.wsTaskMeta.title) || "Задача собеседования";
+
     const root = makeDashboardShell({
       activeNav: "invites",
-      backTo: "1:4039",
+      backTo: "1:2313",
       crumbs: [{ label: "Практика" }, { label: "Приглашения", go: "1:2313" }, { label: "Вопросы о решении" }],
       navigateTo,
       bodyHtml: `
         <div class="ns-page-narrow">
-          <h1 class="ns-page-title">Два вопроса о решении</h1>
-          <p class="ns-page-sub" style="margin-bottom:24px;">Решение сдано, тесты 22 из 22. Ответьте коротко, своими словами: ответы входят в оценку.</p>
+          <h1 class="ns-page-title">Контрольные вопросы о решении</h1>
+          <p id="ns-q-sub" class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · чат с ИИ заблокирован. Ответьте своими словами: ответы входят в оценку команды.</p>
 
           <form id="ns-q-form" style="display:flex;flex-direction:column;gap:22px;">
-            <div class="ns-field">
-              <label class="ns-label" style="font-size:15px;font-weight:600;">Почему ключ строится по времени до минуты, а не до секунды?</label>
-              <textarea id="ns-q1" class="ns-textarea">Если оставить секунды, два заказа одной минуты получат разные ключи и дубль останется.</textarea>
-              <span id="ns-q1-st" style="font-size:12.5px;color:var(--t-status-positive);">Ответ принят</span>
+            <div id="ns-q-fields" style="display:flex;flex-direction:column;gap:20px;">
+              <div style="padding:24px;text-align:center;color:var(--t-text-muted);">Загрузка вопросов по задаче…</div>
             </div>
-
-            <div class="ns-field">
-              <label class="ns-label" style="font-size:15px;font-weight:600;">Какой случай вы проверили вручную и что он показал?</label>
-              <textarea id="ns-q2" class="ns-textarea">Прогнал два заказа в 12:00:05 и 12:00:41 — после обрезки остался один.</textarea>
-              <span id="ns-q2-st" style="font-size:12.5px;color:var(--t-status-positive);">Ответ принят</span>
-            </div>
-
-            <div>
-              <button type="submit" id="ns-q-submit" class="ns-btn ns-btn-primary">Отправить ответы</button>
+            <div id="ns-q-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);"></div>
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+              <button type="submit" id="ns-q-submit" class="ns-btn ns-btn-primary" disabled>Отправить решение команде</button>
             </div>
           </form>
         </div>
       `
     });
 
-    const q1 = root.querySelector("#ns-q1");
-    const q2 = root.querySelector("#ns-q2");
-    const st1 = root.querySelector("#ns-q1-st");
-    const st2 = root.querySelector("#ns-q2-st");
+    const fieldsEl = root.querySelector("#ns-q-fields");
+    const subEl = root.querySelector("#ns-q-sub");
+    const errEl = root.querySelector("#ns-q-err");
     const btn = root.querySelector("#ns-q-submit");
 
     function validate() {
-      const ok1 = q1.value.trim().length >= 12;
-      const ok2 = q2.value.trim().length >= 12;
-      st1.textContent = ok1 ? "Ответ принят" : "Напишите чуть подробнее (от 12 символов)";
-      st1.style.color = ok1 ? "var(--t-status-positive)" : "var(--t-text-faint)";
-      st2.textContent = ok2 ? "Ответ принят" : "Напишите чуть подробнее (от 12 символов)";
-      st2.style.color = ok2 ? "var(--t-status-positive)" : "var(--t-text-faint)";
-      btn.disabled = !(ok1 && ok2);
-      btn.style.opacity = (ok1 && ok2) ? "1" : "0.5";
+      const areas = Array.from(fieldsEl.querySelectorAll("textarea[data-qid]"));
+      if (!areas.length) {
+        btn.disabled = false;
+        btn.style.opacity = "1";
+        return;
+      }
+      let allOk = true;
+      areas.forEach((ta) => {
+        const stEl = fieldsEl.querySelector(`[data-qst="${ta.dataset.qid}"]`);
+        const ok = ta.value.trim().length >= 10;
+        if (!ok) allOk = false;
+        if (stEl) {
+          stEl.textContent = ok ? "Ответ принят" : "Напишите чуть подробнее (от 10 символов)";
+          stEl.style.color = ok ? "var(--t-status-positive)" : "var(--t-text-faint)";
+        }
+      });
+      btn.disabled = !allOk;
+      btn.style.opacity = allOk ? "1" : "0.55";
     }
-    q1.addEventListener("input", validate);
-    q2.addEventListener("input", validate);
-    root.querySelector("#ns-q-form").addEventListener("submit", (e) => {
+
+    function renderFields() {
+      if (!questions.length) {
+        fieldsEl.innerHTML = `<div style="padding:18px;border:1px solid var(--t-border-rule);border-radius:10px;font-size:14px;color:var(--t-text-muted);">Для этой задачи контрольных вопросов нет — нажмите кнопку ниже, чтобы отправить решение команде.</div>`;
+        validate();
+        return;
+      }
+      fieldsEl.innerHTML = questions.map((q, idx) => `
+        <div class="ns-field">
+          <label class="ns-label" style="font-size:15px;font-weight:600;user-select:none;" data-no-copy="1">${idx + 1}. ${esc(q.question)}</label>
+          <textarea class="ns-textarea" data-qid="${esc(q.id)}" placeholder="Объясните своими словами (минимум 10 символов)..." rows="4"></textarea>
+          <span data-qst="${esc(q.id)}" style="font-size:12.5px;color:var(--t-text-faint);">Напишите чуть подробнее (от 10 символов)</span>
+        </div>
+      `).join("");
+      fieldsEl.querySelectorAll("[data-no-copy]").forEach((lbl) => {
+        lbl.addEventListener("copy", (e) => e.preventDefault());
+        lbl.addEventListener("contextmenu", (e) => e.preventDefault());
+      });
+      fieldsEl.querySelectorAll("textarea[data-qid]").forEach((ta) => {
+        ta.addEventListener("input", validate);
+      });
+      validate();
+    }
+
+    async function loadQuestions() {
+      if (api && api.isHttp && attemptId && api.startComprehension) {
+        const res = await api.startComprehension(attemptId, {
+          currentCode: st.wsCode || undefined,
+          log: Array.isArray(st.wsLog) ? st.wsLog : undefined
+        });
+        if (res.ok) {
+          questions = Array.isArray(res.questions) ? res.questions : [];
+          taskTitle = res.taskTitle || taskTitle;
+          const lt = res.lastTestResult;
+          const testsTxt = lt && typeof lt.passed === "number" ? ` · видимые тесты ${lt.passed} из ${lt.total}` : "";
+          subEl.textContent = `${taskTitle}${testsTxt} · чат с ИИ заблокирован. Ответьте своими словами: ответы входят в оценку команды.`;
+          renderFields();
+          return;
+        }
+      }
+      if (st.wsTaskMeta && Array.isArray(st.wsTaskMeta.comprehensionQuestions) && st.wsTaskMeta.comprehensionQuestions.length) {
+        questions = st.wsTaskMeta.comprehensionQuestions;
+      }
+      renderFields();
+    }
+
+    root.querySelector("#ns-q-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!btn.disabled) navigateTo("114:12178");
+      if (btn.disabled) return;
+      errEl.style.display = "none";
+      const answers = Array.from(fieldsEl.querySelectorAll("textarea[data-qid]")).map((ta) => {
+        const qObj = questions.find((q) => q.id === ta.dataset.qid);
+        return { id: ta.dataset.qid, question: qObj ? qObj.question : "", answer: ta.value.trim() };
+      });
+      st.interviewAnswers = answers.map((a) => a.answer);
+      st.wsComprehensionAnswers = answers;
+      if (enh().persistState) enh().persistState();
+
+      if (api && api.isHttp && attemptId && api.submitAttempt) {
+        btn.disabled = true;
+        btn.textContent = "Оцениваем и отправляем команде…";
+        const loader = document.getElementById("calc-loader");
+        if (loader) loader.classList.add("open");
+        const res = await api.submitAttempt(attemptId, {
+          code: st.wsCode || undefined,
+          log: Array.isArray(st.wsLog) ? st.wsLog : undefined,
+          comprehensionAnswers: answers,
+          verifiedBeforeInsert: Boolean(st.wsVerifiedBeforeInsert),
+          manualReviewed: Boolean(st.wsManualReviewed),
+          diffsReviewed: Math.max(st.wsDiffsReviewedCount || 0, st.wsManualReviewed ? 1 : 0),
+          editedCodeManually: Boolean(st.wsEditedManually)
+        });
+        if (loader) loader.classList.remove("open");
+        btn.disabled = false;
+        btn.textContent = "Отправить решение команде";
+        if (!res.ok) {
+          errEl.textContent = res.error || "Не удалось отправить решение.";
+          errEl.style.display = "block";
+          return;
+        }
+        if (api.setLastSubmissionInfo) {
+          api.setLastSubmissionInfo({
+            taskId: res.taskId,
+            taskTitle: res.taskTitle || taskTitle,
+            teamName: res.teamName || (api.getActiveInvitation && api.getActiveInvitation()?.teamName) || "Команда",
+            submittedAt: res.submittedAt,
+            invitationStatus: res.invitationStatus || "submitted"
+          });
+        }
+        if (api.setActiveAttempt) api.setActiveAttempt(null);
+        if (api.bootstrap) api.bootstrap().catch(() => {});
+      }
+      navigateTo("114:12178");
     });
-    validate();
+
+    loadQuestions();
     return root;
   }
 
@@ -1157,7 +1374,14 @@
       listEl.querySelectorAll("[data-att-id]").forEach((el) => {
         el.addEventListener("click", (e) => {
           e.stopPropagation();
-          navigateTo(demoFallbackScreen(el.dataset.attId));
+          const attId = el.dataset.attId;
+          const api = authApi();
+          if (attId && api && api.setViewingAttemptId) {
+            api.setViewingAttemptId(attId);
+            navigateTo("1:4757");
+            return;
+          }
+          navigateTo(demoFallbackScreen(attId));
         });
       });
 
@@ -1922,6 +2146,55 @@
               ${prof.isDemo ? `<button type="button" id="ns-p-demo-reset" class="ns-btn ns-btn-outline">Сбросить демо-данные</button>` : ""}
             </div>
           </form>
+
+          ${prof.activeTeamId ? `
+            <div class="ns-prof-row" style="margin-top:28px;padding-top:24px;border-top:1px solid var(--t-border-rule);">
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Команда найма</h2>
+                <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">
+                  Команда «${esc(prof.team || "Найма")}» · ваша роль: <strong>${prof.activeTeamRole === "team_lead" ? "Тимлид" : "Участник"}</strong>.<br/>
+                  Участники команды видят всех кандидатов и их отчёты.
+                </p>
+              </div>
+              <div class="ns-prof-box">
+                <div id="ns-team-roster" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+                  <div style="font-size:13px;color:var(--t-text-muted);">Загрузка состава команды…</div>
+                </div>
+                ${(prof.activeTeamRole === "team_lead" || prof.isAdmin) ? `
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <input id="ns-tm-email" type="email" class="ns-input" style="flex:1 1 200px;height:40px;" placeholder="Почта зарегистрированного коллеги" />
+                    <select id="ns-tm-role" class="ns-select" style="height:40px;">
+                      <option value="member">Участник</option>
+                      <option value="team_lead">Тимлид</option>
+                    </select>
+                    <button type="button" id="ns-tm-add" class="ns-btn ns-btn-outline" style="height:40px;">Добавить</button>
+                  </div>
+                  <div id="ns-tm-err" style="display:none;margin-top:6px;font-size:12.5px;color:var(--t-status-negative, #c4242a);"></div>
+                ` : ""}
+              </div>
+            </div>
+          ` : ""}
+
+          ${prof.isAdmin ? `
+            <div class="ns-prof-row" style="margin-top:24px;padding-top:24px;border-top:1px solid var(--t-border-rule);">
+              <div>
+                <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Коды регистрации (админ)</h2>
+                <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">
+                  Регистрация на платформе закрыта. Создавайте одноразовые или многоразовые коды для нужных пользователей.
+                </p>
+              </div>
+              <div class="ns-prof-box">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                  <input id="ns-ac-label" class="ns-input" style="flex:1 1 180px;height:40px;" placeholder="Подпись (например: Для рекрутеров)" />
+                  <input id="ns-ac-max" type="number" min="1" max="500" class="ns-input" style="width:110px;height:40px;" placeholder="Лимит" title="Оставьте пустым для безлимита" />
+                  <button type="button" id="ns-ac-create" class="ns-btn ns-btn-primary" style="height:40px;">Создать код</button>
+                </div>
+                <div id="ns-ac-list" style="display:flex;flex-direction:column;gap:8px;">
+                  <div style="font-size:13px;color:var(--t-text-muted);">Загрузка кодов…</div>
+                </div>
+              </div>
+            </div>
+          ` : ""}
         </div>
       `
     });
@@ -2017,6 +2290,136 @@
       if (nm) nm.textContent = name;
       toast("Профиль сохранён");
     });
+
+    // Live Team Roster management (GET/POST/DELETE /api/teams/:id/members)
+    const rosterEl = root.querySelector("#ns-team-roster");
+    const api61 = authApi();
+    if (rosterEl && prof.activeTeamId && api61 && api61.isHttp && api61.getTeamMembers) {
+      const canManage = prof.activeTeamRole === "team_lead" || prof.isAdmin;
+      async function loadRoster() {
+        const res = await api61.getTeamMembers(prof.activeTeamId);
+        if (!res.ok) {
+          rosterEl.innerHTML = `<div style="font-size:13px;color:var(--t-text-muted);">${esc(res.error || "Не удалось загрузить команду")}</div>`;
+          return;
+        }
+        const members = res.members || [];
+        rosterEl.innerHTML = members.length ? members.map((m) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--t-border-rule);border-radius:10px;">
+            <div>
+              <div style="font-size:13.5px;font-weight:600;">${esc(m.fullName)} <span class="ns-pill ${m.role === "team_lead" ? "ns-pill-info" : "ns-pill-neutral"}" style="font-size:11px;margin-left:6px;">${m.role === "team_lead" ? "Тимлид" : "Участник"}</span></div>
+              <div style="font-size:12px;color:var(--t-text-faint);">${esc(m.email)}</div>
+            </div>
+            ${canManage && m.userId !== prof.id ? `<button type="button" class="ns-link-action" data-rm-uid="${esc(m.userId)}" style="color:var(--t-status-negative, #c4242a);">Убрать</button>` : ""}
+          </div>
+        `).join("") : `<div style="font-size:13px;color:var(--t-text-muted);">В команде пока нет участников.</div>`;
+
+        rosterEl.querySelectorAll("[data-rm-uid]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            const r = await api61.removeTeamMember(prof.activeTeamId, btn.dataset.rmUid);
+            if (r.ok) {
+              toast("Участник убран из команды");
+              loadRoster();
+            } else {
+              btn.disabled = false;
+              toast(r.error || "Не удалось убрать участника");
+            }
+          });
+        });
+      }
+      const addBtn = root.querySelector("#ns-tm-add");
+      if (addBtn) {
+        addBtn.addEventListener("click", async () => {
+          const emailInp = root.querySelector("#ns-tm-email");
+          const roleSel = root.querySelector("#ns-tm-role");
+          const tmErr = root.querySelector("#ns-tm-err");
+          if (tmErr) tmErr.style.display = "none";
+          const email = (emailInp?.value || "").trim();
+          if (!email) return;
+          addBtn.disabled = true;
+          const r = await api61.addTeamMember(prof.activeTeamId, email, roleSel?.value || "member");
+          addBtn.disabled = false;
+          if (!r.ok) {
+            if (tmErr) { tmErr.textContent = r.error || "Ошибка"; tmErr.style.display = "block"; }
+            return;
+          }
+          emailInp.value = "";
+          toast("Участник добавлен в команду");
+          loadRoster();
+        });
+      }
+      loadRoster();
+    }
+
+    // Admin Platform Invite Codes manager (GET/POST /api/admin/invite-codes)
+    const acListEl = root.querySelector("#ns-ac-list");
+    if (acListEl && prof.isAdmin && api61 && api61.isHttp && api61.listAdminInviteCodes) {
+      async function loadCodes() {
+        const res = await api61.listAdminInviteCodes();
+        if (!res.ok) {
+          acListEl.innerHTML = `<div style="font-size:13px;color:var(--t-text-muted);">${esc(res.error || "Ошибка загрузки кодов")}</div>`;
+          return;
+        }
+        const codes = res.codes || [];
+        acListEl.innerHTML = codes.length ? codes.map((c) => {
+          const limitTxt = c.maxUses ? `${c.usedCount}/${c.maxUses}` : `${c.usedCount} / ∞`;
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--t-border-rule);border-radius:10px;${c.isActive ? "" : "opacity:0.55;"}">
+              <div>
+                <div style="font-family:'IBM Plex Mono',monospace;font-size:13.5px;font-weight:600;">${esc(c.code)} <span class="ns-pill ${c.isActive ? "ns-pill-positive" : "ns-pill-neutral"}" style="font-family:'IBM Plex Sans',sans-serif;font-size:11px;margin-left:6px;">${c.isActive ? "Активен" : "Отозван"}</span></div>
+                <div style="font-size:12px;color:var(--t-text-faint);">${esc(c.label || "Без подписи")} · использован: ${limitTxt}</div>
+              </div>
+              <div style="display:flex;gap:10px;">
+                <button type="button" class="ns-link-action" data-ac-copy="${esc(c.code)}">Копировать</button>
+                ${c.isActive ? `<button type="button" class="ns-link-action" data-ac-revoke="${esc(c.id)}" style="color:var(--t-status-negative, #c4242a);">Отозвать</button>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("") : `<div style="font-size:13px;color:var(--t-text-muted);">Дополнительных кодов в БД пока нет (действует переменная PLATFORM_INVITE_CODE).</div>`;
+
+        acListEl.querySelectorAll("[data-ac-copy]").forEach((b) => {
+          b.addEventListener("click", async () => {
+            try { await navigator.clipboard.writeText(b.dataset.acCopy); } catch (_) {}
+            toast(`Код скопирован: ${b.dataset.acCopy}`);
+          });
+        });
+        acListEl.querySelectorAll("[data-ac-revoke]").forEach((b) => {
+          b.addEventListener("click", async () => {
+            b.disabled = true;
+            const r = await api61.revokeAdminInviteCode(b.dataset.acRevoke);
+            if (r.ok) {
+              toast("Код отозван");
+              loadCodes();
+            } else {
+              b.disabled = false;
+              toast(r.error || "Ошибка");
+            }
+          });
+        });
+      }
+      const createBtn = root.querySelector("#ns-ac-create");
+      if (createBtn) {
+        createBtn.addEventListener("click", async () => {
+          const lbl = (root.querySelector("#ns-ac-label")?.value || "").trim();
+          const maxRaw = (root.querySelector("#ns-ac-max")?.value || "").trim();
+          createBtn.disabled = true;
+          const r = await api61.createAdminInviteCode({
+            label: lbl || "Инвайт-код",
+            maxUses: maxRaw ? Number(maxRaw) : null
+          });
+          createBtn.disabled = false;
+          if (!r.ok) {
+            toast(r.error || "Не удалось создать код");
+            return;
+          }
+          if (root.querySelector("#ns-ac-label")) root.querySelector("#ns-ac-label").value = "";
+          if (root.querySelector("#ns-ac-max")) root.querySelector("#ns-ac-max").value = "";
+          toast(`Создан код: ${r.inviteCode?.code || ""}`);
+          loadCodes();
+        });
+      }
+      loadCodes();
+    }
 
     return root;
   }
