@@ -7,7 +7,7 @@
 2. **Сервер блокирует утечки** (`LLM_LOCKED=true`):
    - `GET /api/ai/config` и `GET /api/health` никогда не возвращают `apiKey` и скрывают `baseUrl`.
    - `POST /api/ai/config` возвращает `403` (подменить URL/ключ из браузера невозможно).
-   - Без авторизации `/api/health` отдает только `{"ok": true}` (для health-check Render).
+   - Без авторизации `/api/health` отдаёт только `{"ok": true}` (для health-check Render).
 3. **Закрытый вход по почте (`AUTH_ENABLED=true`)**:
    - Все маршруты (`/` и `/api/*`) закрыты до входа через `/auth/login`.
    - Пускает **только** email-адреса из `ALLOWED_EMAILS` по одноразовому 6-значному коду (TTL 10 мин, макс. 5 попыток).
@@ -21,7 +21,7 @@
 ### Шаг 1. Подключите репозиторий
 1. Зайдите на [render.com](https://render.com) → **New +** → **Blueprint** (или **Web Service**).
 2. Подключите ваш **приватный** GitHub-репозиторий и выберите ветку (`R&D` или `main` после мержа).
-3. Если создаете **Web Service** вручную:
+3. Если создаёте **Web Service** вручную:
    - **Runtime**: `Python 3`
    - **Build Command**: *(оставьте пустым)*
    - **Start Command**: `python server.py`
@@ -53,13 +53,13 @@
 3. В разделе **SMTP & API → API Keys** создайте ключ (`xkeysib-...`).
 4. Добавьте в Environment Variables Render:
    - `BREVO_API_KEY` = `<ваш ключ xkeysib-...>`
-   - `MAIL_FROM` = `ваша.почта@gmail.com` *(подтвержденный отправитель в Brevo)*
+   - `MAIL_FROM` = `ваша.почта@gmail.com` *(подтверждённый отправитель в Brevo)*
 
 #### Способ Б — Resend API (для теста на свой email или со своим доменом)
 - `RESEND_API_KEY` = `re_...`
-- `MAIL_FROM` = `onboarding@resend.dev` *(или ваш подтвержденный домен)*
+- `MAIL_FROM` = `onboarding@resend.dev` *(или ваш подтверждённый домен)*
 
-#### Способ В — SMTP (только на платном тарифе Render или на своем VPS)
+#### Способ В — SMTP (только на платном тарифе Render или на своём VPS)
 - `SMTP_HOST`, `SMTP_PORT` (`465`), `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`
 
 ### Шаг 4. Деплой и управление доступом

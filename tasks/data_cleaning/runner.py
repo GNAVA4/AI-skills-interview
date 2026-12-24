@@ -7,10 +7,11 @@ Supports two-tier execution:
 
 import json
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
+
+from tasks.sandbox import run_sandboxed_python
 
 TASK_DIR = Path(__file__).resolve().parent
 TEST_FILE = TASK_DIR / "tests" / "test_cleaner.py"
@@ -69,13 +70,7 @@ def run_real_tests(candidate_code: str, timeout_sec: float = 5.0, include_hidden
 
         t0 = time.perf_counter()
         try:
-            proc = subprocess.run(
-                [sys.executable, str(driver)],
-                cwd=str(tmp_path),
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-            )
+            proc = run_sandboxed_python(driver, tmp_path, timeout_sec=timeout_sec)
         except subprocess.TimeoutExpired:
             return {
                 "passed": 0,

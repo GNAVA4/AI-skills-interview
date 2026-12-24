@@ -3,6 +3,12 @@ backend_config.json
 .env
 .env.*
 
+# Local SQLite database
+data/
+*.db
+*.db-wal
+*.db-shm
+
 # Python cache
 __pycache__/
 *.py[cod]

@@ -203,7 +203,7 @@
       ? diff.lines
           .map((op) => {
             if (op.type === "sep") {
-              return `<div class="cv-diff-sep">··· скрыто ${op.count} неизмененных строк ···</div>`;
+              return `<div class="cv-diff-sep">··· скрыто ${op.count} неизменённых строк ···</div>`;
             }
             const sign = op.type === "add" ? "+" : op.type === "del" ? "−" : " ";
             const oldStr = op.oldNo != null ? String(op.oldNo) : "";

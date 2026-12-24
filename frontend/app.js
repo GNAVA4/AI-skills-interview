@@ -310,6 +310,9 @@
     // Archetype C: GUEST / AUTH / CENTERED FLOW (56px Topbar + Scrollable Centered Body)
     if (k0h === 56) {
       rootEl.classList.add("shell-centered");
+      if (AUTH_SCREEN_IDS.has(scr.id)) {
+        rootEl.classList.add("is-auth-screen");
+      }
       rootEl.style.cssText += ";position:relative;left:0;top:0;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;";
       const topBar = kids[0];
       const body = kids[1];
@@ -771,13 +774,29 @@
 
     const doSwap = () => {
       screenLayer.innerHTML = "";
-      const rootEl = renderNode(scr.root, false);
-      if (scr.modal) {
-        rootEl.style.left = "50%";
-        rootEl.style.top = "50%";
-        rootEl.style.transform = "translate(-50%, -50%)";
+      const nativeFn = window.__NATIVE_SCREENS__ && window.__NATIVE_SCREENS__[screenId];
+      let rootEl;
+      if (nativeFn) {
+        rootEl = nativeFn({
+          screenId,
+          scr,
+          navigateTo,
+          openOverlay,
+          goBack: () => {
+            if (historyIdx > 0) btnBack.click();
+            else navigateTo("1:1246");
+          }
+        });
+        rootEl.dataset.nativeScreen = screenId;
       } else {
-        applyResponsiveShell(rootEl, scr);
+        rootEl = renderNode(scr.root, false);
+        if (scr.modal) {
+          rootEl.style.left = "50%";
+          rootEl.style.top = "50%";
+          rootEl.style.transform = "translate(-50%, -50%)";
+        } else {
+          applyResponsiveShell(rootEl, scr);
+        }
       }
       screenLayer.appendChild(rootEl);
       screenLayer.classList.remove("fade-out");
@@ -1020,6 +1039,25 @@
     }
   });
 
+  const PUBLIC_SCREEN_IDS = new Set([
+    "1:1246", "65:10096", "1:1371",
+    "1:1424", "1:1480", "1:1534", "1:1581", "1:1612",
+    "99:12631", "99:12795", "99:12959", "99:13123", "99:13287",
+    "99:13451", "99:13611", "99:13771", "99:13931"
+  ]);
+
+  const rawNavigateTo = navigateTo;
+  navigateTo = function guardedNavigateTo(screenId, opts = {}) {
+    const auth = window.__APP_AUTH__;
+    if (auth && auth.isHttp && auth.isChecked() && !auth.isAuthenticated() && !PUBLIC_SCREEN_IDS.has(screenId)) {
+      if (window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.showToast) {
+        window.__PROTO_ENHANCE__.showToast("Войдите в аккаунт или зарегистрируйтесь по коду приглашения");
+      }
+      return rawNavigateTo("1:1424", opts);
+    }
+    return rawNavigateTo(screenId, opts);
+  };
+
   // --- Init ---
   if (window.__PROTO_ENHANCE__) {
     window.__PROTO_ENHANCE__.init({
@@ -1049,9 +1087,24 @@
   buildDrawer();
 
   const hashMatch = window.location.hash.match(/screen=([^&]+)/);
-  const initialId = hashMatch && DATA.screens[decodeURIComponent(hashMatch[1])]
+  const requestedId = hashMatch && DATA.screens[decodeURIComponent(hashMatch[1])]
     ? decodeURIComponent(hashMatch[1])
     : DATA.startScreen;
 
-  navigateTo(initialId);
+  const auth = window.__APP_AUTH__;
+  if (auth && auth.isHttp) {
+    auth.bootstrap().then((info) => {
+      if (info && info.authenticated) {
+        const startId = AUTH_SCREEN_IDS.has(requestedId) || requestedId === "1:1246" || requestedId === "65:10096"
+          ? "1:1671"
+          : requestedId;
+        navigateTo(startId, { replaceHistory: true });
+      } else {
+        const startId = PUBLIC_SCREEN_IDS.has(requestedId) ? requestedId : "1:1424";
+        navigateTo(startId, { replaceHistory: true });
+      }
+    });
+  } else {
+    navigateTo(requestedId);
+  }
 })();

@@ -27,7 +27,7 @@ def analyze_code_quality(
     expected_fn: str | None = None,
     expected_params: list[str] | None = None,
     task_profile: str = "debug_existing",
-    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing"),
+    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing", "wallet"),
 ) -> dict[str, Any]:
     src = str(code or "")
     issues: list[str] = []
@@ -87,7 +87,7 @@ def analyze_code_quality(
                     api_preserved = False
                     issues.append(f"Изменена сигнатура `{expected_fn}`: отсутствуют параметры {', '.join(missing)}")
                 else:
-                    strengths.append(f"Публичный контракт `{expected_fn}({', '.join(expected_params)})` сохранен")
+                    strengths.append(f"Публичный контракт `{expected_fn}({', '.join(expected_params)})` сохранён")
             else:
                 strengths.append(f"Публичная функция `{expected_fn}` сохранена")
 
@@ -109,12 +109,44 @@ def analyze_code_quality(
             const_txt = " ".join(
                 str(v.value) for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
             ).upper()
-            if any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
-                if any(v for v in node.values if isinstance(v, ast.FormattedValue)):
-                    # Check if interpolation looks like direct user data (tenant_id / status) rather than safe column list
-                    expr_src = ast.unparse(node) if hasattr(ast, "unparse") else ""
-                    if any(tok in expr_src for tok in ("tenant_id", "status =", "where_clause")):
-                        sql_fstring_risk = True
+            fmt_nodes = [v for v in node.values if isinstance(v, ast.FormattedValue)]
+            if fmt_nodes:
+                expr_src = ast.unparse(node) if hasattr(ast, "unparse") else ""
+                fmt_exprs = [
+                    (ast.unparse(fv.value) if hasattr(ast, "unparse") else "").lower()
+                    for fv in fmt_nodes
+                ]
+                has_quoted_interp = ("'{" in expr_src) or ('"{' in expr_src)
+                unsafe_user_vars = ("tenant_id", "status", "user_id", "query", "email", "name")
+                interpolates_user_var = any(
+                    any(
+                        uvar == fe or fe.endswith(f".{uvar}") or f"'{uvar}'" in fe or f'"{uvar}"' in fe
+                        for uvar in unsafe_user_vars
+                    )
+                    for fe in fmt_exprs
+                    if "status_reason" not in fe and "col" not in fe and "clause" not in fe and "filter" not in fe
+                )
+                has_sql_kw = any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "WHERE "))
+                if has_sql_kw and (has_quoted_interp or interpolates_user_var):
+                    sql_fstring_risk = True
+                elif interpolates_user_var and has_quoted_interp:
+                    sql_fstring_risk = True
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
+            # Single-arg execute(f"SELECT ... {var}") without bound params sequence is SQLi risk
+            # unless only interpolating safe structural column/clause names (no quotes/user vars)
+            if len(node.args) == 1 and isinstance(node.args[0], ast.JoinedStr):
+                arg0 = node.args[0]
+                fmt_nodes = [v for v in arg0.values if isinstance(v, ast.FormattedValue)]
+                if fmt_nodes:
+                    const_txt = " ".join(
+                        str(v.value) for v in arg0.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                    ).upper()
+                    expr_src = ast.unparse(arg0) if hasattr(ast, "unparse") else ""
+                    if any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")):
+                        if ("'{" in expr_src) or ('"{' in expr_src) or any(
+                            v in expr_src for v in ("{tenant_id", "{status}", "{status ", "{user_id")
+                        ):
+                            sql_fstring_risk = True
     if sql_fstring_risk:
         antipatterns.append("Потенциальная SQL-инъекция через f-строку в SQL-запросе")
     antipatterns = sorted(set(antipatterns))

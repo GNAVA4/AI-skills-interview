@@ -14,17 +14,49 @@ Open:
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from backend.accounts import (
+    add_team_member,
+    create_platform_invite_code,
+    create_team,
+    get_active_user_by_id,
+    list_platform_invite_codes,
+    list_team_members,
+    list_user_teams,
+    login_user,
+    preview_interview_invite_code,
+    register_user,
+    remove_team_member,
+    revoke_platform_invite_code,
+    serialize_user,
+    update_user_profile,
+)
+from backend.attempts import (
+    get_attempt_detail,
+    list_my_attempts,
+    prepare_attempt_chat,
+    record_attempt_chat_turn,
+    record_attempt_test_run,
+    save_attempt_draft,
+    start_attempt_comprehension,
+    start_or_resume_attempt,
+    submit_and_grade_attempt,
+    unlock_attempt_hint,
+)
 from backend.assistant import apply_gate, load_task_spec, run_assistant_turn
 from backend.auth import (
     build_clear_cookie,
     build_session_cookie,
     check_ai_rate_limit,
+    check_auth_ip_rate_limit,
+    check_test_run_rate_limit,
+    decode_session_cookie,
     get_login_page_html,
     is_access_code_mode,
     is_auth_enabled,
@@ -33,9 +65,30 @@ from backend.auth import (
     verify_otp,
     verify_session_cookie,
 )
+from backend.db import get_db
+from backend.hiring import (
+    accept_invitation_by_code,
+    create_invitation,
+    create_rubric_profile,
+    delete_rubric_profile,
+    list_my_invitations,
+    list_rubric_profiles,
+    list_team_candidates,
+    remind_invitation,
+    update_rubric_profile,
+)
+from backend.review import (
+    add_attempt_comment,
+    get_team_comparison,
+    list_attempt_comments,
+    override_attempt_evaluation,
+    re_evaluate_attempt,
+    submit_attempt_decision,
+    submit_hiring_decision,
+)
 from urllib.parse import parse_qs, urlparse
 from backend.grader import grade_attempt_with_llm
-from backend.llm_client import is_live_llm_provider
+from backend.llm_client import is_live_llm_provider, provider_display_name
 from tasks.registry import get_task_payload, list_runnable_tasks, normalize_task_id, run_task_tests
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -55,44 +108,122 @@ DEFAULT_AI_CONFIG = {
 }
 
 
+_RUNTIME_PROVIDER_LOCK = threading.Lock()
+_RUNTIME_PROVIDER_OVERRIDE: str | None = None
+_VALID_PROVIDERS = ("neuroadapter", "lmstudio", "stub")
+
+
 def is_config_locked() -> bool:
-    """Lock config endpoints whenever LLM secrets/URL are injected via env vars."""
+    """Lock raw URL/token editing whenever LLM secrets/URL are injected via env vars."""
     flag = os.environ.get("LLM_LOCKED", "").strip().lower()
     if flag in ("1", "true", "yes", "on"):
         return True
-    return bool(os.environ.get("LLM_API_TOKEN") or os.environ.get("LLM_API_URL"))
+    return bool(
+        os.environ.get("LLM_API_TOKEN")
+        or os.environ.get("LLM_API_URL")
+        or os.environ.get("LMSTUDIO_API_URL")
+    )
 
 
-def load_ai_config() -> dict:
-    cfg = dict(DEFAULT_AI_CONFIG)
+def _read_local_config_file() -> dict:
     if CONFIG_FILE.exists():
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            cfg.update(data)
+            if isinstance(data, dict):
+                return data
         except Exception:
             pass
-    # Environment variables always take precedence over local file
-    if os.environ.get("LLM_PROVIDER"):
-        cfg["provider"] = os.environ["LLM_PROVIDER"].strip()
-    if os.environ.get("LLM_API_URL"):
-        cfg["baseUrl"] = os.environ["LLM_API_URL"].strip()
-    if os.environ.get("LLM_MODEL"):
-        cfg["model"] = os.environ["LLM_MODEL"].strip()
-    if os.environ.get("LLM_API_TOKEN"):
-        cfg["apiKey"] = os.environ["LLM_API_TOKEN"].strip()
-    if os.environ.get("LLM_NEURO_TYPE"):
-        cfg["neuroType"] = os.environ["LLM_NEURO_TYPE"].strip()
+    return {}
+
+
+def build_provider_config(provider: str | None = None) -> dict:
+    """Resolve effective server-side config for a specific provider ('neuroadapter' | 'lmstudio' | 'stub')."""
+    file_cfg = _read_local_config_file()
+    locked = is_config_locked()
+
+    if provider is None:
+        with _RUNTIME_PROVIDER_LOCK:
+            override = _RUNTIME_PROVIDER_OVERRIDE
+        active = (
+            override
+            or os.environ.get("LLM_PROVIDER", "").strip().lower()
+            or str(file_cfg.get("provider") or DEFAULT_AI_CONFIG["provider"]).strip().lower()
+        )
+    else:
+        active = str(provider).strip().lower()
+    if active not in _VALID_PROVIDERS:
+        active = "neuroadapter"
+
+    temp = float(DEFAULT_AI_CONFIG["temperature"])
     if os.environ.get("LLM_TEMPERATURE"):
         try:
-            cfg["temperature"] = float(os.environ["LLM_TEMPERATURE"])
+            temp = float(os.environ["LLM_TEMPERATURE"])
         except ValueError:
             pass
-    return cfg
+    elif isinstance(file_cfg.get("temperature"), (int, float)):
+        temp = float(file_cfg["temperature"])
+
+    if active == "lmstudio":
+        env_url = os.environ.get("LMSTUDIO_API_URL", "").strip()
+        if not env_url and os.environ.get("LLM_PROVIDER", "").strip().lower() == "lmstudio":
+            env_url = os.environ.get("LLM_API_URL", "").strip()
+        file_url = str(file_cfg.get("lmstudioBaseUrl") or (file_cfg.get("baseUrl") if file_cfg.get("provider") == "lmstudio" else "") or "").strip()
+        base_url = env_url or ("" if locked else (file_url or "http://127.0.0.1:1234/v1"))
+        model = (
+            os.environ.get("LMSTUDIO_MODEL", "").strip()
+            or (os.environ.get("LLM_MODEL", "").strip() if os.environ.get("LLM_PROVIDER", "").strip().lower() == "lmstudio" else "")
+            or str(file_cfg.get("lmstudioModel") or (file_cfg.get("model") if file_cfg.get("provider") == "lmstudio" else "") or "qwen3.6-35b-a3b").strip()
+        )
+        api_key = os.environ.get("LMSTUDIO_API_KEY", "").strip()
+        return {
+            "provider": "lmstudio",
+            "baseUrl": base_url,
+            "model": model,
+            "apiKey": api_key,
+            "neuroType": "",
+            "temperature": temp,
+        }
+
+    if active == "stub":
+        return {
+            "provider": "stub",
+            "baseUrl": "",
+            "model": "offline-stub",
+            "apiKey": "",
+            "neuroType": "",
+            "temperature": temp,
+        }
+
+    # neuroadapter (default)
+    base_url = (
+        os.environ.get("LLM_API_URL", "").strip()
+        or str(file_cfg.get("neuroBaseUrl") or (file_cfg.get("baseUrl") if file_cfg.get("provider", "neuroadapter") == "neuroadapter" else "") or DEFAULT_AI_CONFIG["baseUrl"]).strip()
+    )
+    model = (
+        os.environ.get("LLM_MODEL", "").strip()
+        or str(file_cfg.get("neuroModel") or (file_cfg.get("model") if file_cfg.get("provider", "neuroadapter") == "neuroadapter" else "") or DEFAULT_AI_CONFIG["model"]).strip()
+    )
+    api_key = os.environ.get("LLM_API_TOKEN", "").strip() or str(file_cfg.get("apiKey") or "").strip()
+    neuro_type = os.environ.get("LLM_NEURO_TYPE", "").strip() or str(file_cfg.get("neuroType") or DEFAULT_AI_CONFIG["neuroType"]).strip()
+    return {
+        "provider": "neuroadapter",
+        "baseUrl": base_url,
+        "model": model,
+        "apiKey": api_key,
+        "neuroType": neuro_type,
+        "temperature": temp,
+    }
+
+
+def load_ai_config() -> dict:
+    return build_provider_config(None)
 
 
 def sanitize_public_config(cfg: dict) -> dict:
     """Strip secrets before sending config to browser. Never expose apiKey (or baseUrl when locked)."""
     locked = is_config_locked()
+    neuro_cfg = build_provider_config("neuroadapter")
+    lm_cfg = build_provider_config("lmstudio")
     return {
         "provider": cfg.get("provider", "neuroadapter"),
         "model": cfg.get("model", "qwen3.6-35b-a3b-code"),
@@ -100,75 +231,227 @@ def sanitize_public_config(cfg: dict) -> dict:
         "temperature": cfg.get("temperature", 0.2),
         "hasApiKey": bool(cfg.get("apiKey")),
         "locked": locked,
+        "providers": {
+            "neuroadapter": {
+                "configured": bool(neuro_cfg.get("apiKey")),
+                "model": neuro_cfg.get("model") or "qwen3.6-35b-a3b-code",
+            },
+            "lmstudio": {
+                "configured": bool(lm_cfg.get("baseUrl")),
+                "model": lm_cfg.get("model") or "qwen3.6-35b-a3b",
+            },
+            "stub": {
+                "configured": True,
+                "model": "offline-stub",
+            },
+        },
     }
 
 
 def save_ai_config(cfg: dict) -> dict:
-    existing = load_ai_config()
+    existing = _read_local_config_file()
     incoming = dict(cfg or {})
     if incoming.get("apiKey") in (None, "", "lm-studio"):
         if existing.get("apiKey") and existing.get("apiKey") != "lm-studio":
             incoming["apiKey"] = existing["apiKey"]
     if not incoming.get("neuroType") and existing.get("neuroType"):
         incoming["neuroType"] = existing["neuroType"]
-    merged = {**existing, **incoming}
+    prov = str(incoming.get("provider") or existing.get("provider") or "neuroadapter").strip().lower()
+    merged = {**DEFAULT_AI_CONFIG, **existing, **incoming, "provider": prov}
+    if prov == "lmstudio":
+        if incoming.get("baseUrl"):
+            merged["lmstudioBaseUrl"] = incoming["baseUrl"]
+        if incoming.get("model"):
+            merged["lmstudioModel"] = incoming["model"]
+    elif prov == "neuroadapter":
+        if incoming.get("baseUrl"):
+            merged["neuroBaseUrl"] = incoming["baseUrl"]
+        if incoming.get("model"):
+            merged["neuroModel"] = incoming["model"]
     CONFIG_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-    return merged
+    with _RUNTIME_PROVIDER_LOCK:
+        global _RUNTIME_PROVIDER_OVERRIDE
+        _RUNTIME_PROVIDER_OVERRIDE = None
+    with _HEARTBEAT_LOCK:
+        _HEARTBEAT_CACHE["result"] = None
+        _HEARTBEAT_CACHE["ts"] = 0.0
+    return load_ai_config()
 
 
-def probe_lm_studio(base_url: str) -> dict:
-    """Backend health check to LM Studio /v1/models (no browser CORS needed)."""
-    url = (base_url or "http://127.0.0.1:1234/v1").rstrip("/") + "/models"
-    req = urllib.request.Request(url, method="GET")
+def probe_lm_studio(base_url: str, api_key: str = "") -> dict:
+    """Backend health check to LM Studio / OpenAI-compatible /v1/models (no browser CORS needed)."""
+    locked = is_config_locked()
+    clean_base = str(base_url or "").strip().rstrip("/")
+    if not clean_base:
+        return {
+            "ok": False,
+            "models": [],
+            "provider": "lmstudio",
+            "error": "URL туннеля LM Studio (LMSTUDIO_API_URL) не задан на сервере.",
+        }
+    url = clean_base + ("/models" if not clean_base.endswith("/models") else "")
+    headers = {
+        "User-Agent": "AI-Skills-Interview/1.0",
+        "ngrok-skip-browser-warning": "true",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-            models = [m.get("id") for m in payload.get("data", []) if m.get("id")]
-            return {"ok": True, "url": url, "models": models, "provider": "lmstudio"}
+            models = [m.get("id") for m in payload.get("data", []) if isinstance(m, dict) and m.get("id")]
+            res = {"ok": True, "models": models, "provider": "lmstudio"}
+            if not locked:
+                res["url"] = url
+            return res
+    except Exception as e:
+        target_label = "туннелю LM Studio" if locked else url
+        res = {
+            "ok": False,
+            "models": [],
+            "provider": "lmstudio",
+            "error": f"LM Studio не отвечает по {target_label} ({e.__class__.__name__}). Проверьте Local Server и туннель.",
+        }
+        if not locked:
+            res["url"] = url
+        return res
+
+
+_HEARTBEAT_LOCK = threading.Lock()
+_HEARTBEAT_CACHE: dict = {"ts": 0.0, "key": None, "result": None}
+HEARTBEAT_CACHE_TTL_S = 15.0  # Balances ~15s outage detection with zero hammering across concurrent tabs
+
+
+def probe_neuroadapter_models(cfg: dict) -> dict:
+    """Zero-GPU health check to department NeuroAdapter via POST /api/models."""
+    from backend.llm_client import resolve_llm_endpoint
+
+    model = str(cfg.get("model") or DEFAULT_AI_CONFIG["model"]).strip()
+    gen_url = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
+    models_url = (
+        gen_url[: -len("/api/generate")] + "/api/models"
+        if gen_url.endswith("/api/generate")
+        else gen_url.rstrip("/") + "/api/models"
+    )
+    api_key = str(cfg.get("apiKey") or "").strip()
+    if not api_key:
+        return {
+            "ok": False,
+            "provider": "neuroadapter",
+            "model": model,
+            "models": [],
+            "error": "Токен NeuroAdapter не задан (укажите LLM_API_TOKEN или backend_config.json).",
+        }
+    body = json.dumps({"type": str(cfg.get("neuroType") or "llamacpp").strip() or "llamacpp"}).encode("utf-8")
+    req = urllib.request.Request(
+        models_url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, list):
+                return {
+                    "ok": False,
+                    "provider": "neuroadapter",
+                    "model": model,
+                    "models": [],
+                    "error": "NeuroAdapter вернул некорректный ответ на /api/models.",
+                }
+            model_ids = [str(m.get("id")) for m in data if isinstance(m, dict) and m.get("id")]
+            matched = next((m for m in data if isinstance(m, dict) and m.get("id") == model), None)
+            if model and not matched:
+                return {
+                    "ok": False,
+                    "provider": "neuroadapter",
+                    "model": model,
+                    "models": model_ids,
+                    "error": f"Модель {model} сейчас недоступна в NeuroAdapter.",
+                }
+            model_status = "available"
+            if isinstance(matched, dict) and isinstance(matched.get("status"), dict):
+                model_status = str(matched["status"].get("value") or "available")
+            return {
+                "ok": True,
+                "provider": "neuroadapter",
+                "model": model,
+                "modelStatus": model_status,
+                "models": model_ids,
+            }
     except Exception as e:
         return {
             "ok": False,
-            "url": url,
+            "provider": "neuroadapter",
+            "model": model,
             "models": [],
-            "provider": "lmstudio",
-            "error": f"LM Studio не отвечает по {url} ({e.__class__.__name__}). Запустите Local Server в LM Studio.",
+            "error": f"NeuroAdapter не отвечает ({e.__class__.__name__}).",
         }
 
 
 def probe_neuroadapter(cfg: dict) -> dict:
-    """Backend health check to department NeuroAdapter (/api/generate)."""
-    from backend.llm_client import build_llm_request, resolve_llm_endpoint
+    """Backend health check to department NeuroAdapter (zero-GPU /api/models check)."""
+    res = probe_neuroadapter_models(cfg)
+    if not is_config_locked():
+        from backend.llm_client import resolve_llm_endpoint
 
+        res["url"] = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
+    return res
+
+
+def get_llm_heartbeat(cfg: dict, force: bool = False) -> dict:
+    """Cached LLM availability check (zero-GPU for NeuroAdapter) safe for concurrent clients."""
+    provider = str(cfg.get("provider") or "neuroadapter").strip().lower()
     model = str(cfg.get("model") or DEFAULT_AI_CONFIG["model"]).strip()
-    url = resolve_llm_endpoint({**cfg, "provider": "neuroadapter"})
-    if not str(cfg.get("apiKey") or "").strip():
-        return {
-            "ok": False,
-            "url": url,
-            "models": [],
-            "provider": "neuroadapter",
-            "error": "Токен NeuroAdapter не задан (укажите LLM_API_TOKEN или backend_config.json).",
-        }
-    payload = {
+    cache_key = (
+        provider,
+        str(cfg.get("baseUrl") or ""),
+        model,
+        bool(str(cfg.get("apiKey") or "").strip()),
+        str(cfg.get("neuroType") or "llamacpp"),
+    )
+    now = time.monotonic()
+    with _HEARTBEAT_LOCK:
+        cached_res = _HEARTBEAT_CACHE.get("result")
+        if (
+            not force
+            and cached_res is not None
+            and _HEARTBEAT_CACHE.get("key") == cache_key
+            and (now - float(_HEARTBEAT_CACHE.get("ts") or 0.0)) < HEARTBEAT_CACHE_TTL_S
+        ):
+            return {**cached_res, "cached": True}
+
+    if provider == "neuroadapter":
+        probe = probe_neuroadapter_models(cfg)
+    elif provider == "lmstudio":
+        probe = probe_lm_studio(cfg.get("baseUrl") or "", cfg.get("apiKey") or "")
+        probe.pop("url", None)
+    else:
+        probe = {"ok": True, "provider": provider, "model": model, "models": []}
+
+    result = {
+        "ok": bool(probe.get("ok")),
+        "provider": provider,
         "model": model,
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 8,
-        "temperature": 0.0,
-        "stream": False,
+        "modelStatus": probe.get("modelStatus"),
+        "checkedAt": int(time.time()),
+        "ttlSeconds": int(HEARTBEAT_CACHE_TTL_S),
+        "cached": False,
     }
-    req = build_llm_request({**cfg, "provider": "neuroadapter"}, payload)
-    try:
-        with urllib.request.urlopen(req, timeout=10.0) as resp:
-            _ = json.loads(resp.read().decode("utf-8", errors="replace"))
-            return {"ok": True, "url": url, "models": [model], "provider": "neuroadapter"}
-    except Exception as e:
-        return {
-            "ok": False,
-            "url": url,
-            "models": [],
-            "provider": "neuroadapter",
-            "error": f"NeuroAdapter не отвечает по {url} ({e.__class__.__name__}).",
-        }
+    if not result["ok"] and probe.get("error"):
+        result["error"] = str(probe["error"])
+
+    with _HEARTBEAT_LOCK:
+        _HEARTBEAT_CACHE["ts"] = time.monotonic()
+        _HEARTBEAT_CACHE["key"] = cache_key
+        _HEARTBEAT_CACHE["result"] = dict(result)
+    return result
 
 
 def evaluate_dedupe_code(code: str) -> dict:
@@ -245,7 +528,7 @@ def build_stub_agent_reply(prompt: str, spec: dict | None = None) -> dict:
     if spec and spec.get("id") and spec.get("id") != "orders_dedupe":
         file_name = spec.get("file") or "solution.py"
         return {
-            "text": f"Для задачи `{spec.get('title') or spec.get('id')}` (`{file_name}`) включена работа через подключенную LLM. Проверьте настройки модели или опишите требуемые изменения.",
+            "text": f"Для задачи `{spec.get('title') or spec.get('id')}` (`{file_name}`) включена работа через подключённую LLM. Проверьте настройки модели или опишите требуемые изменения.",
             "code": None,
             "snippet": None,
             "toolSummary": None,
@@ -300,7 +583,7 @@ def build_stub_agent_reply(prompt: str, spec: dict | None = None) -> dict:
         }
     if any(w in low for w in ("рефактор", "упрост", "читаем", "чист", "_order_key")):
         return {
-            "text": "Вынес построение ключа в чистую функцию `_order_key(order)` — код стал проще читать и тестировать, API `deduplicate_orders` сохранен.",
+            "text": "Вынес построение ключа в чистую функцию `_order_key(order)` — код стал проще читать и тестировать, API `deduplicate_orders` сохранён.",
             "code": (
                 'def _order_key(order: dict) -> tuple:\n'
                 '    ts_minute = str(order.get("created_at") or "")[:16]\n'
@@ -467,37 +750,56 @@ class AppHandler(SimpleHTTPRequestHandler):
     def _client_ip(self) -> str:
         xff = self.headers.get("X-Forwarded-For", "").strip()
         if xff:
-            return xff.split(",")[0].strip()
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                # Reverse proxies (Render) append the real client IP at the end; rightmost resists header spoofing.
+                return parts[-1]
         return self.client_address[0] if self.client_address else "unknown"
 
     def _is_https(self) -> bool:
         proto = self.headers.get("X-Forwarded-Proto", "").strip().lower()
         return proto == "https" or os.environ.get("COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes")
 
-    def _require_auth(self, is_api: bool) -> str | None:
-        """Enforce Email OTP session when AUTH_ENABLED/ALLOWED_EMAILS is active."""
-        if not is_auth_enabled():
-            return "local"
-        user = verify_session_cookie(self.headers.get("Cookie"))
-        if user:
-            return user
-        if is_api:
-            self._send_json({"ok": False, "error": "Требуется авторизация"}, 401)
-        else:
-            self.send_response(302)
-            self.send_header("Location", "/auth/login")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+    def _current_user(self) -> dict | None:
+        """Resolve active DB user from signed session cookie (returns user row dict or None)."""
+        data = decode_session_cookie(self.headers.get("Cookie"))
+        if not data:
+            return None
+        uid = data.get("uid")
+        if uid:
+            db = get_db()
+            return get_active_user_by_id(db, str(uid), int(data.get("sv") or 1))
+        # Legacy email-only cookie fallback (if any old session cookie exists)
+        email = verify_session_cookie(self.headers.get("Cookie"))
+        if email:
+            db = get_db()
+            row = db.fetchone("SELECT * FROM users WHERE email = ? AND is_active = 1", (email,))
+            if row:
+                return row
         return None
 
-    def _read_json(self) -> dict:
+    def _require_user(self) -> dict | None:
+        """Enforce authenticated DB user on protected /api/* routes."""
+        user = self._current_user()
+        if user:
+            return user
+        self._send_json({"ok": False, "error": "Требуется авторизация"}, 401)
+        return None
+
+    def _read_json(self) -> tuple[dict | None, int | None]:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
-            return {}
+            return {}, None
         if length > 2 * 1024 * 1024:
-            raise ValueError("Payload too large")
-        raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+            return None, 413
+        try:
+            raw = self.rfile.read(length)
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                return None, 400
+            return parsed, None
+        except Exception:
+            return None, 400
 
     def _sse_event(self, event_name: str, payload: dict):
         msg = f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -508,46 +810,228 @@ class AppHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?")[0]
 
         if path == "/auth/login":
-            if not is_auth_enabled() or verify_session_cookie(self.headers.get("Cookie")):
-                self.send_response(302)
-                self.send_header("Location", "/index.html")
-                self.end_headers()
-                return
-            return self._send_html(get_login_page_html())
+            target = "/index.html" if self._current_user() else "/index.html#screen=1:1424"
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
 
-        if path == "/auth/me":
-            user = verify_session_cookie(self.headers.get("Cookie")) if is_auth_enabled() else "local"
-            return self._send_json({"authEnabled": is_auth_enabled(), "authenticated": bool(user), "email": user})
+        if path in ("/auth/me", "/api/auth/me"):
+            db = get_db()
+            user = self._current_user()
+            return self._send_json({
+                "ok": True,
+                "authEnabled": True,
+                "registrationClosed": True,
+                "dbBackend": db.backend_name,
+                "authenticated": bool(user),
+                "email": user["email"] if user else None,
+                "user": serialize_user(db, user) if user else None,
+            })
+
+        # Public safe preview of an interview invite code for screen 3.3
+        if path == "/api/invitations/preview":
+            qs = parse_qs(urlparse(self.path).query)
+            code = (qs.get("code") or [""])[0]
+            status, payload = preview_interview_invite_code(get_db(), code)
+            return self._send_json(payload, status)
 
         # Minimal unauthenticated health check for Render/uptime probes (leaks zero config/secrets)
         if path == "/api/health":
-            if is_auth_enabled() and not verify_session_cookie(self.headers.get("Cookie")):
+            user = self._current_user()
+            if not user:
                 return self._send_json({"ok": True})
             cfg = load_ai_config()
             pub_cfg = sanitize_public_config(cfg)
-            lm = {"ok": True, "provider": cfg.get("provider")} if cfg.get("provider") == "neuroadapter" else probe_lm_studio(cfg["baseUrl"])
-            return self._send_json({"ok": True, "backend": "python-local", "config": pub_cfg, "lmStudio": lm})
+            lm = get_llm_heartbeat(cfg)
+            return self._send_json({
+                "ok": True,
+                "backend": "python-local",
+                "dbBackend": get_db().backend_name,
+                "config": pub_cfg,
+                "lmStudio": lm,
+            })
 
-        is_api = path.startswith("/api/")
-        if not self._require_auth(is_api=is_api):
-            return
+        if path.startswith("/api/"):
+            user = self._require_user()
+            if not user:
+                return
+            db = get_db()
 
-        if path == "/api/ai/config":
-            return self._send_json(sanitize_public_config(load_ai_config()))
-        if path == "/api/tasks":
-            return self._send_json({"ok": True, "tasks": list_runnable_tasks()})
-        if path == "/api/task/starter":
-            qs = parse_qs(urlparse(self.path).query)
-            task_id = normalize_task_id((qs.get("taskId") or [None])[0])
-            return self._send_json(get_task_payload(task_id))
+            if path == "/api/profile":
+                return self._send_json({"ok": True, "user": serialize_user(db, user)})
+            if path == "/api/teams":
+                return self._send_json({"ok": True, "teams": list_user_teams(db, user["id"])})
+            if path == "/api/invitations/mine":
+                status, payload = list_my_invitations(db, user)
+                return self._send_json(payload, status)
+            if path == "/api/attempts/mine":
+                qs = parse_qs(urlparse(self.path).query)
+                q_task_id = (qs.get("taskId") or [None])[0]
+                status, payload = list_my_attempts(db, user, task_id=q_task_id)
+                return self._send_json(payload, status)
+            m_att_comments = re.fullmatch(r"/api/attempts/([^/]+)/comments", path)
+            if m_att_comments:
+                status, payload = list_attempt_comments(db, user, m_att_comments.group(1))
+                return self._send_json(payload, status)
+            m_att = re.fullmatch(r"/api/attempts/([^/]+)", path)
+            if m_att:
+                status, payload = get_attempt_detail(db, user, m_att.group(1))
+                return self._send_json(payload, status)
+            if path == "/api/comparison":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = get_team_comparison(
+                    db,
+                    user,
+                    team_id=(qs.get("teamId") or [None])[0],
+                    task_id=(qs.get("taskId") or [None])[0],
+                )
+                return self._send_json(payload, status)
+            if path == "/api/candidates":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = list_team_candidates(
+                    db,
+                    user,
+                    team_id=(qs.get("teamId") or [None])[0],
+                    task_id=(qs.get("taskId") or [None])[0],
+                    candidate_id=(qs.get("candidateId") or [None])[0],
+                    status_filter=(qs.get("status") or [None])[0],
+                    q=(qs.get("q") or [None])[0],
+                )
+                return self._send_json(payload, status)
+            if path == "/api/rubric-profiles":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = list_rubric_profiles(db, user, team_id=(qs.get("teamId") or [None])[0])
+                return self._send_json(payload, status)
+            m_team_members = re.fullmatch(r"/api/teams/([^/]+)/members", path)
+            if m_team_members:
+                status, payload = list_team_members(db, user, m_team_members.group(1))
+                return self._send_json(payload, status)
+            if path == "/api/admin/invite-codes":
+                status, payload = list_platform_invite_codes(db, user)
+                return self._send_json(payload, status)
+            if path == "/api/ai/config":
+                return self._send_json(sanitize_public_config(load_ai_config()))
+            if path == "/api/ai/heartbeat":
+                qs = parse_qs(urlparse(self.path).query)
+                force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
+                return self._send_json(get_llm_heartbeat(load_ai_config(), force=force))
+            if path == "/api/tasks":
+                return self._send_json({"ok": True, "tasks": list_runnable_tasks()})
+            if path == "/api/task/starter":
+                qs = parse_qs(urlparse(self.path).query)
+                task_id = normalize_task_id((qs.get("taskId") or [None])[0])
+                return self._send_json(get_task_payload(task_id))
+            return self._send_json({"ok": False, "error": "Not found"}, 404)
+
         return super().do_GET()
+
+    def do_PATCH(self):
+        path = self.path.split("?")[0]
+        body, err_code = self._read_json()
+        if err_code == 413:
+            return self._send_json({"ok": False, "error": "Слишком большой запрос (> 2 МБ)"}, 413)
+        if err_code or body is None:
+            return self._send_json({"ok": False, "error": "Invalid JSON"}, 400)
+
+        user = self._require_user()
+        if not user:
+            return
+        db = get_db()
+
+        if path == "/api/profile":
+            status, payload, updated, refresh_cookie = update_user_profile(db, user, body)
+            extra = None
+            if updated and refresh_cookie:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        updated["email"],
+                        self._is_https(),
+                        user_id=updated["id"],
+                        session_version=int(updated.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        m_rp = re.fullmatch(r"/api/rubric-profiles/([^/]+)", path)
+        if m_rp:
+            status, payload = update_rubric_profile(db, user, m_rp.group(1), body)
+            return self._send_json(payload, status)
+
+        m_draft = re.fullmatch(r"/api/attempts/([^/]+)/draft", path)
+        if m_draft:
+            status, payload = save_attempt_draft(db, user, m_draft.group(1), body)
+            return self._send_json(payload, status)
+
+        return self._send_json({"ok": False, "error": "Not found"}, 404)
+
+    def do_DELETE(self):
+        path = self.path.split("?")[0]
+        user = self._require_user()
+        if not user:
+            return
+        db = get_db()
+
+        m_rm = re.fullmatch(r"/api/teams/([^/]+)/members/([^/]+)", path)
+        if m_rm:
+            status, payload = remove_team_member(db, user, m_rm.group(1), m_rm.group(2))
+            return self._send_json(payload, status)
+
+        m_rp_del = re.fullmatch(r"/api/rubric-profiles/([^/]+)", path)
+        if m_rp_del:
+            status, payload = delete_rubric_profile(db, user, m_rp_del.group(1))
+            return self._send_json(payload, status)
+
+        return self._send_json({"ok": False, "error": "Not found"}, 404)
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        try:
-            body = self._read_json()
-        except Exception:
-            return self._send_json({"error": "Invalid JSON"}, 400)
+        body, err_code = self._read_json()
+        if err_code == 413:
+            return self._send_json({"ok": False, "error": "Слишком большой запрос (> 2 МБ)"}, 413)
+        if err_code or body is None:
+            return self._send_json({"ok": False, "error": "Invalid JSON"}, 400)
+
+        # === Public Auth Endpoints ===
+        if path == "/api/auth/register":
+            if not check_auth_ip_rate_limit(self._client_ip()):
+                return self._send_json({"ok": False, "error": "Слишком много попыток. Попробуйте через несколько минут."}, 429)
+            status, payload, user_row = register_user(get_db(), body)
+            extra = None
+            if user_row:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        user_row["email"],
+                        self._is_https(),
+                        user_id=user_row["id"],
+                        session_version=int(user_row.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path == "/api/auth/login":
+            if not check_auth_ip_rate_limit(self._client_ip()):
+                return self._send_json({"ok": False, "error": "Слишком много попыток. Попробуйте через несколько минут."}, 429)
+            status, payload, user_row = login_user(get_db(), body.get("email", ""), body.get("password", ""))
+            extra = None
+            if user_row:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        user_row["email"],
+                        self._is_https(),
+                        user_id=user_row["id"],
+                        session_version=int(user_row.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path in ("/auth/logout", "/api/auth/logout"):
+            return self._send_json(
+                {"ok": True},
+                200,
+                extra_headers={"Set-Cookie": build_clear_cookie(self._is_https())},
+            )
 
         if path == "/auth/login-code":
             if not is_auth_enabled() or not is_access_code_mode():
@@ -569,39 +1053,175 @@ class AppHandler(SimpleHTTPRequestHandler):
             extra = {"Set-Cookie": build_session_cookie(email, self._is_https())} if email else None
             return self._send_json(payload, status, extra_headers=extra)
 
-        if path == "/auth/logout":
-            return self._send_json(
-                {"ok": True},
-                200,
-                extra_headers={"Set-Cookie": build_clear_cookie(self._is_https())},
-            )
-
-        actor = self._require_auth(is_api=True)
-        if not actor:
+        # === Authenticated API Endpoints ===
+        user = self._require_user()
+        if not user:
             return
+        actor = user["id"]
+        db = get_db()
+
+        if path == "/api/profile":
+            status, payload, updated, refresh_cookie = update_user_profile(db, user, body)
+            extra = None
+            if updated and refresh_cookie:
+                extra = {
+                    "Set-Cookie": build_session_cookie(
+                        updated["email"],
+                        self._is_https(),
+                        user_id=updated["id"],
+                        session_version=int(updated.get("session_version") or 1),
+                    )
+                }
+            return self._send_json(payload, status, extra_headers=extra)
+
+        if path == "/api/teams":
+            status, payload = create_team(db, user, body.get("name", ""))
+            return self._send_json(payload, status)
+
+        if path == "/api/invitations":
+            status, payload = create_invitation(db, user, body)
+            return self._send_json(payload, status)
+
+        if path == "/api/invitations/accept":
+            status, payload = accept_invitation_by_code(db, user, body.get("code", ""))
+            return self._send_json(payload, status)
+
+        m_remind = re.fullmatch(r"/api/invitations/([^/]+)/remind", path)
+        if m_remind:
+            status, payload = remind_invitation(db, user, m_remind.group(1))
+            return self._send_json(payload, status)
+
+        m_inv_dec = re.fullmatch(r"/api/invitations/([^/]+)/decision", path)
+        if m_inv_dec:
+            status, payload = submit_hiring_decision(db, user, m_inv_dec.group(1), body)
+            return self._send_json(payload, status)
+
+        if path == "/api/rubric-profiles":
+            status, payload = create_rubric_profile(db, user, body)
+            return self._send_json(payload, status)
+
+        if path == "/api/attempts/start":
+            status, payload = start_or_resume_attempt(db, user, body)
+            return self._send_json(payload, status)
+
+        m_att_hints = re.fullmatch(r"/api/attempts/([^/]+)/hints", path)
+        if m_att_hints:
+            status, payload = unlock_attempt_hint(db, user, m_att_hints.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_comp = re.fullmatch(r"/api/attempts/([^/]+)/comprehension-start", path)
+        if m_att_comp:
+            status, payload = start_attempt_comprehension(db, user, m_att_comp.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_submit = re.fullmatch(r"/api/attempts/([^/]+)/submit", path)
+        if m_att_submit:
+            if not check_ai_rate_limit(actor):
+                return self._send_json({"ok": False, "error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
+            status, payload = submit_and_grade_attempt(db, user, m_att_submit.group(1), body, load_ai_config())
+            return self._send_json(payload, status)
+
+        m_att_dec = re.fullmatch(r"/api/attempts/([^/]+)/decision", path)
+        if m_att_dec:
+            status, payload = submit_attempt_decision(db, user, m_att_dec.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_comm = re.fullmatch(r"/api/attempts/([^/]+)/comments", path)
+        if m_att_comm:
+            status, payload = add_attempt_comment(db, user, m_att_comm.group(1), body)
+            return self._send_json(payload, status)
+
+        m_att_reeval = re.fullmatch(r"/api/attempts/([^/]+)/re-evaluate", path)
+        if m_att_reeval:
+            if not check_ai_rate_limit(actor):
+                return self._send_json({"ok": False, "error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
+            status, payload = re_evaluate_attempt(db, user, m_att_reeval.group(1), body, load_ai_config())
+            return self._send_json(payload, status)
+
+        m_att_override = re.fullmatch(r"/api/attempts/([^/]+)/override", path)
+        if m_att_override:
+            status, payload = override_attempt_evaluation(db, user, m_att_override.group(1), body)
+            return self._send_json(payload, status)
+
+        m_add_mem = re.fullmatch(r"/api/teams/([^/]+)/members", path)
+        if m_add_mem:
+            status, payload = add_team_member(
+                db, user, m_add_mem.group(1), body.get("email", ""), body.get("role", "member")
+            )
+            return self._send_json(payload, status)
+
+        if path == "/api/admin/invite-codes":
+            status, payload = create_platform_invite_code(db, user, body)
+            return self._send_json(payload, status)
+
+        if path == "/api/admin/invite-codes/revoke":
+            status, payload = revoke_platform_invite_code(db, user, str(body.get("id") or ""))
+            return self._send_json(payload, status)
+
+        if path == "/api/admin/demo/reset":
+            if not user.get("is_admin") or not user.get("is_demo"):
+                return self._send_json({"ok": False, "error": "Доступно только для админского демо-аккаунта."}, 403)
+            demo_pass = os.environ.get("DEMO_ADMIN_PASSWORD", "").strip() or "demo1234"
+            info = db.ensure_demo_showcase(user["email"], demo_pass, reset=True)
+            return self._send_json({"ok": True, "demo": info})
 
         if path == "/api/ai/config":
+            if not user.get("is_admin"):
+                return self._send_json(
+                    {"ok": False, "error": "Изменять настройки ИИ-провайдера может только администратор."},
+                    403,
+                )
             if is_config_locked():
-                return self._send_json({"ok": False, "error": "Конфигурация ИИ зафиксирована на сервере"}, 403)
+                prov = str(body.get("provider") or "").strip().lower()
+                if prov not in _VALID_PROVIDERS:
+                    return self._send_json({"ok": False, "error": "Неизвестный провайдер ИИ"}, 400)
+                target_cfg = build_provider_config(prov)
+                if prov == "lmstudio" and not target_cfg.get("baseUrl"):
+                    return self._send_json(
+                        {"ok": False, "error": "URL туннеля LM Studio (LMSTUDIO_API_URL) не задан на сервере."},
+                        400,
+                    )
+                with _RUNTIME_PROVIDER_LOCK:
+                    global _RUNTIME_PROVIDER_OVERRIDE
+                    _RUNTIME_PROVIDER_OVERRIDE = prov
+                with _HEARTBEAT_LOCK:
+                    _HEARTBEAT_CACHE["result"] = None
+                    _HEARTBEAT_CACHE["ts"] = 0.0
+                return self._send_json({"ok": True, "config": sanitize_public_config(load_ai_config())})
             saved = save_ai_config(body)
             return self._send_json({"ok": True, "config": sanitize_public_config(saved)})
 
         if path == "/api/ai/test-connection":
+            # Read-only health check allowed for ALL authenticated users (non-admins probe only server-configured endpoints -> zero SSRF)
             cfg = load_ai_config()
-            if is_config_locked():
-                return self._send_json({"ok": True, "locked": True, "provider": cfg.get("provider"), "models": [cfg.get("model", "")]})
             prov = str(body.get("provider") or cfg.get("provider") or "neuroadapter").strip().lower()
+            if prov not in _VALID_PROVIDERS:
+                prov = "neuroadapter"
+            if prov == "stub":
+                return self._send_json({"ok": True, "provider": "stub", "models": ["offline-stub"]})
+            if is_config_locked() or not user.get("is_admin"):
+                target_cfg = build_provider_config(prov)
+                if prov == "neuroadapter":
+                    return self._send_json(probe_neuroadapter(target_cfg))
+                return self._send_json(probe_lm_studio(target_cfg.get("baseUrl") or "", target_cfg.get("apiKey") or ""))
+            base_cfg = build_provider_config(prov)
             merged_probe = {
-                **cfg,
+                **base_cfg,
                 "provider": prov,
-                "baseUrl": body.get("baseUrl") or cfg.get("baseUrl"),
-                "model": body.get("model") or cfg.get("model"),
+                "baseUrl": body.get("baseUrl") or base_cfg.get("baseUrl"),
+                "model": body.get("model") or base_cfg.get("model"),
             }
             if prov == "neuroadapter":
                 return self._send_json(probe_neuroadapter(merged_probe))
-            return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or ""))
+            return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or "", merged_probe.get("apiKey") or ""))
 
         if path == "/api/workspace/run-tests":
+            if not check_test_run_rate_limit(actor):
+                return self._send_json({"ok": False, "error": "Слишком частые запуски тестов. Подождите минуту."}, 429)
+            attempt_id = str(body.get("attemptId") or "").strip()
+            if attempt_id:
+                status, res = record_attempt_test_run(db, user, attempt_id, body.get("code", ""))
+                return self._send_json(res, status)
             task_id = normalize_task_id(body.get("taskId"))
             res = run_task_tests(task_id, body.get("code", ""), include_hidden=False)
             return self._send_json(res)
@@ -609,17 +1229,29 @@ class AppHandler(SimpleHTTPRequestHandler):
         if path == "/api/ai/evaluate":
             if not check_ai_rate_limit(actor):
                 return self._send_json({"error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
+            attempt_id = str(body.get("attemptId") or "").strip()
+            if attempt_id:
+                status, payload = submit_and_grade_attempt(db, user, attempt_id, body, load_ai_config())
+                if status == 200 and isinstance(payload.get("evaluation"), dict):
+                    return self._send_json(payload["evaluation"], 200)
+                return self._send_json(payload, status)
             res = grade_attempt_with_llm(body, load_ai_config())
             return self._send_json(res)
 
         if path == "/api/ai/chat":
             if not check_ai_rate_limit(actor):
                 return self._send_json({"error": "Превышен лимит запросов к ИИ. Подождите минуту."}, 429)
-            return self._handle_ai_chat_sse(body)
+            attempt_id = str(body.get("attemptId") or "").strip()
+            chat_ctx = None
+            if attempt_id:
+                st_code, chat_ctx, err_msg = prepare_attempt_chat(db, user, attempt_id)
+                if err_msg or not chat_ctx:
+                    return self._send_json({"ok": False, "error": err_msg or "Чат недоступен."}, st_code)
+            return self._handle_ai_chat_sse(body, attempt_ctx=chat_ctx, db=db)
 
         return self._send_json({"error": "Not found"}, 404)
 
-    def _handle_ai_chat_sse(self, body: dict):
+    def _handle_ai_chat_sse(self, body: dict, attempt_ctx: dict | None = None, db=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -627,9 +1259,14 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
         cfg = load_ai_config()
-        task_id = normalize_task_id(body.get("taskId"))
+        att_row = attempt_ctx.get("attempt") if isinstance(attempt_ctx, dict) else None
+        task_id = normalize_task_id(att_row["task_id"] if att_row else body.get("taskId"))
         prompt = body.get("prompt", "")
-        history = body.get("history", [])
+        if att_row and att_row.get("mode") == "interview":
+            # Authoritative server-recorded transcript in interview mode
+            history = attempt_ctx.get("history") or []
+        else:
+            history = body.get("history", [])
         current_code = body.get("currentCode", "")
         agent_mode = body.get("agentMode", "approve")
         last_test_result = body.get("lastTestResult")
@@ -643,6 +1280,22 @@ class AppHandler(SimpleHTTPRequestHandler):
         ]
         if str(prompt or "").strip():
             user_texts.append(str(prompt).strip())
+
+        def _finish_sse(done_payload: dict):
+            if att_row and db is not None:
+                try:
+                    tok = record_attempt_chat_turn(
+                        db,
+                        att_row["id"],
+                        prompt=prompt,
+                        agent_mode=agent_mode,
+                        current_code=current_code,
+                        res=done_payload,
+                    )
+                    done_payload = {**done_payload, "attemptId": att_row["id"], "usage": tok}
+                except Exception as rec_err:
+                    print(f"[ai/chat] attempt record failed: {rec_err.__class__.__name__}: {rec_err}")
+            self._sse_event("done", done_payload)
 
         # === REAL LLM PROXY BRANCH (LM Studio or NeuroAdapter) ===
         if is_live_llm_provider(cfg):
@@ -660,9 +1313,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                     last_test_result=last_test_result,
                     tests_stale=tests_stale,
                 )
-                self._sse_event("done", res)
+                _finish_sse(res)
                 return
-            except Exception:
+            except Exception as e:
+                print(f"[ai/chat] LLM fallback ({cfg.get('provider')}): {e.__class__.__name__}")
                 # Graceful fallback to backend stub with decision gate applied
                 plan = build_stub_agent_reply(prompt, spec)
                 gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
@@ -672,13 +1326,13 @@ class AppHandler(SimpleHTTPRequestHandler):
                     acc += (" " if i else "") + w
                     self._sse_event("token", {"text": acc})
                     time.sleep(0.015)
-                self._sse_event("done", {
+                _finish_sse({
                     **plan,
                     "text": acc,
                     "code": gated_stub["code"],
                     "snippet": gated_stub["code"],
                     "toolSummary": plan.get("toolSummary") if gated_stub["code"] else None,
-                    "source": "Backend Stub (LM Studio offline)",
+                    "source": f"Backend Stub ({provider_display_name(cfg)} offline)",
                     "gated": gated_stub["gated"],
                     "pendingDecisions": gated_stub["pendingDecisions"],
                     "decisionsMade": gated_stub["decisionsMade"],
@@ -695,7 +1349,7 @@ class AppHandler(SimpleHTTPRequestHandler):
             time.sleep(0.018)
         in_tok = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
         out_tok = 180 + int((len(gated_stub["text"]) + len(gated_stub.get("code") or "")) * 0.45)
-        self._sse_event("done", {
+        _finish_sse({
             **plan,
             "text": acc,
             "code": gated_stub["code"],
@@ -710,8 +1364,10 @@ class AppHandler(SimpleHTTPRequestHandler):
 
 
 def main():
+    db = get_db()
     srv = ThreadingHTTPServer((HOST, PORT), AppHandler)
-    print(f"Server running at http://{HOST}:{PORT}/index.html (API: /api/health, /api/ai/config, /api/ai/chat, /api/ai/evaluate, /api/workspace/run-tests)")
+    srv.daemon_threads = True
+    print(f"Server running at http://{HOST}:{PORT}/index.html (db={db.backend_name}, API: /api/auth/*, /api/profile, /api/teams, /api/ai/*)")
     srv.serve_forever()
 
 
