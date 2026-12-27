@@ -211,6 +211,46 @@
         "Декомпозицию <strong>baseline vs promo_lift и пост-промо спад</strong>",
         "Строгую <strong>walk-forward валидацию и асимметричную бизнес-метрику</strong> вместо R²"
       ]
+    },
+    {
+      id: "ab_campaign_design",
+      title: "Запуск A/B/n-кампании: стратификация и сплит",
+      track: "Данные и ML",
+      meta: "Данные и ML · 3 файла · 3 smoke + 8 скрытых",
+      bankMeta: "Данные и ML · 3 файла · 3 smoke + 8 скрытых",
+      diff: "Средняя",
+      condMeta: "Данные и ML · средняя · 3 файла · с нуля · около 1,5 часов · 3 smoke + 8 скрытых",
+      summary: "Напишите с нуля стратифицированный аллокатор маркетинговых A/B, A/B/C и 25-групповых кампаний с изоляцией броней, holdout и проверками SRM/SMD/мощности.",
+      desc: "Отсейте активные конфликтующие брони и global holdout (не трогая истёкшие), проведите стратификацию по категориям и квантилям LTV, корректно раздайте редкие страты до 25 групп без SRM и верните диагностику баланса и мощности.",
+      files: "experiments/allocator.py (редактируемый)\nexperiments/stats.py (только чтение)\ntests/test_allocator.py",
+      tests: "3 smoke-теста + 8 скрытых тестов (брони/holdout, LTV SMD, веса A/B/C, 25 групп и редкие страты, power_check, ортогональные соли)",
+      constraints: "Только стандартная библиотека Python. Контракт allocate_ab_campaign(users, reservations, campaign) менять нельзя.",
+      tags: ["A/B Testing", "Stratification", "SRM / SMD", "25 Groups"],
+      checks: [
+        "Изоляцию <strong>активных броней и global holdout</strong> по датам и каналам до сплита",
+        "Стратификацию по <strong>категориям и квантилям тяжёлого хвоста LTV</strong> + редкие страты при 25 группах",
+        "Контроль <strong>SRM (хи-квадрат), баланса ковариат (SMD) и мощности (min_group_size)</strong>"
+      ]
+    },
+    {
+      id: "ab_splitter_debug",
+      title: "Аудит мульти-кампанийного A/B-сплиттера",
+      track: "Данные и ML",
+      meta: "Данные и ML · 4 файла · 3 smoke + 8 скрытых",
+      bankMeta: "Данные и ML · 4 файла · 3 smoke + 8 скрытых",
+      diff: "Сложная",
+      condMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 3 smoke + 8 скрытых",
+      summary: "В продакшене утекли клиенты holdout, 42% базы отпало из-за истёкших броней, 312 VIP получили две взаимоисключающие кампании, а в 25-групповом тесте вылез SRM.",
+      desc: "Разберите logs/ab_audit.log и почините experiments/splitter.py: даты броней и holdout, приоритеты и взаимоисключение кампаний в батче vs ортогональные слои, квантили LTV, неравные веса A/B/C, редкие страты на 25 группах, SHA-256 соль и честный power_check.",
+      files: "experiments/splitter.py (редактируемый)\nexperiments/stats.py (только чтение)\nlogs/ab_audit.log\ntests/test_splitter.py",
+      tests: "3 smoke-теста + 8 скрытых тестов (брони/holdout, priority+exclusive, ортогональные слои, LTV SMD, веса A/B/C, 25 групп, power_check, инвариантность к порядку)",
+      constraints: "Только стандартная библиотека Python. Контракт plan_campaigns_split(users, reservations, campaigns) менять нельзя.",
+      tags: ["A/B Platform", "Multi-Campaign", "SRM Audit", "Orthogonal Layers"],
+      checks: [
+        "Починку <strong>внешних броней, holdout и взаимоисключения по priority/exclusive</strong>",
+        "Сохранение <strong>ортогональности независимых слоёв</strong> (уникальная соль SHA-256)",
+        "Устранение <strong>перекоса LTV (SMD) и SRM</strong> на неравных весах A/B/C и 25-групповой матрице"
+      ]
     }
   ];
 
@@ -1656,7 +1696,9 @@
       { id: "wallet", rubricTaskId: "wallet_concurrency", title: "Гонки и утечки в Django-кошельке", track: "Бэкенд", meta: "Бэкенд · сложная · 4 файла · 2 часа · 12 тестов", shortMeta: "Бэкенд · сложная · 4 файла · около 2 часов · 12 автотестов", checks: TASK_LIST[4].checks },
       { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 13 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 13 автотестов", checks: TASK_LIST[2].checks },
       { id: "demand", rubricTaskId: "demand_forecast", title: "Прогноз спроса в Магнит Косметик", track: "Данные и ML", meta: "Данные и ML · сложная · 4 файла · 2 часа · 10 тестов", shortMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 10 автотестов", checks: TASK_LIST[5].checks },
-      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[0].checks }
+      { id: "cleaning", rubricTaskId: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · средняя · 2 файла · 1 час · 13 тестов", shortMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 13 автотестов", checks: TASK_LIST[0].checks },
+      { id: "ab_design", rubricTaskId: "ab_campaign_design", title: "Запуск A/B/n-кампании: стратификация и сплит", track: "Данные и ML", meta: "Данные и ML · средняя · 3 файла · 1,5 часа · 11 тестов", shortMeta: "Данные и ML · средняя · 3 файла · около 1,5 часов · 11 автотестов", checks: TASK_LIST[6].checks },
+      { id: "ab_debug", rubricTaskId: "ab_splitter_debug", title: "Аудит мульти-кампанийного A/B-сплиттера", track: "Данные и ML", meta: "Данные и ML · сложная · 4 файла · 2 часа · 11 тестов", shortMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 11 автотестов", checks: TASK_LIST[7].checks }
     ];
 
     let step = (screenId === "1:4490" || screenId === "25:5226" || screenId === "25:5365" || screenId === "25:5504" || screenId === "25:5643") ? 2

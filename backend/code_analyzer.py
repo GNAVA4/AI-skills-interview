@@ -27,7 +27,7 @@ def analyze_code_quality(
     expected_fn: str | None = None,
     expected_params: list[str] | None = None,
     task_profile: str = "debug_existing",
-    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing", "wallet"),
+    allowed_local_prefixes: tuple[str, ...] = ("orders", "ml", "analytics", "billing", "wallet", "experiments"),
 ) -> dict[str, Any]:
     src = str(code or "")
     issues: list[str] = []
@@ -112,11 +112,12 @@ def analyze_code_quality(
             fmt_nodes = [v for v in node.values if isinstance(v, ast.FormattedValue)]
             if fmt_nodes:
                 expr_src = ast.unparse(node) if hasattr(ast, "unparse") else ""
+                inner_src = expr_src[2:-1] if len(expr_src) >= 3 and expr_src[0] in ("f", "F") else expr_src
                 fmt_exprs = [
                     (ast.unparse(fv.value) if hasattr(ast, "unparse") else "").lower()
                     for fv in fmt_nodes
                 ]
-                has_quoted_interp = ("'{" in expr_src) or ('"{' in expr_src)
+                has_quoted_interp = ("'{" in inner_src) or ('"{' in inner_src)
                 unsafe_user_vars = ("tenant_id", "status", "user_id", "query", "email", "name")
                 interpolates_user_var = any(
                     any(
@@ -127,9 +128,10 @@ def analyze_code_quality(
                     if "status_reason" not in fe and "col" not in fe and "clause" not in fe and "filter" not in fe
                 )
                 has_sql_kw = any(kw in const_txt for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "WHERE "))
+                has_sql_clause = any(kw in const_txt for kw in ("=", " AND ", " OR ", " LIKE ", " IN (", " FROM ", " SET ", " VALUES "))
                 if has_sql_kw and (has_quoted_interp or interpolates_user_var):
                     sql_fstring_risk = True
-                elif interpolates_user_var and has_quoted_interp:
+                elif has_sql_clause and interpolates_user_var and has_quoted_interp:
                     sql_fstring_risk = True
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
             # Single-arg execute(f"SELECT ... {var}") without bound params sequence is SQLi risk

@@ -131,14 +131,14 @@ class _MockTursoHandler(BaseHTTPRequestHandler):
 
 
 class TestStage0SecurityAndFixes(unittest.TestCase):
-    def test_all_6_runners_scrub_parent_env_secrets(self):
+    def test_all_8_runners_scrub_parent_env_secrets(self):
         os.environ["TURSO_AUTH_TOKEN"] = "TOP_SECRET_TURSO_42"
         os.environ["LLM_API_TOKEN"] = "TOP_SECRET_LLM_99"
         os.environ["AUTH_SECRET"] = "TOP_SECRET_AUTH_77"
         try:
             probe_code = "import os\nraise RuntimeError(repr(dict(os.environ)))\n"
             tasks = list_runnable_tasks()
-            self.assertEqual(len(tasks), 6)
+            self.assertEqual(len(tasks), 8)
             for t in tasks:
                 res = run_task_tests(t["id"], probe_code, include_hidden=False)
                 s = json.dumps(res, ensure_ascii=False)
@@ -154,6 +154,9 @@ class TestStage0SecurityAndFixes(unittest.TestCase):
         qa = analyze_code_quality("from wallet.models import Wallet\ndef process():\n    return True\n")
         self.assertTrue(qa["stdlib_only"])
         self.assertEqual(qa["non_stdlib_imports"], [])
+        qa_exp = analyze_code_quality("from experiments.stats import chi2_srm_test\ndef allocate_ab_campaign(users, reservations, campaign):\n    return {}\n")
+        self.assertTrue(qa_exp["stdlib_only"])
+        self.assertEqual(qa_exp["non_stdlib_imports"], [])
 
     def test_scrypt_password_hashing(self):
         h = hash_password("StrongPass123!")

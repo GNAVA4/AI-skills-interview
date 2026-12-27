@@ -108,6 +108,38 @@
       taskProfile: "debug_existing",
       testLabel: "3 smoke + 7 скрытых",
       smokeTotal: 3
+    },
+    ab_campaign_design: {
+      id: "ab_campaign_design",
+      title: "Запуск A/B/n-кампании: стратификация и сплит",
+      track: "Данные и ML",
+      difficulty: "Средняя",
+      metaLine: "Данные и ML · средняя · 3 файла · с нуля · около 1,5 часов · 3 smoke + 8 скрытых тестов",
+      leadDesc: "CRM-маркетинг запускает A/B, A/B/C и матричные кампании до 25 групп. Нужно отловить активные брони и global holdout, застратифицировать базу и проверить качество сплита.",
+      ruleDesc: "Реализуйте allocate_ab_campaign(users, reservations, campaign) в experiments/allocator.py (хелперы статистики в experiments/stats.py): фильтрация броней/holdout и таргетинга, стратификация по категориям и квантилям ltv_30d, работа с редкими стратами на 25 группах без SRM, детерминированная соль и диагностика SRM/SMD/power_check.",
+      filesSummary: "experiments/allocator.py (редактируемый)\nexperiments/stats.py (только чтение)\ntests/test_allocator.py (3 smoke; 8 скрытых)",
+      testsSummary: "3 smoke-теста во время работы + 8 скрытых тестов (брони/holdout, тяжёлый хвост LTV, веса A/B/C, 25 групп и редкие страты, power_check, ортогональность солей, пустые/None поля) при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python + experiments/stats.py. Сохраняйте контракт allocate_ab_campaign(users, reservations, campaign)",
+      file: "experiments/allocator.py",
+      taskProfile: "greenfield_code",
+      testLabel: "3 smoke + 8 скрытых",
+      smokeTotal: 3
+    },
+    ab_splitter_debug: {
+      id: "ab_splitter_debug",
+      title: "Аудит мульти-кампанийного A/B-сплиттера",
+      track: "Данные и ML",
+      difficulty: "Сложная",
+      metaLine: "Данные и ML · сложная · 4 файла и лог · около 2 часов · 3 smoke + 8 скрытых тестов",
+      leadDesc: "После релиза сплиттера утекли клиенты global holdout, 42% базы отпало из-за истёкших броней, 312 VIP получили две взаимоисключающие кампании, а в 25-групповом тесте вылез SRM.",
+      ruleDesc: "Изучите logs/ab_audit.log и experiments/stats.py, почините experiments/splitter.py: даты броней и holdout, приоритезация/взаимоисключение кампаний при сохранении ортогональных слоёв, квантили LTV, неравные веса A/B/C, 25 групп без SRM, SHA-256 соль и честный power_check.",
+      filesSummary: "experiments/splitter.py (редактируемый)\nexperiments/stats.py (только чтение)\nlogs/ab_audit.log (только чтение)\ntests/test_splitter.py (3 smoke; 8 скрытых)",
+      testsSummary: "3 smoke-теста во время работы + 8 скрытых тестов (брони/holdout, priority+exclusive vs ортогональные слои, LTV SMD, веса A/B/C, 25 групп, power_check, дедупликация, инвариантность к порядку) при сдаче",
+      constraintsSummary: "Только стандартная библиотека Python + experiments/stats.py. Сохраняйте контракт plan_campaigns_split(users, reservations, campaigns)",
+      file: "experiments/splitter.py",
+      taskProfile: "debug_existing",
+      testLabel: "3 smoke + 8 скрытых",
+      smokeTotal: 3
     }
   };
 
@@ -228,6 +260,32 @@
         { name: "Постановка запроса", weight: 20 },
         { name: "Проверка ответа ИИ", weight: 25 },
         { name: "Работа с данными", weight: 15 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    ab_campaign_design: {
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 20 },
+        { name: "Дизайн эксперимента и статистика", weight: 20 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
+        { name: "Эффективность", weight: 5 }
+      ],
+      codeWeight: 5,
+      codePenaltyMax: 0
+    },
+    ab_splitter_debug: {
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 20 },
+        { name: "Дизайн эксперимента и статистика", weight: 20 },
         { name: "Граничные случаи", weight: 10 },
         { name: "Понимание решения", weight: 15 },
         { name: "Итерации и правки", weight: 10 },
@@ -5149,7 +5207,9 @@
             { id: "wallet_concurrency", label: "Гонки и утечки в Django-кошельке (Бэкенд · 20 потоков)" },
             { id: "ml_leakage_cv", label: "Утечка признаков в модели (ML · debug · скрытые тесты)" },
             { id: "demand_forecast", label: "Прогноз спроса в Магнит Косметик (ML · ритейл · скрытые тесты)" },
-            { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)" }
+            { id: "data_cleaning", label: "Очистка датасета заказов (Данные · с нуля · скрытые тесты)" },
+            { id: "ab_campaign_design", label: "Запуск A/B/n-кампании: стратификация и сплит (A/B · с нуля · 25 групп)" },
+            { id: "ab_splitter_debug", label: "Аудит мульти-кампанийного A/B-сплиттера (A/B · debug · слои и SRM)" }
           ];
           const whatHtml = activeCatalogTask
             ? `<details class="ws-what-details">
@@ -6518,6 +6578,7 @@
               <option value="core_6">${RUBRIC_PROFILE_PRESETS.core_6.label}</option>
               <option value="backend_incident">${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
               <option value="ml_data">${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
+              <option value="ab_analytics">${RUBRIC_PROFILE_PRESETS.ab_analytics.label}</option>
               <option value="builder_53">Мой профиль из конструктора (5.3)</option>
             </select>
             <button type="button" class="rb-btn-outline" id="es-add-metric" style="font-size:12.5px;padding:6px 10px;" ${isRecalculating ? "disabled" : ""}>+ Добавить метрику</button>
@@ -7889,7 +7950,9 @@
       "Гонки и утечки в Django-кошельке": { id: "wallet_concurrency" },
       "Утечка признаков в модели": { id: "ml_leakage_cv" },
       "Прогноз спроса в Магнит Косметик": { id: "demand_forecast" },
-      "Очистка датасета заказов": { id: "data_cleaning" }
+      "Очистка датасета заказов": { id: "data_cleaning" },
+      "Запуск A/B/n-кампании: стратификация и сплит": { id: "ab_campaign_design" },
+      "Аудит мульти-кампанийного A/B-сплиттера": { id: "ab_splitter_debug" }
     };
 
     const keptRows = [];
@@ -8753,6 +8816,18 @@
         { name: "Итерации и правки", weight: 10 },
         { name: "Эффективность", weight: 5 }
       ]
+    },
+    ab_analytics: {
+      label: "A/B-эксперименты и статистика (7 метрик)",
+      metrics: [
+        { name: "Постановка запроса", weight: 20 },
+        { name: "Проверка ответа ИИ", weight: 20 },
+        { name: "Дизайн эксперимента и статистика", weight: 20 },
+        { name: "Граничные случаи", weight: 10 },
+        { name: "Понимание решения", weight: 15 },
+        { name: "Итерации и правки", weight: 10 },
+        { name: "Эффективность", weight: 5 }
+      ]
     }
   };
 
@@ -8842,6 +8917,7 @@
                 <option value="core_6" ${presetVal === "core_6" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.core_6.label}</option>
                 <option value="backend_incident" ${presetVal === "backend_incident" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
                 <option value="ml_data" ${presetVal === "ml_data" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
+                <option value="ab_analytics" ${presetVal === "ab_analytics" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ab_analytics.label}</option>
                 <option value="builder_53" ${presetVal === "builder_53" ? "selected" : ""}>Мой профиль из конструктора (5.3)</option>
                 ${presetVal === "custom" ? `<option value="custom" selected>Свой набор метрик (${cfg.metrics.length})</option>` : ""}
               </select>

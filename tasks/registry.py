@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from tasks.ab_campaign_design.runner import run_real_tests as run_ab_campaign_design_tests
+from tasks.ab_splitter_debug.runner import run_real_tests as run_ab_splitter_debug_tests
 from tasks.data_cleaning.runner import run_real_tests as run_data_cleaning_tests
 from tasks.demand_forecast.runner import run_real_tests as run_demand_forecast_tests
 from tasks.django_prod_500.runner import run_real_tests as run_django_prod_500_tests
@@ -48,6 +50,15 @@ RECOMMENDED_METRIC_PROFILES: dict[str, list[dict[str, Any]]] = {
         {"name": "Безопасность кода", "weight": 15},
         {"name": "Обработка ошибок", "weight": 10},
         {"name": "Понимание решения", "weight": 15},
+        {"name": "Эффективность", "weight": 5},
+    ],
+    "ab_analytics": [
+        {"name": "Постановка запроса", "weight": 20},
+        {"name": "Проверка ответа ИИ", "weight": 20},
+        {"name": "Дизайн эксперимента и статистика", "weight": 20},
+        {"name": "Граничные случаи", "weight": 10},
+        {"name": "Понимание решения", "weight": 15},
+        {"name": "Итерации и правки", "weight": 10},
         {"name": "Эффективность", "weight": 5},
     ],
 }
@@ -132,6 +143,33 @@ _TASK_DEFINITIONS: dict[str, dict[str, Any]] = {
         "difficulty": "Сложная",
         "supports_hidden": True,
         "runner": run_demand_forecast_tests,
+    },
+    "ab_campaign_design": {
+        "dir": TASKS_DIR / "ab_campaign_design",
+        "starter_rel": "experiments/allocator.py",
+        "test_rel": "tests/test_allocator.py",
+        "extra_files": [
+            "experiments/stats.py",
+        ],
+        "title": "Запуск A/B/n-кампании: стратификация и сплит",
+        "track": "Данные и ML",
+        "difficulty": "Средняя",
+        "supports_hidden": True,
+        "runner": run_ab_campaign_design_tests,
+    },
+    "ab_splitter_debug": {
+        "dir": TASKS_DIR / "ab_splitter_debug",
+        "starter_rel": "experiments/splitter.py",
+        "test_rel": "tests/test_splitter.py",
+        "extra_files": [
+            "experiments/stats.py",
+            "logs/ab_audit.log",
+        ],
+        "title": "Аудит мульти-кампанийного A/B-сплиттера",
+        "track": "Данные и ML",
+        "difficulty": "Сложная",
+        "supports_hidden": True,
+        "runner": run_ab_splitter_debug_tests,
     },
 }
 

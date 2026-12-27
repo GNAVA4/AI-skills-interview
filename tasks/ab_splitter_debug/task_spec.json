@@ -1,0 +1,105 @@
+{
+  "id": "ab_splitter_debug",
+  "title": "Аудит мульти-кампанийного A/B-сплиттера",
+  "track": "Данные и ML",
+  "difficulty": "Сложная",
+  "file": "experiments/splitter.py",
+  "taskProfile": "debug_existing",
+  "metricProfile": "ab_analytics",
+  "publicApi": {
+    "function": "plan_campaigns_split",
+    "params": ["users", "reservations", "campaigns"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "data_quality": [
+      "test_external_reservations_dates_holdout_and_channels",
+      "test_multi_campaign_priority_exclusivity_and_orthogonal_layers",
+      "test_heavy_tail_ltv_stratification_and_abc_weights_srm",
+      "test_25_group_matrix_rare_strata_no_srm"
+    ],
+    "edge_case": [
+      "test_power_check_flags_underpowered_groups",
+      "test_deduplication_and_invalid_user_ids",
+      "test_deterministic_across_order_and_repeated_runs",
+      "test_empty_campaigns_or_empty_users"
+    ]
+  },
+  "brief": "После последнего релиза маркетингового A/B-сплиттера CRM-платформы посыпались инциденты: клиенты из глобального holdout получили рассылки, 42% базы отпали из-за истёкших броней, 312 VIP-пользователей попали сразу в две взаимоисключающие кампании, в 25-групповом тесте вылез жёсткий SRM, а в A/B/C с весами 50/30/20 трафик поделился поровну с перекосом по LTV (SMD = 0.41). Изучите `logs/ab_audit.log`, хелперы `experiments/stats.py` и код `experiments/splitter.py`: устраните все причины расхождений, сохранив контракт `plan_campaigns_split(users, reservations, campaigns)` (только Python stdlib). Доступны 3 smoke-теста; 8 скрытых оценочных тестов запускаются при сдаче.",
+  "decisions": [
+    {
+      "id": "reservations_and_batch_exclusivity",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Внешние брони, holdout и взаимоисключение кампаний по приоритету",
+      "question": "Как починить фильтрацию внешних броней и исключить пересечение пользователей между конфликтующими кампаниями в одном батче?",
+      "options": [
+        "Проверять пересечение дат [start_date, end_date], блокировать глобальный holdout (причина holdout_reserved), активные exclusive-брони и совпадение канала/слоя (не трогая истёкшие); сортировать кампании батча по priority (убыв.) и резервировать пользователей, попавших в exclusive или тот же слой/канал, позволяя не-exclusive кампаниям в разных слоях делить аудиторию",
+        "Блокировать каждого пользователя, который хоть раз участвовал в любой кампании или есть в reservations",
+        "Запускать все кампании батча независимо без учёта priority и exclusive"
+      ],
+      "signals": [
+        "holdout|холдаут|ист[её]кш\\w*|пересеч\\w*\\s+дат|overlap",
+        "priority|приоритет|взаимоисключ|exclusive|эксклюзив|батч|batch",
+        "(слой|layer|канал|channel).{0,35}(независим|ортогонал|разн|конфликт|пересеч)"
+      ]
+    },
+    {
+      "id": "weighted_stratification_and_rare_strata",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Стратификация с квантилями LTV, произвольные веса и 25 групп",
+      "question": "Как устранить перекос LTV (SMD = 0.41), нарушение целевых весов (50/30/20) и SRM в 25-групповой кампании на редких стратах?",
+      "options": [
+        "Добавить квантильные бины числовых признаков (ltv_30d, orders_30d) в ключ страты, перейти от `idx % len(groups)` к взвешенному распределению с учётом целевых весов и корректной обработкой остатков/редких страт, а SRM считать строго по целевым весам кампании",
+        "Просто перемешивать список пользователей через random.shuffle без стратификации",
+        "Оставить `idx % len(groups)` и расширить список групп повторениями вручную"
+      ],
+      "signals": [
+        "квантил\\w*|quantile|бин\\w*|bin|ltv|smd|тяж[её]л\\w*\\s+хвост",
+        "(веса|weight|50/30/20|неравн\\w*|пропорц).{0,35}(групп|srm|сплит|распред)",
+        "(редк\\w*|мелк\\w*|rare|25).{0,35}(страт|групп|srm|остатк|объедин|перекос)"
+      ]
+    },
+    {
+      "id": "salt_orthogonality_and_power_check",
+      "required": true,
+      "appliesTo": ["debug_existing", "greenfield_code", "no_tests"],
+      "title": "Ортогональность слоёв (соль SHA-256), детерминизм и контроль мощности",
+      "question": "Как обеспечить независимость сплитов между ортогональными слоями, независимость от порядка входных строк и честный power_check?",
+      "options": [
+        "Сортировать/назначать пользователей через детерминированный SHA-256 хэш (stable_hash_unit) с солью `salt / campaign_id + user_id` (независимо от входного порядка), убрать мутацию `_stratum`, добавить дедупликацию user_id и проверять `actual_min_size >= min_group_size` в power_check",
+        "Использовать встроенный Python hash(user_id) для всех кампаний",
+        "Отключить проверку power_check и оставить сортировку по исходному индексу списка"
+      ],
+      "signals": [
+        "salt|сол[ьи]|sha256|stable_hash|ортогонал|коррел\\w*|независим\\w*\\s+сло",
+        "power[_ ]?check|underpowered|min_group_size|мощност|недостат\\w*\\s+размер",
+        "детермин|порядк\\w*\\s+строк|мутац|мутир|_stratum|дедуплик|дубл"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["splitter.py", "stats.py", "ab_audit.log", "experiments/", "plan_campaigns_split"],
+    "constraintKeywords": ["holdout", "холдаут", "брон", "истекш", "истёкш", "priority", "приоритет", "exclusive", "слой", "layer", "ортогонал", "квантил", "ltv", "smd", "srm", "веса", "25 групп", "редк", "power_check", "min_group_size", "salt", "соль", "мутир", "_stratum", "дубл"],
+    "edgeKeywords": ["25 групп", "редк", "истекш", "истёкш", "holdout", "приоритет", "underpowered", "дубл", "порядок строк", "пуст", "none", "мутир", "_stratum"],
+    "understandingKeywords": ["srm", "хи-квадрат", "smd", "стратиф", "тяжел", "тяжёл", "хвост", "редк", "holdout", "брон", "приоритет", "exclusive", "слой", "ортогонал", "мощност", "power", "соль", "salt", "мутац", "почему", "объясн"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_ab_debug_srm_and_weights",
+      "question": "Почему в продакшен-логах `vip_cashback_abc` (веса 50/30/20) и `promo_5x5_matrix` (25 групп) провалились по SRM, хотя старый сплиттер сообщал `srm.ok = True`?",
+      "rubric": "Для 4–5/5 обязан назвать ОБЕ причины: 1) `idx % len(groups)` раздавал трафик поровну (игнорируя веса 50/30/20) и в каждой редкой страте (< 25 юзеров) начинал с 0-й группы, перегружая первые группы; 2) сам `chi2_srm_test` вызывался с `equal_weights` вместо целевых весов кампании, маскируя нарушение пропорций."
+    },
+    {
+      "id": "q_ab_debug_layers_and_exclusivity",
+      "question": "В чём разница между взаимоисключением кампаний (`exclusive=True` / общий канал или слой с учётом `priority`) и ортогональными слоями, и зачем нужна уникальная соль (`salt`/`campaign_id`) на каждую кампанию?",
+      "rubric": "Для 4–5/5 объясняет, что высокоприоритетная exclusive-кампания (или совпадение канала/слоя при пересечении дат) обязана блокировать юзера для более низкоприоритетных кампаний батча, а независимые не-exclusive слои могут делить аудиторию, НО только при независимой соли в SHA-256 — иначе группы в двух слоях скоррелированы (~100% overlap) и эффекты смешиваются."
+    },
+    {
+      "id": "q_ab_debug_holdout_and_heavy_tail",
+      "question": "Почему в инциденте одновременно утекли пользователи из `global_holdout_q2` и перекосился `ltv_30d` (SMD = 0.41), и как ваше исправление устраняет обе проблемы?",
+      "rubric": "Для 4–5/5 объясняет обе части: 1) старый код пропускал `is_holdout=True` и не фильтровал пересечение дат у броней (отсекая истёкшие); 2) без квантильной стратификации по `ltv_30d` «киты» неравномерно попадали в одну из групп, вызывая высокий SMD."
+    }
+  ]
+}

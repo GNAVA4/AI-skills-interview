@@ -105,6 +105,7 @@ def slugify_metric_key(name: str) -> str:
         "Эффективность": "efficiency",
         "Потребление токенов": "token_economy",
         "Работа с данными": "data_engineering",
+        "Дизайн эксперимента и статистика": "experiment_design",
         "Граничные случаи": "edge_cases",
         "Диагностика инцидента": "incident_diagnosis",
         "Безопасность кода": "code_security",
@@ -785,6 +786,7 @@ class Database:
             "core_6": "Базовый профиль (6 метрик)",
             "backend_incident": "Бэкенд-инциденты и безопасность",
             "ml_data": "Данные и ML",
+            "ab_analytics": "A/B-эксперименты и статистика",
         }
         for slug, metrics in RECOMMENDED_METRIC_PROFILES.items():
             pid = f"preset_{slug}"

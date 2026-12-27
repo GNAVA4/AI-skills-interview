@@ -1,0 +1,122 @@
+{
+  "id": "ab_campaign_design",
+  "title": "Запуск A/B/n-кампании: стратификация и сплит",
+  "track": "Данные и ML",
+  "difficulty": "Средняя",
+  "file": "experiments/allocator.py",
+  "taskProfile": "greenfield_code",
+  "metricProfile": "ab_analytics",
+  "publicApi": {
+    "function": "allocate_ab_campaign",
+    "params": ["users", "reservations", "campaign"]
+  },
+  "testVisibility": "smoke_plus_hidden",
+  "testCategories": {
+    "data_quality": [
+      "test_reservations_holdout_channel_and_eligibility_filters",
+      "test_stratification_heavy_tail_ltv_balance",
+      "test_abc_unequal_weights_and_srm_pass",
+      "test_factorial_25_groups_with_rare_strata_no_srm"
+    ],
+    "edge_case": [
+      "test_underpowered_detection_when_below_min_group_size",
+      "test_different_campaign_salts_produce_orthogonal_splits",
+      "test_empty_or_all_excluded_users_handled_cleanly",
+      "test_missing_feature_values_and_none_ltv"
+    ]
+  },
+  "brief": "Команда CRM-маркетинга запускает новые эксперименты — от классического A/B и A/B/C с неравными весами до матричных кампаний на 25 групп (5 категорий × 5 офферов). Реализуйте с нуля функцию `allocate_ab_campaign(users, reservations, campaign)` в `experiments/allocator.py` (хелперы статистики доступны в read-only `experiments/stats.py`, только Python stdlib): очистите и дедуплицируйте базу, отсейте пользователей с активной конфликтующей бронью или глобальным holdout (не трогая истёкшие брони), проведите стратификацию по категориям и квантилям тяжёлохвостых метрик (`ltv_30d`) с корректной обработкой редких страт, детерминированно распределите по группам с учётом весов и верните диагностику SRM, баланса ковариат (SMD) и достаточности выборки (`power_check`). Доступны 3 smoke-теста; 8 скрытых оценочных тестов запускаются при сдаче.",
+  "decisions": [
+    {
+      "id": "reservation_and_eligibility_rules",
+      "required": true,
+      "appliesTo": ["greenfield_code", "debug_existing", "no_tests"],
+      "title": "Изоляция броней, holdout и фильтры таргетинга",
+      "question": "Как корректно определить конфликт пользователя с бронями других кампаний и отфильтровать базу перед сплитом?",
+      "options": [
+        "Проверять пересечение дат [start_date, end_date], блокировать глобальный holdout (всегда), exclusive-брони и совпадение канала, не трогая истёкшие брони; затем применить opt-in, таргетинг, cooldown и дедупликацию user_id с учётом причин исключения",
+        "Исключать всех пользователей, которые хоть раз встречались в таблице reservations, независимо от дат и канала",
+        "Проводить сплит по всей базе, а брони проверять уже после раздачи групп"
+      ],
+      "signals": [
+        "holdout|холдаут|брон\\w*|reserv",
+        "(пересеч\\w*|overlap|даты|истёкш|истекш|активн\\w*).{0,35}(брон|reserv|кампан|date)",
+        "(канал|channel|exclusive|эксклюзив|cooldown|кулдаун|opt[_ -]?in)",
+        "(дедуплик|дублик|excluded_by_reason|причин\\w*\\s+исключ)"
+      ]
+    },
+    {
+      "id": "stratification_and_rare_strata",
+      "required": true,
+      "appliesTo": ["greenfield_code", "debug_existing", "no_tests"],
+      "title": "Стратификация (тяжёлый хвост LTV + редкие страты при 25 группах)",
+      "question": "Как стратифицировать пользователей по категориальным и числовым признакам (ltv_30d) так, чтобы не получить SRM и перекос при 25 группах и мелких стратах?",
+      "options": [
+        "Комбинировать категориальные признаки с квантильными бинами числовых метрик (ltv_30d), а для редких страт (< числа групп) объединять/перераспределять остатки с глобальной смещённой/рандомизированной очередью весов, чтобы первая группа не перегружалась",
+        "Использовать только случайный хэш user_id без стратификации",
+        "В каждой страте всегда раздавать пользователей с индекса 0 (с первой группы) по порядку"
+      ],
+      "signals": [
+        "стратифик|stratif|страт\\w*",
+        "квантил\\w*|quantile|бин\\w*|bin|тяж[её]л\\w*\\s+хвост|ltv",
+        "(редк\\w*|мал\\w*|мелк\\w*|rare).{0,30}(страт|strat|групп|25)|остатк|объедин|fallback|round[- ]?robin|перемеш|сдвиг|смещ"
+      ]
+    },
+    {
+      "id": "deterministic_weights_and_diagnostics",
+      "required": true,
+      "appliesTo": ["greenfield_code", "debug_existing", "no_tests"],
+      "title": "Детерминированный сплит по весам и проверки SRM / SMD / мощности",
+      "question": "Как обеспечить воспроизводимость, независимость разных кампаний и автоматическую проверку качества сплита?",
+      "options": [
+        "Хэшировать (salt / campaign_id + user_id) через SHA-256 (stable_hash_unit) для сортировки/аллокации под произвольные веса, затем проверять SRM (chi-square), баланс ковариат (SMD + макс. расхождение категорий) и power_check по min_group_size",
+        "Использовать встроенный hash(user_id) или random.random() без сида и проверять только равенство размеров групп",
+        "Считать только среднее LTV по всей выборке без проверки отдельных групп"
+      ],
+      "signals": [
+        "srm|sample\\s+ratio|хи[- ]?квадрат|chi2|chi[- ]?square",
+        "smd|standardized\\s+mean|баланс\\s+ковариат|covariate",
+        "salt|сол[ьи]|sha256|stable_hash|детермин\\w*|ортогонал|независим",
+        "power|мощност|min_group_size|underpowered|недостат\\w*\\s+выборк"
+      ]
+    },
+    {
+      "id": "edge_cases_and_immutability",
+      "required": false,
+      "appliesTo": ["greenfield_code", "debug_existing", "no_tests"],
+      "title": "Пустые входы, пропуски признаков и не-мутация",
+      "question": "Как обработать пустую базу, None/пустые поля признаков и сохранность входных структур?",
+      "options": [
+        "Не мутировать входные списки/словари, маппить None/пустые категории в 'unknown', безопасно обрабатывать None в числовых полях и пустые/полностью отсеянные выборки без деления на 0",
+        "Удалять любые строки с None в любом поле"
+      ],
+      "signals": [
+        "мутир|копи\\w*|immutable|не\\s+измен",
+        "none|пуст\\w*|unknown|пропуск|zero|делен\\w*\\s+на\\s+0"
+      ]
+    }
+  ],
+  "telemetrySignals": {
+    "fileKeywords": ["allocator.py", "stats.py", "experiments/", "allocate_ab_campaign", "test_allocator.py"],
+    "constraintKeywords": ["брон", "reserv", "holdout", "холдаут", "стратиф", "квантил", "ltv", "srm", "хи-квадрат", "chi2", "smd", "баланс", "power", "мощност", "min_group_size", "salt", "соль", "веса", "25 групп", "редк", "инвариант", "мутир"],
+    "edgeKeywords": ["25 групп", "редк", "истекш", "истёкш", "holdout", "дубл", "cooldown", "пуст", "none", "unknown", "underpowered", "детермин", "мутир", "неравн"],
+    "understandingKeywords": ["srm", "хи-квадрат", "smd", "стратиф", "тяжел", "тяжёл", "хвост", "редк", "перекос", "holdout", "брон", "мощност", "power", "соль", "salt", "ортогонал", "почему", "объясн"]
+  },
+  "comprehensionQuestions": [
+    {
+      "id": "q_ab_design_reservations_before_split",
+      "question": "Почему исключение забронированных пользователей и global holdout нужно делать ДО стратификации и сплита, а не после раздачи групп?",
+      "rubric": "Для 4–5/5 объясняет, что удаление забронированных пользователей после сплита ломает баланс страт и целевые доли групп (вызывает SRM и смещение ковариат, если брони/holdout неравномерны по сегментам вроде VIP), а также искажает оценку реальной мощности групп (power_check)."
+    },
+    {
+      "id": "q_ab_design_rare_strata_25_groups",
+      "question": "Что ломается в наивной стратификации при запуске матричного теста на 25 групп с мелкими стратами (< 25 пользователей), и как ваше решение избегает SRM?",
+      "rubric": "Для 4–5/5 объясняет, что если в каждой маленькой страте раздавать пользователей с начала списка групп (индекс 0), первые группы систематически получают больше трафика → возникает сильный Sample Ratio Mismatch (SRM); решение использует корректное объединение редких страт и/или детерминированное распределение остатков с равномерным смещением/перестановкой по весам."
+    },
+    {
+      "id": "q_ab_design_heavy_tail_and_salt",
+      "question": "Зачем стратифицировать по квантильным бинам `ltv_30d` и использовать отдельную `salt`/`campaign_id` на каждый эксперимент?",
+      "rubric": "Для 4–5/5 называет ОБЕ части: 1) квантильный биннинг тяжёлого хвоста LTV распределяет «китов» равномерно по всем группам, снижая дисперсию и SMD; 2) отдельная соль (`campaign_id`/`salt` + криптографический хэш) гарантирует воспроизводимость и ортогональность (отсутствие корреляции групп) между разными кампаниями."
+    }
+  ]
+}

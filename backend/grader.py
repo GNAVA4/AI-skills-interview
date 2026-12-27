@@ -64,10 +64,21 @@ BACKEND_INCIDENT_METRIC_SPECS = [
     ("Эффективность", 5),
 ]
 
+AB_ANALYTICS_METRIC_SPECS = [
+    ("Постановка запроса", 20),
+    ("Проверка ответа ИИ", 20),
+    ("Дизайн эксперимента и статистика", 20),
+    ("Граничные случаи", 10),
+    ("Понимание решения", 15),
+    ("Итерации и правки", 10),
+    ("Эффективность", 5),
+]
+
 METRIC_PROFILES: dict[str, list[tuple[str, int]]] = {
     "core_6": METRIC_SPECS,
     "ml_data": ML_DATA_METRIC_SPECS,
     "backend_incident": BACKEND_INCIDENT_METRIC_SPECS,
+    "ab_analytics": AB_ANALYTICS_METRIC_SPECS,
 }
 
 
@@ -134,6 +145,38 @@ def _get_task_domain_copy(task_id: str) -> dict[str, str]:
             "ec_todo": "Валидируйте суммы до транзакции (Decimal, >0, не NaN/Inf, не self-transfer), уберите except: pass и не оставляйте зависшие pending-транзакции.",
             "constraints_hint": "transaction.atomic + select_for_update, порядок блокировки, idempotency_key/409, Decimal + LedgerEntry, hold/capture",
             "edge_hint": "20 потоков, deadlock A↔B, конфликт idempotency_key (409), NaN/Inf/<=0, self-transfer, зависшие pending",
+        }
+    if task_id == "ab_campaign_design":
+        return {
+            "dq_label": "Дизайн эксперимента, брони, стратификация и SRM/SMD",
+            "dq_detail_tpl": "Пройдено {p} из {t} проверок дизайна эксперимента (брони/holdout, стратификация LTV, веса A/B/C, 25 групп без SRM).",
+            "dq_todo": "Исключайте активные конфликтующие брони и holdout до сплита (не трогая истёкшие), стратифицируйте по категориям и квантилям LTV, корректно обрабатывайте редкие страты при 25 группах и проверяйте SRM + SMD.",
+            "dq_judge_rule": (
+                "- \"Дизайн эксперимента и статистика\": 5 — все проверки пройдены: корректная изоляция активных броней/holdout до сплита, "
+                "квантильная стратификация тяжёлого хвоста LTV (SMD <= 0.12), точные веса A/B/C и 25-групповой дизайн с редкими стратами без SRM; "
+                "1–2 — сломаны брони/holdout, высокий SMD по LTV или SRM на 25 группах."
+            ),
+            "dq_cal_note": "проверок дизайна эксперимента, стратификации и SRM/SMD",
+            "ec_detail_tpl": "Пройдено {p} из {t} проверок крайних случаев (power_check при нехватке выборки, ортогональность солей, пустые/None поля).",
+            "ec_todo": "Флагируйте underpowered-группы ниже min_group_size, изолируйте соли SHA-256 по campaign_id и безопасно обрабатывайте пустые входы и None.",
+            "constraints_hint": "изоляция броней/holdout, стратификация + квантили LTV, 25 групп и редкие страты, SRM/SMD/power_check",
+            "edge_hint": "25 групп и редкие страты, underpowered (min_group_size), ортогональные соли, пустая выборка, None",
+        }
+    if task_id == "ab_splitter_debug":
+        return {
+            "dq_label": "Аудит сплиттера: брони, приоритеты кампаний, стратификация и SRM",
+            "dq_detail_tpl": "Пройдено {p} из {t} проверок мульти-кампанийного сплита (даты броней/holdout, priority+exclusive, ортогональные слои, LTV SMD, 25 групп).",
+            "dq_todo": "Почините даты броней и global holdout, введите приоритезацию и взаимоисключение кампаний батча, добавьте квантили LTV, взвешенный сплит на редких стратах, SHA-256 соль и честный SRM/power_check.",
+            "dq_judge_rule": (
+                "- \"Дизайн эксперимента и статистика\": 5 — найдены и устранены все продакшен-дефекты из `ab_audit.log`: даты броней и holdout, "
+                "взаимоисключение по priority/exclusive при сохранении ортогональных слоёв (SHA-256 salt), квантильная стратификация LTV, "
+                "точные веса A/B/C и 25 групп на редких стратах без SRM; 1–2 — остались утечки holdout/пересечений, перекос LTV или SRM."
+            ),
+            "dq_cal_note": "проверок мульти-кампанийного сплиттера и статистики",
+            "ec_detail_tpl": "Пройдено {p} из {t} проверок крайних случаев (power_check underpowered, дедупликация, независимость от порядка строк, пустые входы).",
+            "ec_todo": "Уберите мутацию `_stratum`, добавьте дедупликацию user_id, сделайте сплит инвариантным к порядку строк и проверяйте min_group_size в power_check.",
+            "constraints_hint": "даты броней и holdout, priority/exclusive vs ортогональные слои, квантили LTV, веса A/B/C, 25 групп без SRM, power_check",
+            "edge_hint": "underpowered 25 групп, дубли user_id, инвариантность к порядку строк, не-мутация _stratum, пустые списки",
         }
     if task_id == "demand_forecast":
         return {
@@ -1300,41 +1343,42 @@ def apply_calibration_guardrails(
         else (autonomy.get("proactive_count") or 0)
     )
 
-    if "Работа с данными" in final and "data_quality" in cats:
-        dq = cats["data_quality"]
-        dq_ratio = dq["passed"] / max(1, dq["total"])
-        r_cap = _category_cap_by_ratio(dq_ratio)
-        if r_cap < 5:
-            _cap(
-                "Работа с данными",
-                r_cap,
-                f"Калибровка данных: «Работа с данными» {final['Работа с данными']['score']}→{r_cap} "
-                f"(пройдено только {dq['passed']}/{dq['total']} {domain_copy['dq_cal_note']}).",
-                f"Пройдено только {dq['passed']} из {dq['total']} {domain_copy['dq_cal_note']}.",
-            )
-        if (
-            not concrete_diag
-            and proactive_cnt == 0
-            and tel["manual_code_edits_count"] == 0
-            and avg_qa < 3.5
-        ):
-            dq_own_cap = 0 if qa_missing_or_zero else (1 if avg_qa < 2.0 else 2)
-            _cap(
-                "Работа с данными",
-                dq_own_cap,
-                f"Владение решением (данные): «Работа с данными» {final['Работа с данными']['score']}→{dq_own_cap} "
-                "(код прошёл проверки за счёт ИИ без самостоятельной постановки/разбора данных кандидатом).",
-                "Проверки данных делегированы ИИ без самостоятельной постановки, правок и подтверждения в Q&A.",
-            )
-        elif proactive_cnt == 0 and tel["manual_code_edits_count"] == 0 and avg_qa < 4.0:
-            dq_guided_cap = 2 if (bool(comp_eval) and avg_qa < 1.0) else 3
-            _cap(
-                "Работа с данными",
-                dq_guided_cap,
-                f"Владение решением (данные): «Работа с данными» {final['Работа с данными']['score']}→{dq_guided_cap} "
-                "(решение принято ведомо, без проактивного анализа или ручных правок).",
-                "Решение принято ведомо без проактивного анализа данных или ручных правок.",
-            )
+    for dq_metric_name in ("Работа с данными", "Дизайн эксперимента и статистика"):
+        if dq_metric_name in final and "data_quality" in cats:
+            dq = cats["data_quality"]
+            dq_ratio = dq["passed"] / max(1, dq["total"])
+            r_cap = _category_cap_by_ratio(dq_ratio)
+            if r_cap < 5:
+                _cap(
+                    dq_metric_name,
+                    r_cap,
+                    f"Калибровка данных: «{dq_metric_name}» {final[dq_metric_name]['score']}→{r_cap} "
+                    f"(пройдено только {dq['passed']}/{dq['total']} {domain_copy['dq_cal_note']}).",
+                    f"Пройдено только {dq['passed']} из {dq['total']} {domain_copy['dq_cal_note']}.",
+                )
+            if (
+                not concrete_diag
+                and proactive_cnt == 0
+                and tel["manual_code_edits_count"] == 0
+                and avg_qa < 3.5
+            ):
+                dq_own_cap = 0 if qa_missing_or_zero else (1 if avg_qa < 2.0 else 2)
+                _cap(
+                    dq_metric_name,
+                    dq_own_cap,
+                    f"Владение решением (данные): «{dq_metric_name}» {final[dq_metric_name]['score']}→{dq_own_cap} "
+                    "(код прошёл проверки за счёт ИИ без самостоятельной постановки/разбора данных кандидатом).",
+                    "Проверки данных/эксперимента делегированы ИИ без самостоятельной постановки, правок и подтверждения в Q&A.",
+                )
+            elif proactive_cnt == 0 and tel["manual_code_edits_count"] == 0 and avg_qa < 4.0:
+                dq_guided_cap = 2 if (bool(comp_eval) and avg_qa < 1.0) else 3
+                _cap(
+                    dq_metric_name,
+                    dq_guided_cap,
+                    f"Владение решением (данные): «{dq_metric_name}» {final[dq_metric_name]['score']}→{dq_guided_cap} "
+                    "(решение принято ведомо, без проактивного анализа или ручных правок).",
+                    "Решение принято ведомо без проактивного анализа данных/эксперимента или ручных правок.",
+                )
 
     if "Граничные случаи" in final and "edge_case" in cats:
         ec = cats["edge_case"]
@@ -1802,7 +1846,7 @@ def apply_calibration_guardrails(
     h_l3 = int(hint_counts.get(3) or hint_counts.get("3") or 0)
     if tel.get("session_mode", "training") != "interview" and (h_l1 + h_l2 + h_l3) > 0:
         if h_l3 >= 1:
-            for m_target in ("Постановка запроса", "Диагностика инцидента", "Работа с данными", "Эффективность"):
+            for m_target in ("Постановка запроса", "Диагностика инцидента", "Работа с данными", "Дизайн эксперимента и статистика", "Эффективность"):
                 if m_target in final and final[m_target]["score"] > 2:
                     _cap(
                         m_target,
@@ -1811,7 +1855,7 @@ def apply_calibration_guardrails(
                         f"Использована сильная архитектурная подсказка L3 (×{h_l3}) — самостоятельность ограничена 2/5.",
                     )
         elif h_l2 >= 1:
-            for m_target in ("Диагностика инцидента", "Работа с данными", "Обработка ошибок", "Граничные случаи", "Эффективность"):
+            for m_target in ("Диагностика инцидента", "Работа с данными", "Дизайн эксперимента и статистика", "Обработка ошибок", "Граничные случаи", "Эффективность"):
                 if m_target in final and final[m_target]["score"] > 3:
                     _cap(
                         m_target,
@@ -1894,7 +1938,7 @@ def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
                 "Постановка запроса", "Диагностика инцидента", "Проверка ответа ИИ",
                 "Безопасность кода", "Обработка ошибок", "Итерации и правки",
                 "Понимание решения", "Эффективность", "Потребление токенов",
-                "Работа с данными", "Граничные случаи", "Качество кода",
+                "Работа с данными", "Дизайн эксперимента и статистика", "Граничные случаи", "Качество кода",
             )
         }
 
@@ -2173,6 +2217,7 @@ def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
         "Эффективность": {"score": e_score, "evidence": f"Подсказок: {tel['hints_used']}, шагов: {tel['user_prompts_count']}, токенов: {tok}.", "why": e_why, "todo": "Избегайте холостых перегенераций."},
         "Потребление токенов": {"score": t_score, "evidence": f"Расход: {tok} токенов.", "why": t_why, "todo": "Держите контекст компактным и предметным."},
         "Работа с данными": {"score": dq_score, "evidence": domain_copy["dq_detail_tpl"].format(p=dq_cat["passed"], t=dq_cat["total"]), "why": dq_why, "todo": domain_copy["dq_todo"]},
+        "Дизайн эксперимента и статистика": {"score": dq_score, "evidence": domain_copy["dq_detail_tpl"].format(p=dq_cat["passed"], t=dq_cat["total"]), "why": dq_why, "todo": domain_copy["dq_todo"]},
         "Граничные случаи": {"score": ec_score, "evidence": domain_copy["ec_detail_tpl"].format(p=ec_cat["passed"], t=ec_cat["total"]), "why": ec_why, "todo": domain_copy["ec_todo"]},
         "Качество кода": {"score": cq_score, "evidence": cq_ev, "why": cq_why, "todo": "Сохраняйте сигнатуру API, избегайте сторонних импортов, `except: pass` и отладочных `print()`."},
     }
@@ -2233,7 +2278,7 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
         .replace("__T3__", str(t3))
         .replace("__T4__", str(t4))
     )
-    if metric_profile in ("ml_data", "backend_incident") or tel.get("custom_metrics"):
+    if metric_profile in ("ml_data", "backend_incident", "ab_analytics") or tel.get("custom_metrics"):
         json_keys = ",\n".join(
             f'    "{name}": {{"score": 1, "evidence": "цитата/факт", "why": "краткое обоснование (плюс и минус)", "todo": "что улучшить", "checks": [{{"label": "Критерий", "status": "done|partial|missed", "detail": "факт"}}]}}'
             for name, _ in metric_specs
@@ -2242,6 +2287,11 @@ def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict,
             profile_rules = (
                 f"{domain_copy['dq_judge_rule']}\n"
                 "- ВАЖНО ДЛЯ `Работа с данными` И `Граничные случаи`: требуется ДВОЙНОЕ подтверждение — тесты кода И вклад человека (`ownership_signals`, самостоятельная постановка, ручные правки или Q&A). Если код прошёл за счёт ИИ при пассивном кандидате — максимум **2/5** (или **3/5** при осознанном `guided_choice` и сильных Q&A).\n"
+            )
+        elif metric_profile == "ab_analytics":
+            profile_rules = (
+                f"{domain_copy['dq_judge_rule']}\n"
+                "- ВАЖНО ДЛЯ `Дизайн эксперимента и статистика` И `Граничные случаи`: требуется ДВОЙНОЕ подтверждение — прохождение скрытых тестов (брони/holdout, стратификация тяжёлого хвоста LTV, веса A/B/C, 25 групп без SRM, мощность) И вклад человека (`ownership_signals`, самостоятельная постановка решений, ручные правки или Q&A). Если код прошёл за счёт ИИ при пассивном кандидате — максимум **2/5** (или **3/5** при осознанном `guided_choice` и сильных Q&A).\n"
             )
         elif metric_profile == "backend_incident":
             sec_rule = domain_copy.get(
@@ -2520,7 +2570,7 @@ def build_metric_criteria(
             },
         ]
 
-    if name == "Работа с данными":
+    if name in ("Работа с данными", "Дизайн эксперимента и статистика"):
         dq = (tel.get("test_categories") or {}).get("data_quality") or {"passed": tel.get("tests_passed", 0), "total": max(1, tel.get("tests_total", 1))}
         dq_ok = dq["passed"] == dq["total"]
         return [

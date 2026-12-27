@@ -1,0 +1,25 @@
+[2026-04-02 09:14:03] INCIDENT_REPORT service=crm-experiment-splitter env=prod
+[2026-04-02 09:14:04] WARN  campaign=spring_vip_push: 41.8% of eligible audience dropped as "campaign_reserved",
+                      even though 1,940 matching rows in campaign_reservations ended on 2026-03-28 (before campaign start 2026-04-01).
+[2026-04-02 09:14:05] ERROR campaign=email_winback_ab: 84 users from global_holdout_q2 (is_holdout=True, channel="all")
+                      received treatment emails; holdout flag was not isolated separately from channel checks.
+[2026-04-02 09:15:11] ERROR batch_conflict: simultaneous launch of vip_cashback_abc (priority=10, exclusive=True)
+                      and mass_push_ab (priority=2, exclusive=False) assigned 312 VIP users into BOTH campaigns.
+                      Expected: higher-priority exclusive campaign locks users for overlapping campaigns in the same batch;
+                      non-exclusive campaigns on different layers/channels may share non-exclusive users orthogonally.
+[2026-04-02 09:16:40] ERROR campaign=vip_cashback_abc target_weights={control: 0.50, variant_b: 0.30, variant_c: 0.20}
+                      observed_shares={control: 0.334, variant_b: 0.333, variant_c: 0.333}
+                      SRM_CHECK reported ok=True (bug: evaluated against equal weights 1/3 instead of target weights!).
+[2026-04-02 09:17:22] ERROR campaign=promo_5x5_matrix groups=25 (5 categories x 5 offers)
+                      group_sizes min=18 (c5_o5) max=94 (c1_o1) -> true SRM chi2=142.84 df=24 p_value=1.2e-18.
+                      Root symptom: 38 rare strata (<25 users each) always start allocation from group index 0.
+[2026-04-02 09:18:05] WARN  campaign=ltv_upsell_ab pre-experiment balance check failed:
+                      SMD(ltv_30d)=0.412 (threshold <= 0.12). High-LTV whales clustered in treatment because numeric
+                      features (ltv_30d, orders_30d) were omitted from stratification.
+[2026-04-02 09:18:49] WARN  orthogonality_audit layer_a=crm_push vs layer_b=inapp_banner:
+                      97.4% of users assigned to control in layer_a also landed in control in layer_b!
+                      Allocation order did not isolate per-campaign salt / stable SHA-256 hash; also sensitive to input order.
+[2026-04-02 09:19:12] WARN  campaign=micro_test_25g group_sizes min=4 (< min_group_size=25),
+                      yet power_check returned ok=True and launch was not flagged as underpowered.
+[2026-04-02 09:19:30] ERROR upstream_caller: input `users` list dicts were mutated in-place with `_stratum` keys,
+                      and duplicate `user_id` rows produced conflicting assignments.
