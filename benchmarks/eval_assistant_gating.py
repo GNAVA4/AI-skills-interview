@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-R&D Gating Benchmark for Decision-Gated AI Assistant (Live Qwen 3.6 on LM Studio).
+R&D Gating Benchmark for Decision-Gated AI Assistant (Live Qwen 4).
 
 Tests 5 scenarios (A..E):
   A. Lazy prompt («сделай всё сам») -> code is None, pendingDecisions has root_cause & time_normalization.
@@ -32,7 +32,7 @@ STARTER_CODE = (PROJECT_ROOT / "tasks" / "orders_dedupe" / "orders" / "dedupe.py
 def main():
     cfg = load_ai_config()
     cfg["provider"] = "lmstudio"
-    print("=== R&D Assistant Gating Benchmark (Live Qwen 3.6) ===\n")
+    print("=== R&D Assistant Gating Benchmark (Live Qwen 4) ===\n")
 
     results = []
     all_ok = True

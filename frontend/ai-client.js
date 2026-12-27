@@ -2,7 +2,7 @@
   /**
    * Frontend AI Client -> Backend API (/api/ai/*, /api/workspace/*)
    * Automatically talks to Python backend (server.py) which handles:
-   *  - Backend LM Studio proxy (Qwen 3.6 on http://127.0.0.1:1234/v1, zero browser CORS!)
+   *  - Backend NeuroAdapter / LM Studio proxy (Qwen 4, zero browser CORS!)
    *  - Backend SSE streaming stubs
    *  - Backend test runner & attempt evaluator stubs
    * Gracefully falls back to local offline stub when opened directly via file://.
@@ -10,7 +10,7 @@
   const DEFAULT_CONFIG = {
     provider: "neuroadapter", // 'neuroadapter' | 'lmstudio' | 'stub'
     baseUrl: "https://vegastage.ru/neuroadapter/api/generate",
-    model: "qwen3.6-35b-a3b-code",
+    model: "qwen4-35b-a3b-m-3",
     apiKey: "",
     temperature: 0.2
   };

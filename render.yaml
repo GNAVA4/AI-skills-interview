@@ -12,7 +12,7 @@ services:
       - key: LLM_PROVIDER
         value: neuroadapter
       - key: LLM_MODEL
-        value: qwen3.6-35b-a3b-code
+        value: qwen4-35b-a3b-m-3
       - key: LLM_NEURO_TYPE
         value: llamacpp
       - key: LLM_LOCKED
@@ -24,7 +24,7 @@ services:
       - key: LMSTUDIO_API_URL
         sync: false
       - key: LMSTUDIO_MODEL
-        value: qwen3.6-35b-a3b
+        value: qwen4-35b-a3b
       - key: AUTH_ENABLED
         value: "true"
       - key: AUTH_SECRET

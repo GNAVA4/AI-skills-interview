@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-R&D Calibration Benchmark for Hybrid LLM Grader (Qwen 3.6 on LM Studio).
+R&D Calibration Benchmark for Hybrid LLM Grader (Qwen 4).
 
-Runs 5 carefully designed candidate profiles against live Qwen 3.6 to verify:
+Runs 5 carefully designed candidate profiles against live Qwen 4 to verify:
   1. Anti-Inflation: Auto-agent passenger ("сделай сам" + 12/12 tests) does NOT get high skill scores.
   2. Anti-Inflation (Token Gaming): Lazy failed attempt does NOT get 5/5 for low token usage.
   3. Mid-tier Discrimination: Normal iterative mid developer lands in 65..85 range.
@@ -235,10 +235,10 @@ def main():
     cfg = {
         "provider": "lmstudio",
         "baseUrl": "http://127.0.0.1:1234/v1",
-        "model": "qwen3.6-35b-a3b",
+        "model": "qwen4-35b-a3b",
         "apiKey": "lm-studio",
     }
-    print("=== R&D Calibration Benchmark (Live Qwen 3.6 on LM Studio) ===\n")
+    print("=== R&D Calibration Benchmark (Live Qwen 4) ===\n")
     all_ok = True
     summary = []
 
@@ -262,7 +262,7 @@ def main():
         if res["calibrationNotes"]:
             print(f"       Guardrails fired: {res['calibrationNotes']}")
         else:
-            print("       Guardrails fired: NONE (сырой Qwen 3.6 попал точно!)")
+            print("       Guardrails fired: NONE (сырой Qwen 4 попал точно!)")
         print(f"       Verdict: {res['verdict']}\n")
         summary.append({
             "id": sc["id"],

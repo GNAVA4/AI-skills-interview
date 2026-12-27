@@ -65,7 +65,7 @@ def build_llm_request(cfg: dict[str, Any], payload: dict[str, Any]) -> urllib.re
 
 def provider_display_name(cfg: dict[str, Any]) -> str:
     provider = str(cfg.get("provider") or "neuroadapter").strip().lower()
-    model = str(cfg.get("model") or "qwen3.6-35b-a3b-code").strip()
+    model = str(cfg.get("model") or "qwen4-35b-a3b-m-3").strip()
     if provider == "neuroadapter":
         return f"NeuroAdapter ({model})"
     return f"LM Studio ({model})"

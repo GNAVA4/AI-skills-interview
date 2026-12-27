@@ -2,7 +2,7 @@
 """
 Local Full-Stack Backend for «Контест по промптингу».
 Serves the static frontend AND provides production-ready backend API stubs
-for LM Studio (Qwen 3.6, OpenAI-compatible API), agentic chat SSE streaming,
+for LM Studio / NeuroAdapter (Qwen 4, OpenAI-compatible API), agentic chat SSE streaming,
 test execution, and attempt evaluation — with ZERO third-party dependencies.
 
 Run:
@@ -101,10 +101,15 @@ HOST = os.environ.get("HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.
 DEFAULT_AI_CONFIG = {
     "provider": "neuroadapter",  # "neuroadapter" | "lmstudio" | "stub"
     "baseUrl": "https://vegastage.ru/neuroadapter/api/generate",
-    "model": "qwen3.6-35b-a3b-code",
+    "model": "qwen4-35b-a3b-m-3",
     "apiKey": "",
     "neuroType": "llamacpp",
     "temperature": 0.2,
+}
+
+# Legacy model IDs removed from department NeuroAdapter /v1/models -> auto-migrate to Qwen 4
+_DEPRECATED_NEURO_MODELS = {
+    "qwen3.6-35b-a3b-code": "qwen4-35b-a3b-m-3",
 }
 
 
@@ -172,7 +177,7 @@ def build_provider_config(provider: str | None = None) -> dict:
         model = (
             os.environ.get("LMSTUDIO_MODEL", "").strip()
             or (os.environ.get("LLM_MODEL", "").strip() if os.environ.get("LLM_PROVIDER", "").strip().lower() == "lmstudio" else "")
-            or str(file_cfg.get("lmstudioModel") or (file_cfg.get("model") if file_cfg.get("provider") == "lmstudio" else "") or "qwen3.6-35b-a3b").strip()
+            or str(file_cfg.get("lmstudioModel") or (file_cfg.get("model") if file_cfg.get("provider") == "lmstudio" else "") or "qwen4-35b-a3b").strip()
         )
         api_key = os.environ.get("LMSTUDIO_API_KEY", "").strip()
         return {
@@ -203,6 +208,7 @@ def build_provider_config(provider: str | None = None) -> dict:
         os.environ.get("LLM_MODEL", "").strip()
         or str(file_cfg.get("neuroModel") or (file_cfg.get("model") if file_cfg.get("provider", "neuroadapter") == "neuroadapter" else "") or DEFAULT_AI_CONFIG["model"]).strip()
     )
+    model = _DEPRECATED_NEURO_MODELS.get(model, model)
     api_key = os.environ.get("LLM_API_TOKEN", "").strip() or str(file_cfg.get("apiKey") or "").strip()
     neuro_type = os.environ.get("LLM_NEURO_TYPE", "").strip() or str(file_cfg.get("neuroType") or DEFAULT_AI_CONFIG["neuroType"]).strip()
     return {
@@ -226,7 +232,7 @@ def sanitize_public_config(cfg: dict) -> dict:
     lm_cfg = build_provider_config("lmstudio")
     return {
         "provider": cfg.get("provider", "neuroadapter"),
-        "model": cfg.get("model", "qwen3.6-35b-a3b-code"),
+        "model": cfg.get("model", "qwen4-35b-a3b-m-3"),
         "baseUrl": "" if locked else cfg.get("baseUrl", ""),
         "temperature": cfg.get("temperature", 0.2),
         "hasApiKey": bool(cfg.get("apiKey")),
@@ -234,11 +240,11 @@ def sanitize_public_config(cfg: dict) -> dict:
         "providers": {
             "neuroadapter": {
                 "configured": bool(neuro_cfg.get("apiKey")),
-                "model": neuro_cfg.get("model") or "qwen3.6-35b-a3b-code",
+                "model": neuro_cfg.get("model") or "qwen4-35b-a3b-m-3",
             },
             "lmstudio": {
                 "configured": bool(lm_cfg.get("baseUrl")),
-                "model": lm_cfg.get("model") or "qwen3.6-35b-a3b",
+                "model": lm_cfg.get("model") or "qwen4-35b-a3b",
             },
             "stub": {
                 "configured": True,
@@ -631,7 +637,7 @@ def extract_python_block(text: str):
 def evaluate_attempt_backend(body: dict) -> dict:
     """
     Backend evaluation stub.
-    TODO (LM Studio Qwen 3.6 Grader):
+    TODO (LLM Qwen 4 Grader):
       When ready to switch from heuristic stub to real LLM grading,
       call POST {config['baseUrl']}/chat/completions with a JSON-schema rubric prompt
       passing `messages`, `code`, `log`, and `rubricMetrics`.
@@ -1355,7 +1361,7 @@ class AppHandler(SimpleHTTPRequestHandler):
             "code": gated_stub["code"],
             "snippet": gated_stub["code"],
             "toolSummary": plan.get("toolSummary") if gated_stub["code"] else None,
-            "source": "Backend Stub · Qwen 3.6 API",
+            "source": "Backend Stub · Qwen 4 API",
             "usage": {"input": in_tok, "output": out_tok, "total": in_tok + out_tok},
             "gated": gated_stub["gated"],
             "pendingDecisions": gated_stub["pendingDecisions"],

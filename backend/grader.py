@@ -4,7 +4,7 @@ Hybrid Grader for «Контест по промптингу» (R&D branch).
 Combines:
   1. Deterministic Telemetry Extractor (real subprocess test results, prompt signals,
      verification channels, manual edits, diffs reviewed, token usage, task_profile).
-  2. Local LLM Judge (LM Studio / Qwen 3.6, temperature=0.05, strict JSON rubric
+  2. LLM Judge (NeuroAdapter / LM Studio / Qwen 4, temperature=0.05, strict JSON rubric
      with mandatory per-metric evidence quotes + anti-inflation & anti-deflation rules).
   3. Transparent Calibration Guardrails (catches hard invariant violations while
      preserving both raw_llm_scores and final_scores + calibration_notes for R&D auditing).
@@ -328,7 +328,7 @@ GRADE_SYSTEM_PROMPT = """Ты — строгий, беспристрастный
 
 
 def strip_thinking(text: str) -> str:
-    """Remove Qwen3 / reasoning <think>...</think> (including orphan leading </think>) cleanly."""
+    """Remove Qwen / reasoning <think>...</think> (including orphan leading </think>) cleanly."""
     s = str(text or "")
     s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.I)
     if "</think>" in s.lower():
@@ -2181,7 +2181,7 @@ def heuristic_fallback_metrics(tel: dict) -> dict[str, dict]:
 
 def call_lmstudio_judge(tel: dict, transcript: list[dict], code: str, cfg: dict, timeout_sec: float = 120.0) -> tuple[dict | None, str | None, dict]:
     """Call configured LLM (LM Studio or NeuroAdapter) at temperature=0.05 to grade the session."""
-    model = cfg.get("model") or "qwen3.6-35b-a3b"
+    model = cfg.get("model") or "qwen4-35b-a3b-m-3"
     provider = str(cfg.get("provider") or "").strip().lower()
 
     transcript_lines = []
@@ -2772,7 +2772,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     if not tel.get("is_empty_attempt"):
         if parsed_llm and isinstance(parsed_llm.get("metrics"), dict):
             raw_metrics = parsed_llm["metrics"]
-            grader_source = f"Hybrid LLM Judge · {cfg.get('model', 'qwen3.6-35b-a3b')}"
+            grader_source = f"Hybrid LLM Judge · {cfg.get('model', 'qwen4-35b-a3b-m-3')}"
             llm_verdict = str(parsed_llm.get("verdict") or "").strip()
             interview_q = str(parsed_llm.get("interview_question") or "").strip()
         else:

@@ -34,7 +34,7 @@
 | Переменная | Значение |
 |---|---|
 | `LLM_PROVIDER` | `neuroadapter` |
-| `LLM_MODEL` | `qwen3.6-35b-a3b-code` |
+| `LLM_MODEL` | `qwen4-35b-a3b-m-3` |
 | `LLM_NEURO_TYPE` | `llamacpp` |
 | `LLM_LOCKED` | `true` |
 | `LLM_API_URL` | `https://<адрес-сервера-кафедры>/neuroadapter/api/generate` |

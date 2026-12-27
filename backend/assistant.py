@@ -809,7 +809,7 @@ def run_assistant_turn(
         })
     api_msgs.append({"role": "user", "content": str(prompt or "")})
 
-    model = cfg.get("model") or "qwen3.6-35b-a3b"
+    model = cfg.get("model") or "qwen4-35b-a3b-m-3"
     full_text = ""
     real_usage = None
     last_emitted = ""

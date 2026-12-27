@@ -929,8 +929,8 @@
     const isLocked = Boolean(cfg.locked);
     const inputDisAttr = isLocked ? "disabled" : "";
     const provMeta = cfg.providers || {
-      neuroadapter: { configured: Boolean(cfg.hasApiKey), model: "qwen3.6-35b-a3b-code" },
-      lmstudio: { configured: !isLocked, model: "qwen3.6-35b-a3b" },
+      neuroadapter: { configured: Boolean(cfg.hasApiKey), model: "qwen4-35b-a3b-m-3" },
+      lmstudio: { configured: !isLocked, model: "qwen4-35b-a3b" },
       stub: { configured: true, model: "offline-stub" }
     };
     const lmSubtitle = isLocked
@@ -989,7 +989,7 @@
             </div>
             <div>
               <div class="rm-sec-label">ID модели</div>
-              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen3.6-35b-a3b-code" ${inputDisAttr} />
+              <input id="lm-model" class="ml-search" style="border-radius:8px;height:36px;" value="${escapeHtml(cfg.model)}" placeholder="qwen4-35b-a3b-m-3" ${inputDisAttr} />
             </div>
           </div>
 
@@ -1035,17 +1035,17 @@
               : (meta.configured
                   ? "Зафиксирован на сервере"
                   : (v === "lmstudio" ? "Не задан (LMSTUDIO_API_URL)" : "Не задан (LLM_API_TOKEN)"));
-          modelInp.value = meta.model || (v === "lmstudio" ? "qwen3.6-35b-a3b" : v === "stub" ? "offline-stub" : "qwen3.6-35b-a3b-code");
+          modelInp.value = meta.model || (v === "lmstudio" ? "qwen4-35b-a3b" : v === "stub" ? "offline-stub" : "qwen4-35b-a3b-m-3");
           return;
         }
         const curUrl = urlInp.value.trim();
         const curModel = modelInp.value.trim();
         if (v === "neuroadapter") {
           if (!curUrl || curUrl === LM_DEF_URL) urlInp.value = NEURO_DEF_URL;
-          if (!curModel || curModel === "qwen3.6-35b-a3b") modelInp.value = "qwen3.6-35b-a3b-code";
+          if (!curModel || curModel === "qwen4-35b-a3b" || curModel === "qwen3.6-35b-a3b") modelInp.value = "qwen4-35b-a3b-m-3";
         } else if (v === "lmstudio") {
           if (!curUrl || curUrl === NEURO_DEF_URL) urlInp.value = LM_DEF_URL;
-          if (!curModel || curModel === "qwen3.6-35b-a3b-code") modelInp.value = "qwen3.6-35b-a3b";
+          if (!curModel || curModel === "qwen4-35b-a3b-m-3" || curModel === "qwen3.6-35b-a3b-code") modelInp.value = "qwen4-35b-a3b";
         }
       });
     });
@@ -1081,7 +1081,7 @@
             ...cfg,
             provider: prov,
             baseUrl: urlInp.value.trim() || (prov === "neuroadapter" ? NEURO_DEF_URL : LM_DEF_URL),
-            model: modelInp.value.trim() || (prov === "neuroadapter" ? "qwen3.6-35b-a3b-code" : "qwen3.6-35b-a3b")
+            model: modelInp.value.trim() || (prov === "neuroadapter" ? "qwen4-35b-a3b-m-3" : "qwen4-35b-a3b")
           };
       const saved = await AI.saveConfig(nextCfg);
       if (saved && saved.ok === false) {
@@ -1129,7 +1129,7 @@
     if (dbData && dbData.evaluation && Array.isArray(dbData.evaluation.axes)) {
       return dbData.evaluation;
     }
-    // On 2.4 Разбор попытки, prefer real backend/Qwen 3.6 evaluation when available!
+    // On 2.4 Разбор попытки, prefer real backend/Qwen 4 evaluation when available!
     if (screenId === "1:2542" || screenId === "99:15900") {
       if (state.wsLastEvaluation) return state.wsLastEvaluation;
       if (state.wsDirty && AI) {
@@ -3912,7 +3912,7 @@
       auto: { icon: MODE_ICONS.auto, label: "Агент · Авто", desc: "Агент сам читает, правит файлы и запускает тесты" }
     };
 
-    const CTX_WINDOW_LIMIT = 32768; // 32K context budget (ADR 001 / Qwen 3.6)
+    const CTX_WINDOW_LIMIT = 32768; // 32K context budget (Qwen 4)
 
     function fmtCtxTokens(n) {
       const v = Math.max(0, Math.round(n || 0));
@@ -3990,7 +3990,7 @@
               </button>
               <button class="ws-cc-pill" id="ws-lm-btn" title="Подключение к ИИ через бэкенд server.py">
                 <span class="ws-api-dot ${!llmAlive ? "offline" : isLive ? "live" : ""}"></span>
-                <span>${isLive ? escapeHtml(cfg.model) + " · " + provTag : "Qwen 3.6 · заглушка"}</span>
+                <span>${isLive ? escapeHtml(cfg.model) + " · " + provTag : "Qwen 4 · заглушка"}</span>
                 <span class="ws-cc-chev">${MODE_ICONS.chevronDown}</span>
               </button>
             </div>
@@ -7422,7 +7422,7 @@
       { title: "Редактор задачи (5.2)", tag: "Найм", run: () => appApi.navigateTo("1:5360") },
       { title: "Конструктор оценки (5.3)", tag: "Метрики", run: () => appApi.navigateTo("1:5537") },
       { title: "Открыть библиотеку 30 метрик", tag: "Метрики", run: () => openLiveMetricLibraryModal() },
-      { title: "Настроить LM Studio · Qwen 3.6 API", tag: "ИИ API", run: () => openLMStudioModal() },
+      { title: "Настроить ИИ · Qwen 4 API (NeuroAdapter / LM Studio)", tag: "ИИ API", run: () => openLMStudioModal() },
       { title: "Переключить светлую / тёмную тему", tag: "Тема", run: () => {
         const curDark = document.getElementById("stage").classList.contains("theme-dark");
         state.themeMode = curDark ? "light" : "dark";
@@ -7638,7 +7638,7 @@
 
   let evalInFlight = false;
 
-  // Smooth calculation loader + Post-submission comprehension Q&A + REAL backend Qwen 3.6 Hybrid Grader!
+  // Smooth calculation loader + Post-submission comprehension Q&A + REAL backend Qwen 4 Hybrid Grader!
   async function runWithAnalysisLoader(targetScreenId) {
     if (evalInFlight) return;
     const loader = document.getElementById("calc-loader");
