@@ -3534,21 +3534,36 @@
     }
     wsIntervalsOwnerRoot = root;
     let draftSaveTimer = null;
+    let activeEditorHandle = null;
+    async function flushDraftSaveNow() {
+      clearTimeout(draftSaveTimer);
+      persistState();
+      const auth = window.__APP_AUTH__;
+      if (!auth || !auth.isHttp || !auth.saveAttemptDraft || !state.wsAttemptId) {
+        if (activeEditorHandle && activeEditorHandle.markSaved) activeEditorHandle.markSaved();
+        return { ok: true, localOnly: true };
+      }
+      const res = await auth.saveAttemptDraft(state.wsAttemptId, {
+        currentCode: state.wsCode,
+        log: Array.isArray(state.wsLog) ? state.wsLog.slice(-150) : [],
+        agentMode: state.wsAgentMode,
+        verifiedBeforeInsert: Boolean(state.wsVerifiedBeforeInsert),
+        manualReviewed: Boolean(state.wsManualReviewed),
+        diffsReviewedCount: Number(state.wsDiffsReviewedCount || 0),
+        editedManually: Boolean(state.wsEditedManually)
+      }).catch(() => ({ ok: false }));
+      if (res && res.ok !== false && activeEditorHandle && activeEditorHandle.markSaved) {
+        activeEditorHandle.markSaved();
+      }
+      return res;
+    }
+
     function scheduleDraftAutosave() {
       const auth = window.__APP_AUTH__;
       if (!auth || !auth.isHttp || !auth.saveAttemptDraft || !state.wsAttemptId) return;
       clearTimeout(draftSaveTimer);
       draftSaveTimer = setTimeout(() => {
-        if (!state.wsAttemptId) return;
-        auth.saveAttemptDraft(state.wsAttemptId, {
-          currentCode: state.wsCode,
-          log: Array.isArray(state.wsLog) ? state.wsLog.slice(-150) : [],
-          agentMode: state.wsAgentMode,
-          verifiedBeforeInsert: Boolean(state.wsVerifiedBeforeInsert),
-          manualReviewed: Boolean(state.wsManualReviewed),
-          diffsReviewedCount: Number(state.wsDiffsReviewedCount || 0),
-          editedManually: Boolean(state.wsEditedManually)
-        }).catch(() => {});
+        flushDraftSaveNow().catch(() => {});
       }, 900);
     }
 
@@ -4974,7 +4989,7 @@
         edWrap.className = "ws-editor-wrap";
         const editorCode = isMain ? state.wsCode : activeF.code;
         if (window.__CODE_VIEW__ && window.__CODE_VIEW__.mountHighlightedEditor) {
-          window.__CODE_VIEW__.mountHighlightedEditor(edWrap, {
+          activeEditorHandle = window.__CODE_VIEW__.mountHighlightedEditor(edWrap, {
             code: editorCode,
             starterCode: isMain ? taskFiles[0].code : undefined,
             fileName: activeF.name,
@@ -4987,6 +5002,17 @@
               persistState();
               scheduleDraftAutosave();
               updateTabUnderline();
+            },
+            async onSave(val, meta) {
+              state.wsCode = val;
+              state.wsLastTestResult = null;
+              state.wsEditedManually = true;
+              state.wsDirty = true;
+              await flushDraftSaveNow();
+              updateTabUnderline();
+              if (!meta || !meta.silent) {
+                showToast(`✓ Код ${activeF.name} сохранён`);
+              }
             },
             onReset() {
               state.wsCode = taskFiles[0].code;

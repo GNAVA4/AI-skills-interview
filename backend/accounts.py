@@ -15,7 +15,7 @@ from typing import Any
 
 from backend.db import Database, hash_password, new_id, utc_now, verify_password
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 _VALID_TEAM_ROLES = ("team_lead", "member")
 _VALID_TRACKS = ("Бэкенд", "Фронтенд", "Данные и ML", "Аналитика", "QA")
 MIN_PASSWORD_LENGTH = 8  # Matches frontend registration form constraint ("Не меньше 8 символов")

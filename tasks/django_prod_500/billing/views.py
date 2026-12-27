@@ -11,13 +11,10 @@ def get_invoice_summary(
 
     Contract:
       - If tenant_id is None or empty/whitespace -> return {"status_code": 400, "error": "tenant_id is required"}.
-      - Use parameterized SQL (`?` or `%s` placeholders) — never interpolate user inputs into SQL.
-      - Respect tenant isolation: `tenant_id` filter must apply to ALL clauses (watch AND/OR precedence).
+      - Filter strictly by tenant_id (and optional status).
       - When `include_archived` is False, exclude archived invoices (`is_archived = 0`).
-      - Handle schema drift gracefully via `get_table_columns(conn, "billing_invoice")`:
-        return actual `status_reason` if column exists, otherwise `None`.
-      - Handle empty tenants safely (`COALESCE(SUM(amount_cents), 0)`, `average_amount = 0.0` when count == 0).
       - Return up to 5 latest rows in `recent_invoices` ordered by `created_at DESC, id DESC`.
+      - Return dict keys: status_code, tenant_id, invoice_count, total_amount, average_amount, by_status, recent_invoices.
     """
     where_clause = f"tenant_id = '{tenant_id}'"
     if status:

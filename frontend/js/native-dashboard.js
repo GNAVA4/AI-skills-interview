@@ -1356,11 +1356,11 @@
     let loading = true;
 
     const statusMeta = {
-      waiting:  { label: "Ждёт решения", dot: "ns-dot-orange", bold: true },
-      accepted: { label: "Принято", dot: "ns-dot-green" },
-      solving:  { label: "Решает задачу", dot: "ns-dot-teal" },
-      invited:  { label: "Приглашение отправлено", dot: "ns-dot-gray" },
-      rejected: { label: "Отклонён", dot: "ns-dot-gray" }
+      waiting:  { label: "Ждёт решения", dot: "ns-dot-orange", pill: "ns-st-waiting" },
+      accepted: { label: "Принято", dot: "ns-dot-green", pill: "ns-st-accepted" },
+      solving:  { label: "Решает задачу", dot: "ns-dot-blue", pill: "ns-st-solving" },
+      invited:  { label: "Приглашение отправлено", dot: "ns-dot-gray", pill: "ns-st-invited" },
+      rejected: { label: "Отклонён", dot: "ns-dot-red", pill: "ns-st-rejected" }
     };
 
     const root = makeDashboardShell({
@@ -1460,7 +1460,7 @@
           </div>
           <div style="font-size:13.5px;color:var(--t-text-muted);">${esc(iv.taskTitle)}${isSubRow ? "" : codeChip}</div>
           <div>
-            <span class="ns-dot-status" style="${sm.bold ? "font-weight:600;color:var(--t-text-primary);" : "color:var(--t-text-muted);"}">
+            <span class="ns-dot-status ${sm.pill}">
               <span class="ns-dot ${sm.dot}"></span>${esc(sm.label)}
             </span>
           </div>
@@ -1520,7 +1520,7 @@
               <span style="font-size:12px;color:var(--t-text-faint);">${c.completedCount} сдано</span>
             </div>
             <div>
-              <span class="ns-dot-status" style="${sm.bold ? "font-weight:600;color:var(--t-text-primary);" : "color:var(--t-text-muted);"}">
+              <span class="ns-dot-status ${sm.pill}">
                 <span class="ns-dot ${sm.dot}"></span>${esc(sm.label)}
               </span>
             </div>

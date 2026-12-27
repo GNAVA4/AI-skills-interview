@@ -56,10 +56,13 @@ from backend.auth import (
     check_ai_rate_limit,
     check_auth_ip_rate_limit,
     check_test_run_rate_limit,
+    clear_login_failures,
     decode_session_cookie,
     get_login_page_html,
     is_access_code_mode,
     is_auth_enabled,
+    is_login_rate_limited,
+    record_login_failure,
     request_otp,
     verify_access_code,
     verify_otp,
@@ -1017,11 +1020,14 @@ class AppHandler(SimpleHTTPRequestHandler):
             return self._send_json(payload, status, extra_headers=extra)
 
         if path == "/api/auth/login":
-            if not check_auth_ip_rate_limit(self._client_ip()):
-                return self._send_json({"ok": False, "error": "Слишком много попыток. Попробуйте через несколько минут."}, 429)
-            status, payload, user_row = login_user(get_db(), body.get("email", ""), body.get("password", ""))
+            client_ip = self._client_ip()
+            login_email = str(body.get("email", "") or "")
+            if is_login_rate_limited(client_ip, login_email):
+                return self._send_json({"ok": False, "error": "Слишком много неудачных попыток входа. Попробуйте через несколько минут."}, 429)
+            status, payload, user_row = login_user(get_db(), login_email, body.get("password", ""))
             extra = None
             if user_row:
+                clear_login_failures(client_ip, login_email)
                 extra = {
                     "Set-Cookie": build_session_cookie(
                         user_row["email"],
@@ -1030,6 +1036,8 @@ class AppHandler(SimpleHTTPRequestHandler):
                         session_version=int(user_row.get("session_version") or 1),
                     )
                 }
+            elif status == 401:
+                record_login_failure(client_ip, login_email)
             return self._send_json(payload, status, extra_headers=extra)
 
         if path in ("/auth/logout", "/api/auth/logout"):

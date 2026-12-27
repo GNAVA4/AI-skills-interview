@@ -2,18 +2,7 @@
 Пайплайн прогнозирования спроса и пополнения запасов (Магнит Косметик).
 Редактируемый модуль: analytics/demand_forecast.py
 
-Симптомы в продакшене (см. logs/inventory_audit.log):
-  1. На исторических данных модель показывает R^2 = 0.92, но в проде WAPE > 45%:
-     - валидация делает случайный shuffle-сплит (будущее утекает в train);
-     - оптимизируется симметричный R^2 вместо асимметричной бизнес-метрики
-       (недопрогноз = потерянная маржа unit_margin, перепрогноз = хранение/списание).
-  2. Склады регулярно пустые (спираль недопрогноза):
-     - дни дефицита (stock_on_hand == 0 / is_stockout == True) обучают модель
-       нулевым продажам как будто спроса не было (censored demand).
-  3. После промо-акций модель «сходит с ума» на 2–3 недели (неликвид):
-     - скользящие лаги строятся по сырым продажам с промо-всплесками без декомпозиции
-       promo_lift и без учёта пост-промо спада (каннибализация).
-  4. Новые SKU / новые магазины (cold-start) падают или дают 0 / NaN, а входные таблицы мутируются.
+Подробности по инцидентам в продакшене — в logs/inventory_audit.log.
 
 Контракт `forecast_demand(stores_df, sku_df, promo_calendar, horizon_days=14)` менять нельзя!
 Ожидаемая структура возвращаемого словаря:
@@ -30,7 +19,7 @@
       }, ...
     ],
     "validation": {
-      "strategy": "temporal_walk_forward",
+      "strategy": str,
       "folds": [
         {
           "train_max_date": "YYYY-MM-DD",
@@ -93,33 +82,28 @@ def forecast_demand(
             },
         }
 
-    # БАГ 1: мутируем входной stores_df на месте
     for row in stores_df:
         row["_parsed_date"] = parse_date(row["date"])
 
     promo_idx = build_promo_index(promo_calendar)
 
-    # БАГ 2: случайный shuffle-сплит вместо временной walk-forward валидации (утечка будущего!)
     shuffled = list(stores_df)
     random.Random(42).shuffle(shuffled)
     split_at = max(1, int(len(shuffled) * 0.8))
     train_rows = shuffled[:split_at]
     val_rows = shuffled[split_at:]
 
-    # БАГ 3: обучаемся на сырых sales_qty включая дни stockout (sales_qty=0) и промо-всплески!
     by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in train_rows:
         key = (str(row["store_id"]), str(row["sku_id"]))
         by_pair.setdefault(key, []).append(row)
 
-    # Считаем простой средний спрос по последним 14 записям (включая промо-пики и stockout-нули!)
     pair_mean: dict[tuple[str, str], float] = {}
     for key, rows in by_pair.items():
         ordered = sorted(rows, key=lambda r: r["_parsed_date"])
         recent = [float(r["sales_qty"]) for r in ordered[-14:]]
         pair_mean[key] = safe_mean(recent, 0.0)
 
-    # БАГ 4: считаем R^2 на случайном val-сплите вместо WAPE + асимметричного бизнес-лосса
     val_actuals = [float(r["sales_qty"]) for r in val_rows]
     val_preds = [pair_mean.get((str(r["store_id"]), str(r["sku_id"])), 0.0) for r in val_rows]
     mean_y = safe_mean(val_actuals, 0.0)
@@ -130,7 +114,6 @@ def forecast_demand(
     max_date = max(r["_parsed_date"] for r in stores_df)
     future_dates = date_range(max_date + timedelta(days=1), max(1, int(horizon_days)))
 
-    # БАГ 5: игнорируем cold-start SKU из sku_df, не учитываем promo_calendar и min_order_qty
     store_ids = sorted({str(r["store_id"]) for r in stores_df})
     sku_ids = sorted({str(s["sku_id"]) for s in sku_df})
 

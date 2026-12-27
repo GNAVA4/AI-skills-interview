@@ -263,24 +263,70 @@
   }
 
   function mountHighlightedEditor(wrapEl, opts) {
-    const { code, starterCode, fileName, readOnly, onChange, onReset, onCopy } = opts || {};
-    let currentCode = String(code || "");
+    const { code, starterCode, fileName, readOnly, onChange, onSave, onReset, onCopy } = opts || {};
+    let currentCode = String(code || "").replace(/\r\n?/g, "\n");
+    let savedCode = currentCode;
+    let saveState = "saved"; // 'saved' | 'dirty' | 'saving'
     let mode = "code"; // 'code' | 'diff'
 
     const hasStarter = starterCode !== undefined && starterCode !== null;
+
+    function updateSaveIndicators() {
+      const stEl = wrapEl.querySelector("#ws-save-state");
+      const saveBtn = wrapEl.querySelector("#ws-save-code");
+      if (stEl) {
+        if (saveState === "saving") {
+          stEl.textContent = "Сохраняем…";
+          stEl.className = "cv-save-state is-saving";
+        } else if (saveState === "dirty") {
+          stEl.textContent = "Не сохранено";
+          stEl.className = "cv-save-state is-dirty";
+        } else {
+          stEl.textContent = "Сохранено";
+          stEl.className = "cv-save-state is-saved";
+        }
+      }
+      if (saveBtn) {
+        saveBtn.classList.toggle("is-dirty", saveState === "dirty");
+        saveBtn.disabled = saveState === "saving";
+      }
+    }
+
+    async function triggerSave(silent = false) {
+      if (readOnly) return;
+      saveState = "saving";
+      updateSaveIndicators();
+      const snapshot = currentCode;
+      try {
+        if (onSave) {
+          await onSave(snapshot, { silent });
+        } else if (onChange) {
+          onChange(snapshot);
+        }
+        savedCode = snapshot;
+        saveState = currentCode === savedCode ? "saved" : "dirty";
+      } catch (_) {
+        saveState = "dirty";
+      }
+      updateSaveIndicators();
+    }
 
     function render() {
       const showDiffToggle = !readOnly && hasStarter;
       wrapEl.innerHTML = `
         <div class="ws-editor-bar">
-          <span>${escapeHtml(fileName || "")} ${readOnly ? "· только чтение" : "· редактируемый"}</span>
-          <div style="display:flex;gap:6px;align-items:center;">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">
+            <span>${escapeHtml(fileName || "")} ${readOnly ? "· только чтение" : "· редактируемый"}</span>
+            ${!readOnly ? `<span class="cv-save-state is-saved" id="ws-save-state">Сохранено</span>` : ""}
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             ${showDiffToggle
               ? `<div class="cv-diff-tabs">
                   <button type="button" class="cv-diff-tab ${mode === "code" ? "active" : ""}" data-ed-mode="code">Код</button>
                   <button type="button" class="cv-diff-tab ${mode === "diff" ? "active" : ""}" data-ed-mode="diff">Diff</button>
                 </div>`
               : ""}
+            ${!readOnly ? `<button type="button" class="ws-btn-sm-ghost ws-save-btn" id="ws-save-code" title="Сохранить изменения (Ctrl+S)" style="padding:2px 8px;font-size:11px;">Сохранить</button>` : ""}
             ${!readOnly && onReset ? `<button type="button" class="ws-btn-sm-ghost" id="ws-reset-code" style="padding:2px 7px;font-size:11px;">Сбросить</button>` : ""}
             <button type="button" class="ws-btn-sm-ghost" id="ws-copy-code" style="padding:2px 7px;font-size:11px;">Копировать</button>
           </div>
@@ -288,6 +334,7 @@
         <div class="cv-ed-body"></div>
       `;
 
+      updateSaveIndicators();
       const body = wrapEl.querySelector(".cv-ed-body");
 
       wrapEl.querySelectorAll("[data-ed-mode]").forEach((btn) => {
@@ -297,6 +344,14 @@
           render();
         });
       });
+
+      const saveBtn = wrapEl.querySelector("#ws-save-code");
+      if (saveBtn) {
+        saveBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          triggerSave(false);
+        });
+      }
 
       const resetBtn = wrapEl.querySelector("#ws-reset-code");
       if (resetBtn && onReset) {
@@ -331,7 +386,7 @@
         <div class="cv-ed-gutter" aria-hidden="true"></div>
         <div class="cv-ed-stack">
           <pre class="cv-ed-pre" aria-hidden="true"><code class="cv-ed-code"></code></pre>
-          <textarea class="cv-ed-ta" spellcheck="false" wrap="off"></textarea>
+          <textarea class="cv-ed-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off" aria-label="Редактор кода ${escapeHtml(fileName || "")}"></textarea>
         </div>
       `;
       body.appendChild(stage);
@@ -356,31 +411,79 @@
         gutter.scrollTop = ta.scrollTop;
       }
 
+      function markEdited(nextVal) {
+        currentCode = String(nextVal || "").replace(/\r\n?/g, "\n");
+        saveState = currentCode === savedCode ? "saved" : "dirty";
+        syncHighlight();
+        syncScroll();
+        updateSaveIndicators();
+        if (onChange) onChange(currentCode);
+      }
+
       ta.value = currentCode;
       syncHighlight();
 
       ta.addEventListener("input", () => {
-        currentCode = ta.value;
-        syncHighlight();
-        syncScroll();
-        if (onChange) onChange(currentCode);
+        markEdited(ta.value);
       });
       ta.addEventListener("scroll", syncScroll);
+      ta.addEventListener("blur", () => {
+        if (currentCode !== savedCode) {
+          triggerSave(true);
+        }
+      });
       ta.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerSave(false);
+          return;
+        }
         if (e.key === "Tab") {
           e.preventDefault();
           const start = ta.selectionStart;
           const end = ta.selectionEnd;
-          ta.value = ta.value.slice(0, start) + "    " + ta.value.slice(end);
-          ta.selectionStart = ta.selectionEnd = start + 4;
-          currentCode = ta.value;
-          syncHighlight();
-          if (onChange) onChange(currentCode);
+          if (e.shiftKey) {
+            const lineStart = ta.value.lastIndexOf("\n", start - 1) + 1;
+            const prefix = ta.value.slice(lineStart, start);
+            const removeCount = Math.min(4, (prefix.match(/^ +/) || [""])[0].length);
+            if (removeCount > 0) {
+              ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + removeCount);
+              ta.selectionStart = Math.max(lineStart, start - removeCount);
+              ta.selectionEnd = Math.max(lineStart, end - removeCount);
+              markEdited(ta.value);
+            }
+          } else {
+            ta.value = ta.value.slice(0, start) + "    " + ta.value.slice(end);
+            ta.selectionStart = ta.selectionEnd = start + 4;
+            markEdited(ta.value);
+          }
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const start = ta.selectionStart;
+          const end = ta.selectionEnd;
+          const lineStart = ta.value.lastIndexOf("\n", start - 1) + 1;
+          const curLine = ta.value.slice(lineStart, start);
+          const baseIndent = (curLine.match(/^[ \t]*/) || [""])[0];
+          const extraIndent = curLine.trimEnd().endsWith(":") ? "    " : "";
+          const insert = "\n" + baseIndent + extraIndent;
+          ta.value = ta.value.slice(0, start) + insert + ta.value.slice(end);
+          ta.selectionStart = ta.selectionEnd = start + insert.length;
+          markEdited(ta.value);
         }
       });
     }
 
     render();
+    return {
+      markSaved() {
+        savedCode = currentCode;
+        saveState = "saved";
+        updateSaveIndicators();
+      }
+    };
   }
 
   window.__CODE_VIEW__ = {

@@ -5935,21 +5935,27 @@ body.ws-resizing * {
   background: var(--t-bg-sheet);
 }
 
+.cv-editor-stage:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--t-action-primary);
+}
+
 #stage.theme-dark .cv-editor-stage {
   background: var(--t-bg-raised);
 }
 
 .cv-ed-gutter {
-  width: 38px;
-  padding: 10px 6px;
+  width: 42px;
+  padding: 10px 8px 32px 6px;
   background: var(--t-bg-raised);
   border-right: 1px solid var(--t-border-rule);
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 12.5px;
-  line-height: 19px;
+  font-family: 'IBM Plex Mono', Consolas, 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
   color: var(--t-text-faint);
   text-align: right;
   user-select: none;
+  -webkit-user-select: none;
   overflow: hidden;
   flex-shrink: 0;
   box-sizing: border-box;
@@ -5960,44 +5966,129 @@ body.ws-resizing * {
   flex: 1;
   min-width: 0;
   height: 100%;
+  overflow: hidden;
 }
 
 .cv-ed-pre,
 .cv-ed-ta {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
-  padding: 10px 12px;
-  border: none;
+  padding: 10px 32px 32px 12px;
+  border: 0;
   outline: none;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 12.5px;
-  line-height: 19px;
+  font-family: 'IBM Plex Mono', Consolas, 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  font-style: normal;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
   letter-spacing: 0;
+  word-spacing: 0;
   tab-size: 4;
+  -moz-tab-size: 4;
   white-space: pre;
+  word-wrap: normal;
+  overflow-wrap: normal;
   box-sizing: border-box;
-  overflow: auto;
 }
 
 .cv-ed-pre {
   pointer-events: none;
   color: var(--t-text-primary);
   background: transparent;
+  overflow: hidden;
   z-index: 1;
+}
+
+.cv-ed-code {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: inherit;
+  font-style: inherit;
+  font-variant-ligatures: inherit;
+  font-feature-settings: inherit;
+  letter-spacing: inherit;
+  word-spacing: inherit;
+  tab-size: inherit;
+  white-space: inherit;
+}
+
+/* Keep uniform glyph metrics in the editable overlay so caret & selection align pixel-for-pixel */
+.cv-ed-code .tok-kw,
+.cv-ed-code .tok-fn,
+.cv-ed-code .tok-bool {
+  font-weight: 400;
+}
+
+.cv-ed-code .tok-cm {
+  font-style: normal;
 }
 
 .cv-ed-ta {
   resize: none;
+  overflow: auto;
   background: transparent;
   color: transparent;
+  -webkit-text-fill-color: transparent;
   caret-color: var(--t-text-primary);
   z-index: 2;
   user-select: text;
+  -webkit-user-select: text;
+}
+
+.cv-ed-ta:focus,
+.cv-ed-ta:focus-visible {
+  outline: none;
+  border: 0;
+  box-shadow: none;
 }
 
 .cv-ed-ta::selection {
   background: rgba(27, 108, 128, 0.28);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.cv-save-state {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 16px;
+}
+.cv-save-state.is-saved {
+  color: var(--t-status-positive);
+  background: var(--t-pill-positive-bg);
+}
+.cv-save-state.is-dirty {
+  color: #b45309;
+  background: #fef3c7;
+}
+.cv-save-state.is-saving {
+  color: var(--t-text-muted);
+  background: var(--t-bg-sheet);
+}
+#stage.theme-dark .cv-save-state.is-dirty {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.ws-save-btn.is-dirty {
+  background: var(--t-action-primary);
+  color: #ffffff;
+  border-color: var(--t-action-primary);
+}
+.ws-save-btn.is-dirty:hover {
+  opacity: 0.92;
 }
 
 /* Live «Путь решения» Card */

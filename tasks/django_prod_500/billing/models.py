@@ -7,7 +7,7 @@
 #     amount_cents = models.BigIntegerField()
 #     status = models.CharField(max_length=32, db_index=True)
 #     is_archived = models.BooleanField(default=False)
-#     # Добавлено в последнем релизе (миграция 0014), но в проде миграция не применилась!
+#     # Поле добавлено в релизе 2026.12 (миграция 0014)
 #     status_reason = models.CharField(max_length=120)
 #     created_at = models.CharField(max_length=32)
 #

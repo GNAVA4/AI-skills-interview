@@ -349,6 +349,11 @@
     return root;
   }
 
+  const STRICT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  function isValidEmail(val) {
+    return STRICT_EMAIL_RE.test(String(val || "").trim());
+  }
+
   // === 1.3 Login (1:1424) — Real DB Email+Password & Invite Code Tabs ===
   function renderLogin({ navigateTo }) {
     let tab = "email";
@@ -414,25 +419,40 @@
       inp.type = inp.type === "password" ? "text" : "password";
     });
 
+    let loginInFlight = false;
     root.querySelector("#ns-login-email").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (loginInFlight) return;
       const errEl = root.querySelector("#ns-lg-err");
       const btn = root.querySelector("#ns-lg-submit");
-      const email = root.querySelector("#ns-lg-email").value.trim();
+      const emailEl = root.querySelector("#ns-lg-email");
+      const email = emailEl.value.trim();
       const password = root.querySelector("#ns-lg-pass").value;
       errEl.style.display = "none";
+      if (!isValidEmail(email)) {
+        errEl.textContent = "Введите корректный адрес электронной почты (например, name@company.ru).";
+        errEl.style.display = "block";
+        emailEl.focus();
+        return;
+      }
       const api = authApi();
       if (!api || !api.isHttp) {
         navigateTo("1:1671");
         return;
       }
+      loginInFlight = true;
       btn.disabled = true;
       btn.textContent = "Входим…";
-      const res = await api.login(email, password);
-      btn.disabled = false;
-      btn.textContent = "Войти";
-      if (!res.ok) {
-        errEl.textContent = res.error || "Неверная почта или пароль.";
+      let res;
+      try {
+        res = await api.login(email, password);
+      } finally {
+        loginInFlight = false;
+      }
+      if (!res || !res.ok) {
+        btn.disabled = false;
+        btn.textContent = "Войти";
+        errEl.textContent = (res && res.error) || "Неверная почта или пароль.";
         errEl.style.display = "block";
         return;
       }
@@ -440,8 +460,10 @@
       navigateTo("1:1671", { replaceHistory: true });
     });
 
+    let codeLoginInFlight = false;
     root.querySelector("#ns-login-code").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (codeLoginInFlight) return;
       const errEl = root.querySelector("#ns-lg-code-err");
       const btn = root.querySelector("#ns-lg-code-submit");
       const code = root.querySelector("#ns-lg-code").value.trim();
@@ -451,11 +473,17 @@
         navigateTo("1:1612");
         return;
       }
+      codeLoginInFlight = true;
       btn.disabled = true;
-      const res = await api.previewInviteCode(code);
-      btn.disabled = false;
-      if (!res.ok) {
-        errEl.textContent = res.error || "Код приглашения не найден.";
+      let res;
+      try {
+        res = await api.previewInviteCode(code);
+      } finally {
+        codeLoginInFlight = false;
+        btn.disabled = false;
+      }
+      if (!res || !res.ok) {
+        errEl.textContent = (res && res.error) || "Код приглашения не найден.";
         errEl.style.display = "block";
         return;
       }
@@ -516,13 +544,27 @@
       e.preventDefault();
       const errEl = root.querySelector("#ns-r1-err");
       const inviteCode = root.querySelector("#ns-r1-code").value.trim();
-      const fullName = root.querySelector("#ns-r1-name").value.trim();
-      const email = root.querySelector("#ns-r1-email").value.trim();
+      const nameEl = root.querySelector("#ns-r1-name");
+      const fullName = nameEl.value.trim();
+      const emailEl = root.querySelector("#ns-r1-email");
+      const email = emailEl.value.trim();
       const password = root.querySelector("#ns-r1-pass").value;
       errEl.style.display = "none";
       if (!inviteCode) {
         errEl.textContent = "Введите код приглашения платформы.";
         errEl.style.display = "block";
+        return;
+      }
+      if (fullName.length < 2) {
+        errEl.textContent = "Введите имя и фамилию (не короче 2 символов).";
+        errEl.style.display = "block";
+        nameEl.focus();
+        return;
+      }
+      if (!isValidEmail(email)) {
+        errEl.textContent = "Введите корректный адрес электронной почты (например, name@company.ru).";
+        errEl.style.display = "block";
+        emailEl.focus();
         return;
       }
       if (password.length < 8) {
@@ -586,7 +628,9 @@
       });
     });
 
+    let reg2InFlight = false;
     root.querySelector("#ns-reg2-go").addEventListener("click", async () => {
+      if (reg2InFlight) return;
       const errEl = root.querySelector("#ns-r2-err");
       const btn = root.querySelector("#ns-reg2-go");
       errEl.style.display = "none";
@@ -606,18 +650,24 @@
         return;
       }
       const teamName = (root.querySelector("#ns-r2-team")?.value || "").trim();
+      reg2InFlight = true;
       btn.disabled = true;
       btn.textContent = "Создаём аккаунт…";
-      const res = await api.register({
-        ...draft,
-        modePractice,
-        modeHiring,
-        teamName
-      });
-      btn.disabled = false;
-      btn.textContent = "Создать аккаунт";
-      if (!res.ok) {
-        errEl.textContent = res.error || "Не удалось зарегистрироваться.";
+      let res;
+      try {
+        res = await api.register({
+          ...draft,
+          modePractice,
+          modeHiring,
+          teamName
+        });
+      } finally {
+        reg2InFlight = false;
+      }
+      if (!res || !res.ok) {
+        btn.disabled = false;
+        btn.textContent = "Создать аккаунт";
+        errEl.textContent = (res && res.error) || "Не удалось зарегистрироваться.";
         errEl.style.display = "block";
         return;
       }
@@ -748,29 +798,45 @@
       if (val) loadPreview(val);
     });
 
+    let accInFlight = false;
     root.querySelector("#ns-acc-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (accInFlight) return;
       const errEl = root.querySelector("#ns-acc-err");
       const btn = root.querySelector("#ns-acc-submit");
+      const emailEl = root.querySelector("#ns-acc-email");
+      const emailVal = emailEl.value.trim();
       errEl.style.display = "none";
+      if (!isValidEmail(emailVal)) {
+        errEl.textContent = "Введите корректный адрес электронной почты (например, name@mail.ru).";
+        errEl.style.display = "block";
+        emailEl.focus();
+        return;
+      }
       if (!api || !api.isHttp) {
         navigateTo("1:3442");
         return;
       }
+      accInFlight = true;
       btn.disabled = true;
       btn.textContent = "Создаём аккаунт…";
-      const res = await api.register({
-        inviteCode: root.querySelector("#ns-acc-code").value.trim(),
-        fullName: root.querySelector("#ns-acc-name").value.trim(),
-        email: root.querySelector("#ns-acc-email").value.trim(),
-        password: root.querySelector("#ns-acc-pass").value,
-        modePractice: true,
-        modeHiring: false
-      });
-      btn.disabled = false;
-      btn.textContent = "Принять и создать аккаунт";
-      if (!res.ok) {
-        errEl.textContent = res.error || "Не удалось принять приглашение.";
+      let res;
+      try {
+        res = await api.register({
+          inviteCode: root.querySelector("#ns-acc-code").value.trim(),
+          fullName: root.querySelector("#ns-acc-name").value.trim(),
+          email: emailVal,
+          password: root.querySelector("#ns-acc-pass").value,
+          modePractice: true,
+          modeHiring: false
+        });
+      } finally {
+        accInFlight = false;
+      }
+      if (!res || !res.ok) {
+        btn.disabled = false;
+        btn.textContent = "Принять и создать аккаунт";
+        errEl.textContent = (res && res.error) || "Не удалось принять приглашение.";
         errEl.style.display = "block";
         return;
       }

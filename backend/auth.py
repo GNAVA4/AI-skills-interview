@@ -38,7 +38,7 @@ OTP_IP_WINDOW_SECONDS = 600                                               # 10 m
 OTP_IP_MAX_REQUESTS = int(os.environ.get("OTP_IP_MAX_REQUESTS", "10"))
 AI_RATE_LIMIT_PER_MIN = int(os.environ.get("AI_RATE_LIMIT_PER_MIN", "20"))
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 _EPHEMERAL_SECRET = secrets.token_hex(32)
 
 _LOCK = threading.Lock()
@@ -46,6 +46,8 @@ _LOCK = threading.Lock()
 _OTP_STORE: dict[str, dict] = {}
 # ip -> [timestamps]
 _OTP_IP_HITS: dict[str, list[float]] = {}
+# ip:email -> [timestamps] of failed password attempts only
+_LOGIN_FAIL_HITS: dict[str, list[float]] = {}
 # actor -> [timestamps]
 _AI_RATE_HITS: dict[str, list[float]] = {}
 
@@ -171,7 +173,7 @@ def build_session_cookie(email: str, is_secure: bool, user_id: str | None = None
 
 
 def check_auth_ip_rate_limit(client_ip: str) -> bool:
-    """Rate limit login/registration attempts per client IP (10 per 10 min)."""
+    """Rate limit OTP/registration attempts per client IP (10 per 10 min)."""
     now = time.time()
     with _LOCK:
         hits = [t for t in _OTP_IP_HITS.get(client_ip, []) if now - t < OTP_IP_WINDOW_SECONDS]
@@ -181,6 +183,41 @@ def check_auth_ip_rate_limit(client_ip: str) -> bool:
         hits.append(now)
         _OTP_IP_HITS[client_ip] = hits
         return True
+
+
+def _login_fail_key(client_ip: str, email: str = "") -> str:
+    norm = normalize_email(email)
+    return f"{client_ip}:{norm}" if norm else client_ip
+
+
+def is_login_rate_limited(client_ip: str, email: str = "") -> bool:
+    """Return True if too many FAILED password attempts occurred recently."""
+    now = time.time()
+    key = _login_fail_key(client_ip, email)
+    with _LOCK:
+        hits = [t for t in _LOGIN_FAIL_HITS.get(key, []) if now - t < OTP_IP_WINDOW_SECONDS]
+        if hits:
+            _LOGIN_FAIL_HITS[key] = hits
+        else:
+            _LOGIN_FAIL_HITS.pop(key, None)
+        return len(hits) >= OTP_IP_MAX_REQUESTS
+
+
+def record_login_failure(client_ip: str, email: str = "") -> None:
+    """Record a failed login attempt (401 only; never counts 400 validation or 200 success)."""
+    now = time.time()
+    key = _login_fail_key(client_ip, email)
+    with _LOCK:
+        hits = [t for t in _LOGIN_FAIL_HITS.get(key, []) if now - t < OTP_IP_WINDOW_SECONDS]
+        hits.append(now)
+        _LOGIN_FAIL_HITS[key] = hits
+
+
+def clear_login_failures(client_ip: str, email: str = "") -> None:
+    """Clear failed login counter after a successful authentication."""
+    key = _login_fail_key(client_ip, email)
+    with _LOCK:
+        _LOGIN_FAIL_HITS.pop(key, None)
 
 
 _TEST_RUN_RATE_HITS: dict[str, list[float]] = {}

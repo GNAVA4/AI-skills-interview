@@ -1477,7 +1477,7 @@
           <span class="ns-ws-mode-pill">${esc(modeLabel)}</span>
         </div>
         <div class="ns-ws-top-right">
-          ${isInterview ? `<div class="ns-ws-timer" data-nm="Таймер"><span class="ft">3:00:00</span></div>` : `<button type="button" id="ns-ws-history-btn" class="th-ws-btn" title="История ваших прошлых решений по этой задаче">${HISTORY_ICON}<span class="th-ws-label">История</span><span id="ns-ws-history-cnt" class="th-ws-cnt" style="display:none;">0</span></button>`}
+          ${isInterview ? `<div class="ns-ws-timer" data-nm="Таймер"><span class="ft">3:00:00</span></div>` : ""}
           <button type="button" class="ns-theme-btn" id="ns-ws-theme-btn" title="Переключить тему" aria-label="Переключить тему">${isDarkInit ? dash().ICONS.sun : dash().ICONS.moon}</button>
           <button type="button" class="ns-btn ns-btn-primary" data-nm="${esc(finishName)}">${esc(finishText)}</button>
         </div>
@@ -1565,55 +1565,6 @@
     const restartBtn = root.querySelector("#ws-restart-task-btn");
     const topRight = root.querySelector(".ns-ws-top-right");
     if (restartBtn && topRight) topRight.appendChild(restartBtn);
-
-    // LeetCode-style Task History button inside Training/Guided IDE (strictly hidden in Interview)
-    const wsHistBtn = root.querySelector("#ns-ws-history-btn");
-    const wsHistCnt = root.querySelector("#ns-ws-history-cnt");
-    if (wsHistBtn && !isInterview) {
-      const authApi = window.__APP_AUTH__;
-      const refreshWsHistoryBadge = (tidOverride) => {
-        const curTid = tidOverride || (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe";
-        if (!authApi || !authApi.isHttp || !authApi.getTaskHistory) return;
-        const cached = authApi.getCachedTaskHistory && authApi.getCachedTaskHistory(curTid);
-        if (cached && wsHistCnt) {
-          wsHistCnt.textContent = String(cached.totalCount || 0);
-          wsHistCnt.style.display = cached.totalCount > 0 ? "inline-flex" : "none";
-        }
-        authApi.getTaskHistory(curTid).then((res) => {
-          if (!document.contains(wsHistBtn) || !wsHistCnt) return;
-          if (res && res.ok) {
-            wsHistCnt.textContent = String(res.totalCount || 0);
-            wsHistCnt.style.display = res.totalCount > 0 ? "inline-flex" : "none";
-          }
-        });
-      };
-      root.__refreshWsHistoryBadge = refreshWsHistoryBadge;
-      refreshWsHistoryBadge();
-
-      wsHistBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const curSt = (enh().getState && enh().getState()) || {};
-        const curTid = curSt.wsTaskId || (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe";
-        const curTitle = (curSt.wsTaskMeta && curSt.wsTaskMeta.title) || taskTitle;
-        openTaskHistoryModal({
-          taskId: curTid,
-          taskTitle: curTitle,
-          currentAttemptId: null,
-          inWorkspace: true,
-          onLoadCodeToWorkspace: (codeTxt, summary) => {
-            if (enh().applyCodeToWorkspace) {
-              enh().applyCodeToWorkspace(codeTxt, summary);
-            }
-          },
-          onOpenAttemptReport: (attId) => {
-            if (attId && authApi && authApi.setViewingAttemptId) {
-              authApi.setViewingAttemptId(attId);
-              navigateTo("1:2542");
-            }
-          }
-        });
-      });
-    }
     return root;
   }
 
