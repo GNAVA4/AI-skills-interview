@@ -1334,7 +1334,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                 # Graceful fallback to backend stub with decision gate applied
                 plan = build_stub_agent_reply(prompt, spec)
                 gated_stub = apply_gate(plan["text"], plan.get("code"), user_texts, spec, profile, None)
-                fallback_text = "[Бэкенд: LLM-сервер временно недоступен — ответ заглушки] " + gated_stub["text"]
+                fallback_text = (
+                    "[Бэкенд: LLM-сервер временно недоступен — токены за этот запрос не списаны] "
+                    + gated_stub["text"]
+                )
                 acc = ""
                 for i, w in enumerate(fallback_text.split(" ")):
                     acc += (" " if i else "") + w
@@ -1347,6 +1350,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                     "snippet": gated_stub["code"],
                     "toolSummary": plan.get("toolSummary") if gated_stub["code"] else None,
                     "source": f"Backend Stub ({provider_display_name(cfg)} offline)",
+                    "usage": {"input": 0, "output": 0, "total": 0},
+                    "failed": True,
+                    "billable": False,
+                    "failReason": e.__class__.__name__,
                     "gated": gated_stub["gated"],
                     "pendingDecisions": gated_stub["pendingDecisions"],
                     "decisionsMade": gated_stub["decisionsMade"],

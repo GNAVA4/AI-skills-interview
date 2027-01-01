@@ -1445,6 +1445,41 @@
   gap: 10px;
   flex-shrink: 0;
 }
+.ns-ws-layout-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--t-border-default);
+  background: var(--t-bg-raised);
+  gap: 2px;
+}
+.ns-ws-layout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t-text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+.ns-ws-layout-btn:hover {
+  color: var(--t-text-primary);
+}
+.ns-ws-layout-btn.active {
+  background: var(--t-bg-sheet);
+  color: var(--t-text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
 .ns-ws-timer {
   padding: 4px 10px;
   border-radius: 8px;
@@ -1521,7 +1556,7 @@
 }
 .ns-ws-pane-dialog {
   flex: 1;
-  min-width: 220px;
+  min-width: 240px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1530,13 +1565,26 @@
   overflow: hidden;
 }
 .ns-ws-pane-right {
-  width: 400px;
+  width: clamp(440px, 36vw, 580px);
   flex-shrink: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--t-bg-sheet);
   overflow: hidden;
+}
+/* LeetCode-style layout: Code & Files in main wide center, AI Chat on the right side */
+.ns-ws-root[data-ws-layout="code-main"] .ns-ws-pane-right {
+  flex: 1;
+  width: auto;
+  min-width: 340px;
+  border-right: 1px solid var(--t-border-default);
+}
+.ns-ws-root[data-ws-layout="code-main"] .ns-ws-pane-dialog {
+  flex: 0 0 auto;
+  width: clamp(340px, 28vw, 460px);
+  min-width: 280px;
+  border-right: none;
 }
 .ns-ws-cond-scroll {
   position: relative;
@@ -1616,6 +1664,7 @@
   .ns-engine-page { padding: 18px 14px 40px; }
   .ns-ws-topbar { padding: 0 10px; gap: 8px; }
   .ns-ws-mode-pill { display: none; }
+  .ns-ws-layout-switch { display: none; }
   .ns-ws-mob-tabs { display: flex; }
   .ns-ws-body { padding: 0; }
   .ns-ws-sheet { border-radius: 0; border: none; }

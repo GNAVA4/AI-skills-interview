@@ -5935,6 +5935,16 @@ body.ws-resizing * {
   background: var(--t-bg-sheet);
 }
 
+.cv-editor-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: flex-start;
+  overflow: auto;
+  position: relative;
+}
+
 .cv-editor-stage:focus-within {
   box-shadow: inset 0 0 0 1.5px var(--t-action-primary);
 }
@@ -5944,7 +5954,11 @@ body.ws-resizing * {
 }
 
 .cv-ed-gutter {
-  width: 42px;
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  width: 46px;
+  min-height: 100%;
   padding: 10px 8px 32px 6px;
   background: var(--t-bg-raised);
   border-right: 1px solid var(--t-border-rule);
@@ -5956,25 +5970,25 @@ body.ws-resizing * {
   text-align: right;
   user-select: none;
   -webkit-user-select: none;
-  overflow: hidden;
   flex-shrink: 0;
   box-sizing: border-box;
 }
 
+.cv-ed-gutter > div {
+  height: 20px;
+  line-height: 20px;
+}
+
 .cv-ed-stack {
   position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  overflow: hidden;
+  flex: 1 0 auto;
+  min-width: max-content;
+  min-height: 100%;
+  overflow: visible;
 }
 
 .cv-ed-pre,
 .cv-ed-ta {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
   margin: 0;
   padding: 10px 32px 32px 12px;
   border: 0;
@@ -5997,10 +6011,15 @@ body.ws-resizing * {
 }
 
 .cv-ed-pre {
+  position: relative;
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
   pointer-events: none;
   color: var(--t-text-primary);
   background: transparent;
-  overflow: hidden;
+  overflow: visible;
   z-index: 1;
 }
 
@@ -6034,8 +6053,12 @@ body.ws-resizing * {
 }
 
 .cv-ed-ta {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   resize: none;
-  overflow: auto;
+  overflow: hidden;
   background: transparent;
   color: transparent;
   -webkit-text-fill-color: transparent;

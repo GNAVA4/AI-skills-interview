@@ -319,6 +319,7 @@
           const decoder = new TextDecoder("utf-8");
           let buf = "";
 
+          let receivedDone = false;
           while (true) {
             if (signal && signal.aborted) {
               try { await reader.cancel(); } catch (_) {}
@@ -343,11 +344,15 @@
                 if (ev === "thinking" && onThinking) onThinking(payload);
                 else if (ev === "token" && onToken) onToken(payload.text || "");
                 else if (ev === "done") {
+                  receivedDone = true;
                   onDone(payload);
                   return;
                 }
               } catch (_) {}
             }
+          }
+          if (!receivedDone && onError) {
+            onError({ status: 0, error: "Соединение с ИИ прервалось — токены не списаны. Попробуйте ещё раз." });
           }
           return;
         }

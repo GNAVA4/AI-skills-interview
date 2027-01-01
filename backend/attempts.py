@@ -94,6 +94,16 @@ def _load_attempt_messages(db: Database, attempt_id: str) -> list[dict[str, Any]
     for r in rows:
         created = str(r.get("created_at") or "")
         hhmm = created[11:16] if len(created) >= 16 else ""
+        tok_in_row = int(r.get("tokens_in") or 0)
+        tok_out_row = int(r.get("tokens_out") or 0)
+        src_str = str(r.get("source") or "")
+        src_low = src_str.lower()
+        is_failed_ai = bool(
+            r["role"] != "user"
+            and tok_in_row == 0
+            and tok_out_row == 0
+            and ("offline" in src_low or "error" in src_low or "сбой" in src_low or "no-charge" in src_low or "не вернула текст" in str(r.get("text") or "").lower())
+        )
         item: dict[str, Any] = {
             "id": r["id"],
             "seq": int(r["seq"]),
@@ -101,10 +111,12 @@ def _load_attempt_messages(db: Database, attempt_id: str) -> list[dict[str, Any]
             "mode": r.get("agent_mode") or "approve",
             "text": r.get("text") or "",
             "time": hhmm,
-            "source": r.get("source") or "",
+            "source": src_str,
             "gated": bool(r.get("gated")),
-            "tokensIn": int(r.get("tokens_in") or 0),
-            "tokensOut": int(r.get("tokens_out") or 0),
+            "failed": is_failed_ai,
+            "billable": not is_failed_ai,
+            "tokensIn": tok_in_row,
+            "tokensOut": tok_out_row,
             "createdAt": created,
         }
         if r.get("code") is not None:
@@ -556,12 +568,24 @@ def record_attempt_chat_turn(
     base_seq = int((row or {}).get("max_seq") or 0)
 
     usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
-    tok_in = max(0, int(usage.get("input") or 0))
-    tok_out = max(0, int(usage.get("output") or 0))
-    if tok_in == 0 and tok_out == 0:
-        # Honest fallback estimation when upstream doesn't return usage
-        tok_in = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
-        tok_out = 180 + int((len(str(res.get("text") or "")) + len(str(res.get("code") or ""))) * 0.45)
+    src_raw = str(res.get("source") or "")
+    is_non_billable = bool(
+        res.get("failed")
+        or res.get("billable") is False
+        or "offline" in src_raw.lower()
+    )
+    if is_non_billable:
+        tok_in = 0
+        tok_out = 0
+        if "no-charge" not in src_raw.lower() and "offline" not in src_raw.lower():
+            src_raw = f"{src_raw} (no-charge)".strip()
+    else:
+        tok_in = max(0, int(usage.get("input") or 0))
+        tok_out = max(0, int(usage.get("output") or 0))
+        if tok_in == 0 and tok_out == 0:
+            # Honest fallback estimation only for billable turns when upstream didn't return usage
+            tok_in = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
+            tok_out = 180 + int((len(str(res.get("text") or "")) + len(str(res.get("code") or ""))) * 0.45)
 
     clean_mode = agent_mode if agent_mode in ("manual", "approve", "auto") else "approve"
     ai_text = str(res.get("text") or "")[:MAX_CHAT_TEXT_CHARS]
@@ -597,7 +621,7 @@ def record_attempt_chat_turn(
                 ai_snippet,
                 1 if res.get("gated") else 0,
                 json.dumps(pending_dec, ensure_ascii=False) if pending_dec else None,
-                str(res.get("source") or "")[:120],
+                str(src_raw)[:120],
                 tok_in,
                 tok_out,
                 now,

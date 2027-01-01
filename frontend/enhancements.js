@@ -372,6 +372,8 @@
     interviewAnswers: [],
     comparisonIds: ["25:3577", "25:3851", "1:4757"],
     wsPaneWidths: null,
+    wsPaneWidthsCodeMain: null,
+    wsLayoutMode: "chat-main", // 'chat-main' | 'code-main'
     taskStatuses: {},
     taskSessions: {}
   };
@@ -2711,24 +2713,41 @@
 
   function renderLiveSolutionPath(pathCard, report) {
     const activeFileName = (state.wsTaskMeta && state.wsTaskMeta.file) || getActiveTaskInfo().file;
-    const steps = [];
+    const timelineEvents = [];
+    const parseMins = (t) => {
+      const m = String(t || "").match(/^(\d{1,2}):(\d{2})$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    let seq = 0;
 
-    // 1. Reconstruct ordered steps from messages & log
-    (state.wsMessages || []).forEach((m, idx) => {
+    // 1. Collect chat/gate/edit steps from messages (skipping non-billable AI system glitches)
+    let promptNum = 0;
+    (state.wsMessages || []).forEach((m) => {
+      const mTs = typeof m.ts === "number" ? m.ts : (m.createdAt ? Date.parse(m.createdAt) : NaN);
+      const validTs = Number.isFinite(mTs) ? mTs : null;
+      const mMins = parseMins(m.time);
       if (m.role === "user") {
+        promptNum += 1;
         const preview = String(m.text || "").replace(/\s+/g, " ").trim();
-        steps.push({
+        timelineEvents.push({
           time: m.time || "—",
+          ts: validTs,
+          mins: mMins,
+          seq: seq++,
           status: "ok",
-          title: `Запрос к ИИ #${steps.filter((s) => s.kind === "prompt").length + 1}`,
+          title: `Запрос к ИИ #${promptNum}`,
           kind: "prompt",
           detail: preview,
-          note: m.mode ? `Режим: ${m.mode}` : "Запрос кандидата к ИИ-помощнику."
+          note: m.mode ? `Режим: ${m.mode}` : "Запрос к ИИ-помощнику."
         });
       } else if (m.role === "ai") {
+        if (m.failed || m.billable === false) return;
         if (m.gated || (m.pendingDecisions && m.pendingDecisions.length)) {
-          steps.push({
+          timelineEvents.push({
             time: m.time || "—",
+            ts: validTs,
+            mins: mMins,
+            seq: seq++,
             status: "warn",
             title: "Гейт ИИ: уточнение обязательных решений",
             kind: "gate",
@@ -2738,8 +2757,11 @@
         }
         if (m.code || (m.agentTools && m.agentTools.some((t) => t.tool === "edit_file"))) {
           const applied = Boolean(m.inserted || (m.agentTools && m.agentTools.some((t) => t.tool === "edit_file" && t.status === "applied")));
-          steps.push({
+          timelineEvents.push({
             time: m.time || "—",
+            ts: validTs,
+            mins: mMins,
+            seq: seq++,
             status: applied ? "ok" : "warn",
             title: applied ? `Правка ${activeFileName} применена` : `Правка ${activeFileName} предложена (не применена)`,
             kind: "edit",
@@ -2750,12 +2772,16 @@
       }
     });
 
-    // 2. Include test run events from wsLog
+    // 2. Collect test run events from wsLog
     (state.wsLog || []).forEach((ev) => {
       if (ev.tag && ev.tag.includes("Тесты")) {
         const passed = String(ev.text || "").includes("PASSED");
-        steps.push({
+        const evTs = typeof ev.ts === "number" && Number.isFinite(ev.ts) ? ev.ts : null;
+        timelineEvents.push({
           time: ev.time || "—",
+          ts: evTs,
+          mins: parseMins(ev.time),
+          seq: seq++,
           status: passed ? "ok" : "warn",
           title: ev.text || "Запуск тестов",
           kind: "tests",
@@ -2765,7 +2791,22 @@
       }
     });
 
-    // 3. Comprehension Q&A + Final evaluation
+    // 2b. Sort interactive steps strictly in chronological order (ts -> HH:MM -> stable seq)
+    timelineEvents.sort((a, b) => {
+      if (a.ts != null && b.ts != null && a.ts !== b.ts) return a.ts - b.ts;
+      if (a.mins != null && b.mins != null && a.mins !== b.mins) {
+        // Handle midnight wrap (e.g. 23:58 -> 00:02)
+        const diff = a.mins - b.mins;
+        if (Math.abs(diff) > 720) return diff > 0 ? -1 : 1;
+        return diff;
+      }
+      return a.seq - b.seq;
+    });
+
+    const steps = timelineEvents.slice();
+    const lastEvTime = steps.length ? steps[steps.length - 1].time : nowHHMM();
+
+    // 3. Comprehension Q&A + Final evaluation (strictly after interactive steps)
     const compAns = (report && report.comprehensionAnswers) || state.wsComprehensionAnswers || [];
     if (compAns.length) {
       const compEval = (report && report.comprehensionEval) || [];
@@ -2774,7 +2815,7 @@
         ? (compEval.reduce((s, x) => s + (x.score || 0), 0) / compEval.length).toFixed(1)
         : null;
       steps.push({
-        time: nowHHMM(),
+        time: (report && report.submittedTime) || lastEvTime || nowHHMM(),
         status: answeredCnt === compAns.length ? "ok" : "warn",
         title: `Ответы на вопросы по коду (${answeredCnt}/${compAns.length})${avgQa ? ` · ср. ${avgQa}/5` : ""}`,
         kind: "qa",
@@ -2786,7 +2827,7 @@
     if (report && report.testsTotal !== undefined) {
       const allOk = report.testsPassed === report.testsTotal;
       steps.push({
-        time: nowHHMM(),
+        time: (report && report.submittedTime) || nowHHMM(),
         status: allOk ? "ok" : "warn",
         title: `Финальная проверка: тесты ${report.testsPassed}/${report.testsTotal} · итог ${report.score}/100`,
         kind: "final",
@@ -3655,19 +3696,26 @@
         }
       }
       if (Array.isArray(data.messages) && data.messages.length) {
-        state.wsMessages = data.messages.map((m) => ({
-          time: m.time || nowHHMM(),
-          role: m.role,
-          mode: m.mode,
-          text: m.text || "",
-          code: m.code,
-          prevCode: m.prevCode,
-          snippet: m.snippet,
-          source: m.source,
-          gated: Boolean(m.gated),
-          pendingDecisions: m.pendingDecisions || [],
-          agentTools: m.agentTools || []
-        }));
+        state.wsMessages = data.messages.map((m) => {
+          const parsedTs = m.createdAt ? Date.parse(m.createdAt) : NaN;
+          return {
+            time: m.time || nowHHMM(),
+            ts: Number.isFinite(parsedTs) ? parsedTs : undefined,
+            createdAt: m.createdAt || undefined,
+            role: m.role,
+            mode: m.mode,
+            text: m.text || "",
+            code: m.code,
+            prevCode: m.prevCode,
+            snippet: m.snippet,
+            source: m.source,
+            gated: Boolean(m.gated),
+            failed: Boolean(m.failed),
+            billable: m.billable !== false,
+            pendingDecisions: m.pendingDecisions || [],
+            agentTools: m.agentTools || []
+          };
+        });
       }
       if (!isInterview && Array.isArray(data.hints) && data.hints.length) {
         state.wsHintsTaken = data.hints.map((h) => ({
@@ -3922,6 +3970,7 @@
             state.wsHintsTaken.push({ id: h.id, level: h.level, title: h.title, text: h.text, penalty: h.penalty });
             state.wsMessages.push({
               time: nowHHMM(),
+              ts: Date.now(),
               role: "ai",
               text: h.text,
               badge: { kind: "warn", text: `Подсказка L${h.level} (${h.title} · −${h.penalty} б.)` },
@@ -3929,7 +3978,7 @@
             });
             persistState();
             renderChat();
-            renderComposer();
+            renderClaudeStyleComposer();
             if (typeof refreshCondPanel === "function") refreshCondPanel();
             showToast(`Открыта подсказка L${h.level} (−${h.penalty} б.)`);
           }
@@ -3953,12 +4002,17 @@
       dialogHeader.innerHTML = "";
       const bar = document.createElement("div");
       bar.style.cssText =
-        "position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--t-bg-sheet);border-bottom:1px solid var(--t-border-rule);";
+        "position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 16px;background:var(--t-bg-sheet);border-bottom:1px solid var(--t-border-rule);";
       const hdrTitle = guidedStep
         ? `Диалог с наставником и ИИ <span class="rt-badge info" style="margin-left:8px;">Шаг ${guidedStep} из 4</span>`
         : "Диалог с ИИ-помощником";
+      const noTermNote =
+        state.wsAgentMode !== "auto"
+          ? `<span title="В этом режиме у ИИ нет доступа к терминалу и тестам — запускайте проверки кнопкой «Запустить тесты»" style="font-size:11.5px;color:var(--t-text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Без терминала · тесты кнопкой</span>`
+          : "";
       bar.innerHTML = `
-        <span style="font-size:16px;font-weight:600;color:var(--t-text-primary);display:flex;align-items:center;">${hdrTitle}</span>
+        <span style="font-size:15.5px;font-weight:600;color:var(--t-text-primary);display:flex;align-items:center;white-space:nowrap;">${hdrTitle}</span>
+        ${noTermNote}
       `;
       dialogHeader.appendChild(bar);
     }
@@ -3980,9 +4034,9 @@
       chevronDown: '<svg class="ui-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>'
     };
     const MODE_META = {
-      manual: { icon: MODE_ICONS.manual, label: "Ручной", desc: "ИИ предлагает код, вы сами вставляете его в файл" },
-      approve: { icon: MODE_ICONS.approve, label: "Агент · подтверждение", desc: "Агент готовит diff и ждёт вашего подтверждения" },
-      auto: { icon: MODE_ICONS.auto, label: "Агент · Авто", desc: "Агент сам читает, правит файлы и запускает тесты" }
+      manual: { icon: MODE_ICONS.manual, label: "Ручной", desc: "ИИ предлагает код без доступа к терминалу — вставка и запуск тестов вручную" },
+      approve: { icon: MODE_ICONS.approve, label: "Агент · подтверждение", desc: "Готовит diff и ждёт подтверждения · у бота нет терминала, тесты запускаются кнопкой" },
+      auto: { icon: MODE_ICONS.auto, label: "Агент · Авто", desc: "Применяет правки в файл и автоматически запускает тесты" }
     };
 
     const CTX_WINDOW_LIMIT = 32768; // 32K context budget (Qwen 4)
@@ -4032,7 +4086,7 @@
             <span>Кажется, задача застопорилась. Взять уровневую подсказку? <span style="color:var(--t-text-muted);">(L1 −4, L2 −10, L3 −22 б.)</span></span>
             <div style="display:flex;gap:6px;">
               <button type="button" class="ws-cc-pill" id="ws-stuck-open-hint" style="border-color:#d97706;color:#b45309;font-weight:600;">Выбрать подсказку</button>
-              <button type="button" class="ws-cc-pill" id="ws-stuck-dismiss">Разберусь сам</button>
+              <button type="button" class="ws-cc-pill" id="ws-stuck-dismiss">Без подсказки</button>
             </div>
           </div>`
         : "";
@@ -4138,7 +4192,7 @@
           e.stopPropagation();
           state.wsStuckDismissed = true;
           persistState();
-          renderComposer();
+          renderClaudeStyleComposer();
         });
       }
 
@@ -4152,6 +4206,7 @@
           e.stopPropagation();
           state.wsAgentMode = opt.dataset.am;
           persistState();
+          renderAgentHeader();
           renderClaudeStyleComposer();
     if (AI && AI.syncBackendConfig) {
       AI.syncBackendConfig().then(() => {
@@ -4298,6 +4353,7 @@
       state.wsDirty = true;
       state.wsLog.push({
         time: nowHHMM(),
+        ts: Date.now(),
         tag: sourceLabel || "Правка",
         text: `Обновлён файл ${activeFileName}`
       });
@@ -4332,6 +4388,7 @@
       if (!fromAgent && !anyAiInserted) state.wsVerifiedBeforeInsert = true;
       state.wsLog.push({
         time: nowHHMM(),
+        ts: Date.now(),
         tag: fromAgent ? "Агент · Тесты" : "Тесты",
         text: `Запуск #${state.wsRuns} — ${ev.passed} из ${ev.total} (${ev.allPassed ? "PASSED" : "FAILED"})`
       });
@@ -4642,8 +4699,10 @@
       state.wsDirty = true;
 
       const modeNames = { manual: "Ручной", approve: "Агент · подтверждение", auto: "Агент · Авто" };
-      state.wsMessages.push({ time: nowHHMM(), role: "user", mode: modeNames[state.wsAgentMode], text: clean });
-      state.wsLog.push({ time: nowHHMM(), tag: "Промпт", text: clean.slice(0, 72) });
+      const userTurnTs = Date.now();
+      const userMsgObj = { time: nowHHMM(), ts: userTurnTs, role: "user", mode: modeNames[state.wsAgentMode], text: clean };
+      state.wsMessages.push(userMsgObj);
+      state.wsLog.push({ time: nowHHMM(), ts: userTurnTs, tag: "Промпт", text: clean.slice(0, 72) });
       persistState();
       renderChat();
       renderClaudeStyleComposer();
@@ -4700,8 +4759,20 @@
             activeChatAbort = null;
             if (activeStreamBox && activeStreamBox.parentElement) activeStreamBox.remove();
             activeStreamBox = null;
-            showToast((errObj && errObj.error) || "Чат с ИИ временно недоступен");
+            // Roll back the unanswered user prompt so failed AI requests consume 0 tokens & 0 prompt slots
+            const lastIdx = state.wsMessages.lastIndexOf(userMsgObj);
+            if (lastIdx !== -1 && lastIdx === state.wsMessages.length - 1) {
+              state.wsMessages.pop();
+              persistState();
+              renderChat();
+            }
+            showToast((errObj && errObj.error) || "Сбой ИИ — токены не списаны, попробуйте ещё раз");
             renderClaudeStyleComposer();
+            const retryTa = inputArea ? inputArea.querySelector(".ws-composer-ta") : null;
+            if (retryTa && !retryTa.value.trim()) {
+              retryTa.value = clean;
+              retryTa.dispatchEvent(new Event("input"));
+            }
           },
           onAbort() {
             clearInterval(thinkInterval);
@@ -4709,6 +4780,12 @@
             activeChatAbort = null;
             if (activeStreamBox && activeStreamBox.parentElement) activeStreamBox.remove();
             activeStreamBox = null;
+            const lastIdx = state.wsMessages.lastIndexOf(userMsgObj);
+            if (lastIdx !== -1 && lastIdx === state.wsMessages.length - 1) {
+              state.wsMessages.pop();
+              persistState();
+              renderChat();
+            }
             renderClaudeStyleComposer();
           },
           onThinking(st) {
@@ -4741,8 +4818,17 @@
             const stripped = displayText.replace(/```\s*(?:python|py)?[\s\S]*?```/gi, "").trim();
             displayText = stripped || `Подготовил изменения для \`${activeFileName}\`.`;
           }
+          const srcLower = String(res.source || "").toLowerCase();
+          const isFailedAi = Boolean(
+            res.failed
+            || res.billable === false
+            || srcLower.includes("offline")
+            || srcLower.includes("no-charge")
+            || (!displayText && !res.code)
+          );
           const aiMsg = {
             time: nowHHMM(),
+            ts: Date.now(),
             role: "ai",
             text: displayText,
             code: res.code,
@@ -4751,11 +4837,18 @@
             source: res.source,
             inserted: false,
             gated: Boolean(res.gated),
+            failed: isFailedAi,
+            billable: !isFailedAi,
             pendingDecisions: pendingDecs,
             agentTools: []
           };
 
-          if (pendingDecs.length) {
+          if (isFailedAi) {
+            aiMsg.badge = {
+              kind: "warn",
+              text: "Сбой ответа ИИ · токены не списаны"
+            };
+          } else if (pendingDecs.length) {
             const titles = pendingDecs.map((d) => d.title).filter(Boolean);
             aiMsg.badge = {
               kind: "warn",
@@ -4781,17 +4874,23 @@
           }
 
           state.wsMessages.push(aiMsg);
-          const srcLower = String(res.source || "").toLowerCase();
           if (srcLower.includes("offline") || srcLower.includes("stub")) {
             updateLlmStatusUi(false);
           } else if (srcLower.includes("neuroadapter") || srcLower.includes("lm studio")) {
             updateLlmStatusUi(true);
           }
-          // Update token usage counter (realistic stub or real LM Studio usage)
-          const addIn = (res.usage && res.usage.input) || (540 + Math.round(clean.length * 1.4) + (state.wsAgentMode === "auto" ? 280 : 0));
-          const addOut = (res.usage && res.usage.output) || (190 + Math.round(((res.text || "").length + (res.code || "").length) * 0.45));
-          state.wsTokens.input += addIn;
-          state.wsTokens.output += addOut;
+          // Update token usage counter ONLY on billable (non-failed) AI turns; never fabricate tokens on 0/failure!
+          if (!isFailedAi) {
+            const hasRealUsage = res.usage && typeof res.usage.input === "number" && typeof res.usage.output === "number";
+            const addIn = hasRealUsage
+              ? Math.max(0, res.usage.input)
+              : (540 + Math.round(clean.length * 1.4) + (state.wsAgentMode === "auto" ? 280 : 0));
+            const addOut = hasRealUsage
+              ? Math.max(0, res.usage.output)
+              : (190 + Math.round(((res.text || "").length + (res.code || "").length) * 0.45));
+            state.wsTokens.input += addIn;
+            state.wsTokens.output += addOut;
+          }
           persistState();
           renderAgentHeader();
           renderClaudeStyleComposer();
@@ -5438,25 +5537,31 @@
     // 4e. Resizable Workspace Splitters (Condition | Dialog | Right Pane)
     if (condPanel && dialogPanel && rightPanel && condPanel.parentElement === dialogPanel.parentElement) {
       const sheetEl = condPanel.parentElement;
+      const getLayoutMode = () => (state.wsLayoutMode === "code-main" ? "code-main" : "chat-main");
+      const getSideRightPanel = () => (getLayoutMode() === "code-main" ? dialogPanel : rightPanel);
+      const getCenterPanel = () => (getLayoutMode() === "code-main" ? rightPanel : dialogPanel);
+      const getSavedWidths = () => (getLayoutMode() === "code-main" ? state.wsPaneWidthsCodeMain : state.wsPaneWidths);
+      const setSavedWidths = (val) => {
+        if (getLayoutMode() === "code-main") state.wsPaneWidthsCodeMain = val;
+        else state.wsPaneWidths = val;
+      };
 
       const applyPaneWidths = (lw, rw) => {
         const sheetW = sheetEl.clientWidth || window.innerWidth || 1424;
-        const minDialog = 220;
+        const sideR = getSideRightPanel();
+        const minCenter = getLayoutMode() === "code-main" ? 320 : 240;
+        const minRight = getLayoutMode() === "code-main" ? 280 : 300;
         if (lw !== null && lw !== undefined) {
-          const curR = rightPanel.getBoundingClientRect().width || 400;
-          const maxL = Math.max(180, Math.min(640, sheetW - curR - minDialog - 16));
+          const curR = sideR.getBoundingClientRect().width || 440;
+          const maxL = Math.max(180, Math.min(640, sheetW - curR - minCenter - 16));
           condPanel.style.width = Math.max(180, Math.min(maxL, Math.round(lw))) + "px";
         }
         if (rw !== null && rw !== undefined) {
           const curL = condPanel.getBoundingClientRect().width || 300;
-          const maxR = Math.max(260, sheetW - curL - minDialog - 16);
-          rightPanel.style.width = Math.max(260, Math.min(maxR, Math.round(rw))) + "px";
+          const maxR = Math.max(minRight, sheetW - curL - minCenter - 16);
+          sideR.style.width = Math.max(minRight, Math.min(maxR, Math.round(rw))) + "px";
         }
       };
-
-      if (state.wsPaneWidths && !state.wsCollapsed) {
-        applyPaneWidths(state.wsPaneWidths.left, state.wsPaneWidths.right);
-      }
 
       const makeResizer = (side) => {
         const handle = document.createElement("div");
@@ -5466,11 +5571,12 @@
 
         handle.addEventListener("dblclick", (e) => {
           e.stopPropagation();
-          state.wsPaneWidths = null;
+          setSavedWidths(null);
           state.wsCollapsed = false;
           persistState();
-          condPanel.style.width = "248px";
-          rightPanel.style.width = "clamp(300px, 25vw, 430px)";
+          condPanel.style.width = "";
+          dialogPanel.style.width = "";
+          rightPanel.style.width = "";
           showToast("Ширина окон сброшена по умолчанию");
         });
 
@@ -5478,8 +5584,9 @@
           e.preventDefault();
           e.stopPropagation();
           const startX = e.clientX;
+          const sideR = getSideRightPanel();
           const startLeftW = condPanel.getBoundingClientRect().width;
-          const startRightW = rightPanel.getBoundingClientRect().width;
+          const startRightW = sideR.getBoundingClientRect().width;
           handle.classList.add("active");
           document.body.classList.add("ws-resizing");
 
@@ -5506,10 +5613,10 @@
             window.removeEventListener("mouseup", onUp);
             handle.classList.remove("active");
             document.body.classList.remove("ws-resizing");
-            state.wsPaneWidths = {
+            setSavedWidths({
               left: Math.round(condPanel.getBoundingClientRect().width),
-              right: Math.round(rightPanel.getBoundingClientRect().width)
-            };
+              right: Math.round(getSideRightPanel().getBoundingClientRect().width)
+            });
             persistState();
           };
 
@@ -5520,8 +5627,56 @@
         return handle;
       };
 
-      sheetEl.insertBefore(makeResizer("left"), dialogPanel);
-      sheetEl.insertBefore(makeResizer("right"), rightPanel);
+      const leftResizer = makeResizer("left");
+      const rightResizer = makeResizer("right");
+
+      const applyWorkspaceLayout = (mode, opts) => {
+        const nextMode = mode === "code-main" ? "code-main" : "chat-main";
+        state.wsLayoutMode = nextMode;
+        root.dataset.wsLayout = nextMode;
+        root.querySelectorAll("#ns-ws-layout-switch [data-ws-layout]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.wsLayout === nextMode);
+        });
+
+        // Clear inline widths before reordering so the new center panel expands cleanly via flex: 1
+        dialogPanel.style.width = "";
+        rightPanel.style.width = "";
+        if (!state.wsCollapsed) condPanel.style.width = "";
+
+        // Reorder panels & resizers cleanly: [cond] [resizerL] [center] [resizerR] [sideRight]
+        const centerPane = nextMode === "code-main" ? rightPanel : dialogPanel;
+        const sideRightPane = nextMode === "code-main" ? dialogPanel : rightPanel;
+        sheetEl.appendChild(condPanel);
+        sheetEl.appendChild(leftResizer);
+        sheetEl.appendChild(centerPane);
+        sheetEl.appendChild(rightResizer);
+        sheetEl.appendChild(sideRightPane);
+
+        const savedW = getSavedWidths();
+        if (savedW && !state.wsCollapsed) {
+          applyPaneWidths(savedW.left, savedW.right);
+        }
+        if (opts && opts.userTriggered) {
+          if (nextMode === "code-main" && state.wsActiveTab !== "files") {
+            state.wsActiveTab = "files";
+            renderRightPane();
+          }
+          persistState();
+          showToast(nextMode === "code-main" ? "Режим: код в главном окне, ИИ сбоку" : "Режим: чат с ИИ в центре");
+        }
+      };
+
+      applyWorkspaceLayout(getLayoutMode(), { userTriggered: false });
+
+      root.querySelectorAll("#ns-ws-layout-switch [data-ws-layout]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const targetMode = btn.dataset.wsLayout;
+          if (targetMode !== getLayoutMode()) {
+            applyWorkspaceLayout(targetMode, { userTriggered: true });
+          }
+        });
+      });
     }
 
     renderAgentHeader();

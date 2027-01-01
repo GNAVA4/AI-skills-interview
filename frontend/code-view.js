@@ -379,19 +379,26 @@
         return;
       }
 
-      // Synchronized transparent-textarea + highlighted <pre> IDE stage
+      // Single-scroll-container synchronized transparent-textarea + highlighted <pre> IDE stage.
+      // Because both <pre> and <textarea> expand to full content dimensions inside one .cv-editor-scroll
+      // container (with zero internal scrollbars on <textarea>), scrollTop/scrollLeft desync and bottom
+      // horizontal-scrollbar clamping (the 17px offset after line ~130) cannot occur.
       const stage = document.createElement("div");
       stage.className = "cv-editor-stage";
       stage.innerHTML = `
-        <div class="cv-ed-gutter" aria-hidden="true"></div>
-        <div class="cv-ed-stack">
-          <pre class="cv-ed-pre" aria-hidden="true"><code class="cv-ed-code"></code></pre>
-          <textarea class="cv-ed-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off" aria-label="Редактор кода ${escapeHtml(fileName || "")}"></textarea>
+        <div class="cv-editor-scroll">
+          <div class="cv-ed-gutter" aria-hidden="true"></div>
+          <div class="cv-ed-stack">
+            <pre class="cv-ed-pre" aria-hidden="true"><code class="cv-ed-code"></code></pre>
+            <textarea class="cv-ed-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off" aria-label="Редактор кода ${escapeHtml(fileName || "")}"></textarea>
+          </div>
         </div>
       `;
       body.appendChild(stage);
 
+      const scrollEl = stage.querySelector(".cv-editor-scroll");
       const gutter = stage.querySelector(".cv-ed-gutter");
+      const stack = stage.querySelector(".cv-ed-stack");
       const pre = stage.querySelector(".cv-ed-pre");
       const codeEl = stage.querySelector(".cv-ed-code");
       const ta = stage.querySelector(".cv-ed-ta");
@@ -401,21 +408,30 @@
         let gHtml = "";
         for (let i = 1; i <= lineCount; i++) gHtml += `<div>${i}</div>`;
         gutter.innerHTML = gHtml;
-        // Trailing newline ensures pre height matches textarea when last line is empty
-        codeEl.innerHTML = highlightPython(currentCode) + (currentCode.endsWith("\n") ? " " : "\n");
+        // Exact trailing space only when text ends with '\n' so <pre> and <textarea> have identical line counts
+        codeEl.innerHTML = highlightPython(currentCode) + (currentCode.endsWith("\n") ? " " : "");
+        const exactHeight = lineCount * 20 + 42; // 10px top + 32px bottom padding
+        const hPx = `${exactHeight}px`;
+        stack.style.minHeight = hPx;
+        gutter.style.minHeight = hPx;
+        pre.style.minHeight = hPx;
+        ta.style.height = hPx;
       }
 
-      function syncScroll() {
-        pre.scrollTop = ta.scrollTop;
-        pre.scrollLeft = ta.scrollLeft;
-        gutter.scrollTop = ta.scrollTop;
+      function keepCaretVisible() {
+        if (ta.scrollTop || ta.scrollLeft) {
+          scrollEl.scrollTop += ta.scrollTop;
+          scrollEl.scrollLeft += ta.scrollLeft;
+          ta.scrollTop = 0;
+          ta.scrollLeft = 0;
+        }
       }
 
       function markEdited(nextVal) {
         currentCode = String(nextVal || "").replace(/\r\n?/g, "\n");
         saveState = currentCode === savedCode ? "saved" : "dirty";
         syncHighlight();
-        syncScroll();
+        keepCaretVisible();
         updateSaveIndicators();
         if (onChange) onChange(currentCode);
       }
@@ -426,7 +442,7 @@
       ta.addEventListener("input", () => {
         markEdited(ta.value);
       });
-      ta.addEventListener("scroll", syncScroll);
+      ta.addEventListener("scroll", keepCaretVisible);
       ta.addEventListener("blur", () => {
         if (currentCode !== savedCode) {
           triggerSave(true);

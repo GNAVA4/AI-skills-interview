@@ -818,18 +818,30 @@
     const att = (dbData && dbData.attempt) || {};
     const msgs = Array.isArray(dbData && dbData.messages) ? dbData.messages : [];
     const logs = Array.isArray(dbData && dbData.blob && dbData.blob.log) ? dbData.blob.log : [];
-    const steps = [];
+    const parseMins = (t) => {
+      const m = String(t || "").match(/^(\d{1,2}):(\d{2})$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    const rawSteps = [];
     if (logs.length) {
-      logs.slice(0, 14).forEach((l) => {
-        steps.push({
+      logs.slice(0, 24).forEach((l, idx) => {
+        rawSteps.push({
           t: l.time || "—",
+          ts: typeof l.ts === "number" ? l.ts : null,
+          mins: parseMins(l.time),
+          seq: idx,
           ok: !String(l.text || "").toLowerCase().includes("failed"),
           title: l.tag ? `${l.tag}: ${l.text || ""}` : (l.text || "Событие")
         });
       });
+      rawSteps.sort((a, b) => {
+        if (a.ts != null && b.ts != null && a.ts !== b.ts) return a.ts - b.ts;
+        if (a.mins != null && b.mins != null && a.mins !== b.mins) return a.mins - b.mins;
+        return a.seq - b.seq;
+      });
     } else if (msgs.length) {
       msgs.slice(0, 12).forEach((m, idx) => {
-        steps.push({
+        rawSteps.push({
           t: m.time || `#${idx + 1}`,
           ok: true,
           title: m.role === "user"
@@ -838,6 +850,7 @@
         });
       });
     }
+    const steps = rawSteps.map(({ t, ok, title }) => ({ t, ok, title }));
     if (!steps.length) {
       steps.push({
         t: fmtReportDate(att.submittedAt || att.createdAt) || "—",
@@ -975,7 +988,7 @@
           ${siblings.map((s) => {
             const canOpen = Boolean(s.attemptId && (s.attemptStatus === "graded" || s.score != null));
             const active = Boolean(s.isCurrent);
-            const rightTxt = s.score != null ? `${s.score}/100` : (s.invitationStatus === "solving" ? "Решает" : "Не начал");
+            const rightTxt = s.score != null ? `${s.score}/100` : (s.invitationStatus === "solving" ? "В процессе" : "Не начато");
             return `
               <button type="button" ${canOpen && !active ? `data-sib-att="${esc(s.attemptId)}"` : "disabled"} style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px;border:none;border-radius:8px;text-align:left;font-size:13px;background:${active ? "var(--t-bg-raised)" : "transparent"};color:var(--t-text-primary);cursor:${canOpen && !active ? "pointer" : "default"};opacity:${canOpen || active ? "1" : "0.6"};">
                 <span style="font-weight:${active ? "600" : "400"};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${active ? "✓ " : ""}${esc(s.taskTitle)}</span>
@@ -1465,10 +1478,14 @@
     const st = (enh().getState && enh().getState()) || {};
     const taskTitle = (st.wsTaskMeta && st.wsTaskMeta.title) || "Сервис заказов: дедупликация";
     const isDarkInit = document.getElementById("stage")?.classList.contains("theme-dark");
+    const initLayout = st.wsLayoutMode === "code-main" ? "code-main" : "chat-main";
+    const chatLayoutIco = `<svg class="ui-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.5" width="12.5" height="11" rx="2"/><path d="M5.5 2.5v11M10.75 2.5v11"/><rect x="6.6" y="4.5" width="3" height="7" rx="0.7" fill="currentColor" stroke="none"/></svg>`;
+    const codeLayoutIco = `<svg class="ui-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.5" width="12.5" height="11" rx="2"/><path d="M10.5 2.5v11"/><path d="M4.75 6.25L3.25 8l1.5 1.75M7.25 6.25L8.75 8l-1.5 1.75"/></svg>`;
 
     const root = document.createElement("div");
     root.className = "ns-ws-root";
     root.dataset.mobPane = "dialog";
+    root.dataset.wsLayout = initLayout;
     root.innerHTML = `
       <header class="ns-ws-topbar ws-topbar">
         <div class="ns-ws-top-left">
@@ -1478,6 +1495,10 @@
         </div>
         <div class="ns-ws-top-right">
           ${isInterview ? `<div class="ns-ws-timer" data-nm="Таймер"><span class="ft">3:00:00</span></div>` : ""}
+          <div class="ns-ws-layout-switch" id="ns-ws-layout-switch" role="group" aria-label="Расположение панелей">
+            <button type="button" class="ns-ws-layout-btn ${initLayout === "chat-main" ? "active" : ""}" data-ws-layout="chat-main" title="Чат с ИИ в центре, код справа">${chatLayoutIco}<span>Чат</span></button>
+            <button type="button" class="ns-ws-layout-btn ${initLayout === "code-main" ? "active" : ""}" data-ws-layout="code-main" title="Код в главном окне, чат с ИИ сбоку (как в LeetCode)">${codeLayoutIco}<span>Код</span></button>
+          </div>
           <button type="button" class="ns-theme-btn" id="ns-ws-theme-btn" title="Переключить тему" aria-label="Переключить тему">${isDarkInit ? dash().ICONS.sun : dash().ICONS.moon}</button>
           <button type="button" class="ns-btn ns-btn-primary" data-nm="${esc(finishName)}">${esc(finishText)}</button>
         </div>
