@@ -1,0 +1,42 @@
+{
+  "project": "AI-skills-interview",
+  "updated": "2027-01-01",
+  "session": 70,
+  "branch": "main",
+  "commit": "67f3e25",
+  "main_commit": "67f3e25",
+  "remote_synced": true,
+  "stack": [
+    "Python 3.12-3.14 stdlib (+ sqlite3 / Turso Hrana HTTP v2)",
+    "Vanilla JS/HTML/CSS",
+    "Department NeuroAdapter (qwen4-35b-a3b-m-3, default) / LM Studio (qwen4-35b-a3b)",
+    "Render.com Free + Turso + DB-backed Closed Auth",
+    "unittest"
+  ],
+  "status": "active",
+  "session_intent_last": "Fix all 8 user-reported QA & UX feedback items (dataset example gating, off-topic Rule 10, zero-token AI failures, stuck-banner dismiss + neutral pronouns, LeetCode layout toggle + wider editor, single-scroll editor alignment, grader autonomy/test-run fairness, chronological solution path) (?v=103)",
+  "open_bugs": [],
+  "open_tasks": [
+    {
+      "task": "Update LLM_MODEL=qwen4-35b-a3b-m-3 in Render Dashboard Environment Variables (server auto-aliases legacy ID in the meantime)",
+      "priority": "low",
+      "blocked_by": null
+    }
+  ],
+  "pending_verification": [
+    {
+      "what": "Live Render + Turso & browser verification of Session 070 (?v=103: dataset example chat, off-topic guard, editor selection >130 lines, LeetCode layout switcher, Без подсказки dismiss)",
+      "who": "user",
+      "since_session": 70
+    }
+  ],
+  "last_change": "Session 070: Fixed all 8 user QA feedback items (?v=103); 16/16 DB/security tests, 14/14 calibration scenarios, JS syntax, and targeted backend/timeline checks PASS",
+  "key_files": {
+    "backend/assistant.py": "Decision-gated AI executor (dataset example preservation, off-topic Rule 10, Socratic autonomy fix, zero-token empty-reply detection)",
+    "backend/grader.py": "Hybrid LLM grader (diagnostic-first & test-run fairness, failed AI turn exclusion)",
+    "backend/attempts.py": "Server-recorded attempts & zero-token non-billable turn accounting",
+    "frontend/code-view.js": "Single-scroll-container synchronized Python editor (zero post-line-130 selection drift)",
+    "frontend/enhancements.js": "Workspace engine (LeetCode layout switcher, fixed stuck-banner dismiss, chronological solution path, zero-token error rollback)",
+    "frontend/js/native-engines.js": "IDE topbar [Чат | Код] layout toggle & chronological DB path builder"
+  }
+}

@@ -1,0 +1,6 @@
+﻿{
+  "verifyCommand": "",
+  "keepActiveSessions": 10,
+  "contextMaxLines": 80,
+  "note": "Set verifyCommand (e.g. 'python benchmarks/test_db_auth_security.py') to enable deterministic Stop-hook verification."
+}

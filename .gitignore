@@ -23,12 +23,8 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local agent memory, skills & instructions
-.project-brain/
-.agents/
+# Local agent memory, skills & instructions (.project-brain/, .agents/, AGENTS.md are tracked in git)
 .claude/
-agents.md
-AGENTS.md
 
 # MS Office temporary lock files
 ~$*.docx
