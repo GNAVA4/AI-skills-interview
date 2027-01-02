@@ -813,14 +813,15 @@
     }
 
     labelScreen.textContent = scr.name;
-    document.title = `${scr.name} - ${DATA.title}`;
+    const cleanTitle = String(scr.name || "").replace(/^\d+(?:\.\d+[a-z]?)\s+/i, "").trim();
+    document.title = cleanTitle ? `${cleanTitle} — ${DATA.title}` : DATA.title;
     updateNavButtons();
     highlightActiveDrawerItem();
   }
 
   function navigateTo(screenId, opts = {}) {
     if (!DATA.screens[screenId]) return;
-    if (screenId === currentScreenId && !currentOverlayId) return;
+    if (screenId === currentScreenId && !currentOverlayId && !opts.force) return;
 
     if (opts.replaceHistory) {
       historyStack = [screenId];

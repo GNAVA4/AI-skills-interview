@@ -118,7 +118,7 @@ def run_real_tests(candidate_code: str, include_hidden: bool = False, timeout_se
         (tmp_dir / "wallet" / "__init__.py").write_text("", encoding="utf-8")
         (tmp_dir / "tests" / "__init__.py").write_text("", encoding="utf-8")
         (tmp_dir / "wallet" / "models.py").write_text(MODELS_FILE.read_text(encoding="utf-8"), encoding="utf-8")
-        (tmp_dir / "wallet" / "operations.py").write_text(candidate_code, encoding="utf-8")
+        (tmp_dir / "wallet" / "operations.py").write_text(candidate_code or "", encoding="utf-8")
         (tmp_dir / "tests" / "test_operations.py").write_text(TEST_FILE.read_text(encoding="utf-8"), encoding="utf-8")
         (tmp_dir / "_run_harness.py").write_text(_HARNESS_CODE, encoding="utf-8")
 
@@ -146,6 +146,7 @@ def run_real_tests(candidate_code: str, include_hidden: bool = False, timeout_se
                 "hiddenPassed": 0,
                 "hiddenTotal": sum(1 for _, v in expected_items if v["hidden"]),
                 "allPassed": False,
+                "duration": f"{round(total_ms / 1000.0, 2)}s",
                 "durationMs": total_ms,
                 "failedSummary": f"Код не запустился: {last_line}",
                 "tests": [
@@ -162,7 +163,27 @@ def run_real_tests(candidate_code: str, include_hidden: bool = False, timeout_se
                 ],
             }
 
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        try:
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raw_err = (proc.stderr or "").strip() or (proc.stdout or "").strip() or "Некорректный вывод раннера"
+            last_line = raw_err.splitlines()[-1]
+            expected_items = [(k, v) for k, v in TEST_META.items() if include_hidden or not v["hidden"]]
+            return {
+                "ok": False,
+                "syntaxError": True,
+                "passed": 0,
+                "total": len(expected_items),
+                "visiblePassed": 0,
+                "visibleTotal": sum(1 for _, v in expected_items if not v["hidden"]),
+                "hiddenPassed": 0,
+                "hiddenTotal": sum(1 for _, v in expected_items if v["hidden"]),
+                "allPassed": False,
+                "duration": f"{round(total_ms / 1000.0, 2)}s",
+                "durationMs": total_ms,
+                "failedSummary": f"Код завершил процесс до окончания тестов: {last_line[:160]}",
+                "tests": [],
+            }
         raw_results = data.get("results", [])
         enriched = []
         for r in raw_results:
@@ -197,6 +218,7 @@ def run_real_tests(candidate_code: str, include_hidden: bool = False, timeout_se
             "hiddenPassed": sum(1 for t in hid if t["pass"]),
             "hiddenTotal": len(hid),
             "allPassed": (passed == total and total > 0),
+            "duration": f"{round(total_ms / 1000.0, 2)}s",
             "durationMs": total_ms,
             "failedSummary": failed_summary,
             "tests": enriched,
@@ -212,6 +234,7 @@ def run_real_tests(candidate_code: str, include_hidden: bool = False, timeout_se
             "hiddenPassed": 0,
             "hiddenTotal": 8 if include_hidden else 0,
             "allPassed": False,
+            "duration": f"{timeout_sec}s",
             "durationMs": round(timeout_sec * 1000, 1),
             "failedSummary": f"Таймаут выполнения ({timeout_sec}s): возможный deadlock или бесконечный цикл.",
             "tests": [],

@@ -165,6 +165,8 @@
     regDraft = null;
     invalidateCandidatesCache();
     invalidateTaskHistoryCache();
+    window.__TEAM_TASKS_CACHE__ = null;
+    try { localStorage.removeItem("proto_team_tasks_v1"); } catch (_) {}
     return { ok: true };
   }
 
@@ -323,6 +325,32 @@
     const res = await apiJson(`/api/rubric-profiles/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (res.ok) return { ok: true };
     return { ok: false, error: (res.data && res.data.error) || "Не удалось удалить профиль." };
+  }
+
+  async function getTeamTasks(teamId) {
+    const q = teamId ? `?teamId=${encodeURIComponent(teamId)}` : "";
+    const res = await apiJson(`/api/team-tasks${q}`, { method: "GET" });
+    if (res.ok && res.data) {
+      return { ok: true, teamId: res.data.teamId || null, tasks: res.data.tasks || [] };
+    }
+    return { ok: false, tasks: [], error: (res.data && res.data.error) || "Не удалось загрузить задачи команды." };
+  }
+
+  async function saveTeamTask(payload) {
+    const hasId = Boolean(payload && payload.id);
+    const url = hasId ? `/api/team-tasks/${encodeURIComponent(payload.id)}` : "/api/team-tasks";
+    const res = await apiJson(url, {
+      method: hasId ? "PATCH" : "POST",
+      body: JSON.stringify(payload || {})
+    });
+    if (res.ok && res.data && res.data.task) return { ok: true, task: res.data.task };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось сохранить задачу." };
+  }
+
+  async function deleteTeamTask(id) {
+    const res = await apiJson(`/api/team-tasks/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (res.ok) return { ok: true };
+    return { ok: false, error: (res.data && res.data.error) || "Не удалось удалить задачу." };
   }
 
   // === Stage 3 API: Server-Recorded Attempts, Integrity & Cross-Account Reports ===
@@ -572,6 +600,9 @@
     createRubricProfile,
     updateRubricProfile,
     deleteRubricProfile,
+    getTeamTasks,
+    saveTeamTask,
+    deleteTeamTask,
     startAttempt,
     saveAttemptDraft,
     unlockAttemptHint,

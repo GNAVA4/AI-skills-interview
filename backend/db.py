@@ -448,6 +448,29 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_attempt_comments_attempt ON attempt_comments(attempt_id, created_at)",
+    """
+    CREATE TABLE IF NOT EXISTS team_tasks (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        base_task_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        track TEXT NOT NULL DEFAULT 'Бэкенд',
+        difficulty TEXT NOT NULL DEFAULT 'Средняя',
+        time_limit_label TEXT NOT NULL DEFAULT '2 часа',
+        runs_limit_label TEXT NOT NULL DEFAULT '10',
+        condition_text TEXT NOT NULL DEFAULT '',
+        reference_file TEXT NOT NULL DEFAULT '',
+        reference_code TEXT NOT NULL DEFAULT '',
+        steps_json TEXT NOT NULL DEFAULT '[]',
+        tests_json TEXT NOT NULL DEFAULT '[]',
+        rubric_profile_id TEXT REFERENCES rubric_profiles(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+        created_by_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_team_tasks_team ON team_tasks(team_id, updated_at DESC)",
 )
 
 
@@ -849,6 +872,8 @@ class Database:
 
         demo_team_id = "team_demo_showcase"
         if reset:
+            # Delete demo attempts first so ON DELETE SET NULL on teams doesn't orphan att_demo_* rows
+            self.execute("DELETE FROM attempts WHERE team_id = ? OR id LIKE 'att_demo_%'", (demo_team_id,))
             self.execute("DELETE FROM teams WHERE id = ?", (demo_team_id,))
 
         team = self.fetchone("SELECT id FROM teams WHERE id = ?", (demo_team_id,))

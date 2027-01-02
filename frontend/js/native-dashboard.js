@@ -48,6 +48,22 @@
     return true; // file:// offline prototype fallback
   }
 
+  function ruPlural(n, one, few, many) {
+    const abs = Math.abs(Number(n) || 0);
+    const mod10 = abs % 10;
+    const mod100 = abs % 100;
+    if (mod10 === 1 && mod100 !== 11) return one;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+    return many;
+  }
+
+  function formatTeamPhrase(teamName) {
+    const raw = String(teamName || "").trim();
+    if (!raw) return "Команда найма";
+    if (/^команда\b/i.test(raw)) return raw;
+    return `Команда «${raw}»`;
+  }
+
   function getProfile() {
     const api = authApi();
     const u = api && api.getUser ? api.getUser() : null;
@@ -58,6 +74,8 @@
         initials: u.initials || "П",
         email: u.email || "",
         team: u.team || "",
+        activeTeamId: u.activeTeamId || (u.teams && u.teams[0] && u.teams[0].id) || null,
+        activeTeamRole: u.activeTeamRole || (u.teams && u.teams[0] && u.teams[0].role) || "member",
         track: u.track || "Бэкенд",
         notifyResult: u.notifyResult !== false,
         notifyDeadline: u.notifyDeadline !== false,
@@ -94,7 +112,7 @@
       title: "Очистка датасета заказов",
       track: "Данные и ML",
       meta: "Данные и ML · ноутбук и 2 файла · 1 ч",
-      bankMeta: "Данные и ML · 7 файлов · 3 smoke + 10 скрытых",
+      bankMeta: "Данные и ML · с нуля · 2 файла · 3 smoke + 10 скрытых",
       diff: "Средняя",
       condMeta: "Данные и ML · средняя · 2 файла · около 1 часа · 3 smoke + 10 скрытых тестов",
       summary: "Напишите с нуля функцию clean_transactions(rows, as_of_date='2026-10-15') в analytics/cleaner.py для очистки сырого датасета транзакций.",
@@ -114,7 +132,7 @@
       title: "Сервис заказов: дедупликация",
       track: "Бэкенд",
       meta: "Бэкенд · 6 файлов · 3 ч",
-      bankMeta: "Бэкенд · 6 файлов · 3 ч",
+      bankMeta: "Бэкенд · 2 файла · 12 автотестов",
       diff: "Средняя",
       condMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов",
       summary: "В проекте orders-service из-за ретраев клиента приходят дубликаты заказов.",
@@ -136,8 +154,8 @@
       id: "ml_leakage_cv",
       title: "Утечка признаков в модели",
       track: "Данные и ML",
-      meta: "Данные и ML · ноутбук и 4 файла · 3 ч",
-      bankMeta: "Данные и ML · 7 файлов · 3 smoke + 10 скрытых",
+      meta: "Данные и ML · 4 файла · 3 smoke + 10 скрытых",
+      bankMeta: "Данные и ML · 4 файла · 3 smoke + 10 скрытых",
       diff: "Сложная",
       condMeta: "Данные и ML · сложная · 2 файла · около 2 часов · 3 smoke + 10 скрытых тестов",
       summary: "Команда ML собрала пайплайн оценки модели оттока клиентов (ml/validation.py), но в продакшене качество резко ниже оффлайн-метрик.",
@@ -390,10 +408,10 @@
         const s = getState();
         s.themeMode = mode;
         if (enh().persistState) enh().persistState();
+        const wantDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
         if (enh().applyTheme) {
-          enh().applyTheme(mode === "dark");
+          enh().applyTheme(wantDark);
         } else {
-          const wantDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.getElementById("stage")?.classList.toggle("theme-dark", wantDark);
           document.body.classList.toggle("page-dark", wantDark);
         }
@@ -473,7 +491,7 @@
         if (q && !`${t.title} ${t.meta} ${t.tags.join(" ")}`.toLowerCase().includes(q)) return false;
         return true;
       });
-      cntEl.textContent = `${rows.length} ${rows.length === 1 ? "задача" : rows.length < 5 ? "задачи" : "задач"}`;
+      cntEl.textContent = `${rows.length} ${ruPlural(rows.length, "задача", "задачи", "задач")}`;
       listEl.innerHTML = rows.length ? rows.map((t) => {
         const ts = dbTaskStatuses[t.id];
         let statusHtml = "";
@@ -859,7 +877,7 @@
       bodyHtml: `
         <div class="ns-page-narrow">
           <h1 class="ns-page-title">${esc(effectiveTitle)}</h1>
-          <p class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · команда «${esc(teamName)}» · сдано ${esc(submittedDate)}</p>
+          <p class="ns-page-sub" style="margin-bottom:24px;">${esc(taskTitle)} · ${esc(formatTeamPhrase(teamName))} · сдано ${esc(submittedDate)}</p>
 
           ${isPublished ? `
             <div class="ns-card" style="margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-color:var(--t-status-positive, #15803d);">
@@ -1168,7 +1186,7 @@
             <div class="ns-kv-row"><span class="ns-kv-key">Время</span><span>${hrs} ч. Когда время выйдет, решение сдастся само</span></div>
             <div class="ns-kv-row"><span class="ns-kv-key">Тесты</span><span>${esc(runsTxt)} Свои скрипты и проверки запускайте сколько угодно.</span></div>
             <div class="ns-kv-row"><span class="ns-kv-key">ИИ-помощник</span><span>${esc(aiTxt)}</span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Запись</span><span>Запросы, вставки кода и запуски тестов. Путь и оценку видит только команда «${esc(teamName)}»</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Запись</span><span>Запросы, вставки кода и запуски тестов. Путь и оценку видит только ${esc(formatTeamPhrase(teamName))}</span></div>
             <div class="ns-kv-row"><span class="ns-kv-key">Подсказки</span><span>Нет (отключены в режиме собеседования)</span></div>
             <div class="ns-kv-row"><span class="ns-kv-key">Оценка</span><span>По профилю метрик команды: навыки работы с ИИ + поведение кода и скрытые тесты.</span></div>
           </div>
@@ -1431,7 +1449,7 @@
           <div class="ns-filter-row" style="margin-top:0;flex-wrap:wrap;">
             <div class="ns-pill-search">
               ${ICONS.search}
-              <input id="ns-c-q" placeholder="Имя, почта, код кандидата или приглашения" />
+              <input id="ns-c-q" placeholder="Поиск по имени, почте или коду" />
             </div>
             <select id="ns-c-cand" class="ns-select" aria-label="Фильтр по кандидату">
               <option value="all">Все кандидаты</option>
@@ -1522,9 +1540,9 @@
       root.querySelector("#ns-ct-solving").textContent = String(counts.solving || 0);
       root.querySelector("#ns-ct-invited").textContent = String(counts.invited || 0);
       root.querySelector("#ns-ct-accepted").textContent = String(counts.accepted || 0);
-      subEl.textContent = counts.waiting === 1
-        ? "1 кандидат ждёт вашего решения"
-        : `${counts.waiting} кандидатов ждут вашего решения`;
+      subEl.textContent = counts.waiting === 0
+        ? "Нет кандидатов, ожидающих вашего решения"
+        : `${counts.waiting} ${ruPlural(counts.waiting, "кандидат ждёт", "кандидата ждут", "кандидатов ждут")} вашего решения`;
 
       if (loading) {
         listEl.innerHTML = `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">Загрузка кандидатов…</div>`;
@@ -1692,7 +1710,7 @@
   function renderInviteWizard({ screenId, navigateTo }) {
     const wizardTasks = [
       { id: "dedupe", rubricTaskId: "orders_dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · средняя · 2 файла · 1 час · 12 тестов", shortMeta: "Бэкенд · средняя · 2 файла · около 1 часа · 12 автотестов", checks: TASK_LIST[1].checks },
-      { id: "django", rubricTaskId: "django_prod_500", title: "Django Prod 500: диагностика и SQLi", track: "Бэкенд", meta: "Бэкенд · сложная · 5 файлов · 1,5 часа · 13 тестов", shortMeta: "Бэкенд · сложная · 5 файлов · около 1,5 часов · 13 автотестов", checks: TASK_LIST[3].checks },
+      { id: "django", rubricTaskId: "django_prod_500", title: "Прод упал с 500: инцидент Django + PostgreSQL", track: "Бэкенд", meta: "Бэкенд · сложная · 7 файлов · 3 smoke + 10 скрытых", shortMeta: "Бэкенд · сложная · 7 файлов · около 2 часов · 3 smoke + 10 скрытых", checks: TASK_LIST[3].checks },
       { id: "wallet", rubricTaskId: "wallet_concurrency", title: "Гонки и утечки в Django-кошельке", track: "Бэкенд", meta: "Бэкенд · сложная · 4 файла · 2 часа · 12 тестов", shortMeta: "Бэкенд · сложная · 4 файла · около 2 часов · 12 автотестов", checks: TASK_LIST[4].checks },
       { id: "ml", rubricTaskId: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · сложная · 2 файла · 1,5 часа · 13 тестов", shortMeta: "Данные и ML · сложная · 2 файла · около 1,5 часов · 13 автотестов", checks: TASK_LIST[2].checks },
       { id: "demand", rubricTaskId: "demand_forecast", title: "Прогноз спроса в Магнит Косметик", track: "Данные и ML", meta: "Данные и ML · сложная · 4 файла · 2 часа · 10 тестов", shortMeta: "Данные и ML · сложная · 4 файла · около 2 часов · 10 автотестов", checks: TASK_LIST[5].checks },
@@ -1704,8 +1722,26 @@
     let step = (screenId === "1:4490" || screenId === "25:5226" || screenId === "25:5365" || screenId === "25:5504" || screenId === "25:5643") ? 2
       : (screenId === "1:4633" || screenId === "25:5265" || screenId === "25:5404" || screenId === "25:5543" || screenId === "25:5682") ? 3 : 1;
 
-    let selectedId = "dedupe";
+    const preTaskId = enh().getActiveTaskId ? enh().getActiveTaskId() : null;
+    const preMatch = wizardTasks.find((wt) => wt.rubricTaskId === preTaskId);
+    let selectedId = preMatch ? preMatch.id : "dedupe";
     const prof = getProfile();
+    let dbRubricProfiles = [];
+    let drawInviteRubricRef = null;
+
+    // Fetch team-saved rubric profiles from DB for Step 2 dropdown
+    const api0 = authApi();
+    if (api0 && api0.isHttp && api0.getRubricProfiles) {
+      api0.getRubricProfiles().then((res) => {
+        if (!document.contains(root)) return;
+        if (res && res.ok && Array.isArray(res.profiles)) {
+          dbRubricProfiles = res.profiles;
+          if (step === 2 && typeof drawInviteRubricRef === "function") {
+            drawInviteRubricRef();
+          }
+        }
+      });
+    }
 
     const wizData = {
       vacancy: "Бэкенд-разработчик, middle",
@@ -1764,7 +1800,7 @@
           <div style="font-size:14.5px;font-weight:600;line-height:1.4;margin-bottom:6px;">Приглашение решить задачу: ${esc(t.title)}</div>
           <div style="font-size:12.5px;color:var(--t-text-muted);line-height:1.45;margin-bottom:14px;">${esc(t.shortMeta)}</div>
           <p style="margin:0 0 14px;font-size:13.5px;line-height:1.5;color:var(--t-text-primary);">
-            Здравствуйте! Команда «${esc(prof.team || "Найма")}» приглашает вас решить задачу в течение ${esc(wizData.deadline)}. ${wizData.aiAllowed ? "ИИ-помощник разрешён, действия записываются." : "Без ИИ-помощника."}
+            Здравствуйте! ${esc(formatTeamPhrase(prof.team))} приглашает вас решить задачу в течение ${esc(wizData.deadline)}. ${wizData.aiAllowed ? "ИИ-помощник разрешён, действия записываются." : "Без ИИ-помощника."}
           </p>
           <div style="font-size:13px;color:var(--t-text-muted);font-family:'IBM Plex Mono',monospace;">Код: ${esc(wizData.code)}</div>
         </div>
@@ -1878,11 +1914,13 @@
             enh().mountTaskRubricCard(rubSlot, curTaskObj.rubricTaskId, {
               expandedByDefault: true,
               showProfilePresets: true,
+              teamProfiles: dbRubricProfiles,
               title: "Профиль метрик и веса оценки",
               onChange: () => renderRight()
             });
           }
         };
+        drawInviteRubricRef = drawInviteRubric;
         drawInviteRubric();
         leftEl.querySelector("#ns-w-dead").addEventListener("change", (e) => { wizData.deadline = e.target.value; renderRight(); });
         leftEl.querySelector("#ns-w-ai").addEventListener("change", (e) => {
@@ -1903,16 +1941,16 @@
           <form id="ns-w-send-form" class="ns-card" style="display:flex;flex-direction:column;gap:16px;">
             <h2 style="margin:0;font-size:17px;font-weight:600;">Создать код приглашения</h2>
             <p style="margin:-6px 0 0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">
-              Сгенерируется уникальный одноразовый код, который вы сможете переслать кандидату в Telegram или на почту. Как только кандидат введёт код, задача сразу привяжется к вашей команде.
+              Мы создадим одноразовый код — его можно отправить кандидату в мессенджер или на почту.
             </p>
             <div class="ns-field">
               <label class="ns-label">Имя кандидата (необязательно)</label>
-              <input id="ns-w-cname" class="ns-input" placeholder="Например: Иван Петров (или заполнится само при входе)" value="${esc(wizData.candName)}" />
+              <input id="ns-w-cname" class="ns-input" placeholder="Иван Петров" value="${esc(wizData.candName)}" />
             </div>
             <div class="ns-field">
               <label class="ns-label">Почта кандидата (необязательно)</label>
-              <input id="ns-w-cmail" type="email" class="ns-input" placeholder="Оставьте пустым для открытого кода или укажите почту" value="${esc(wizData.candEmail)}" />
-              <span class="ns-hint">Если указать почту, код сработает только для неё (и автоматически появится в разделе «Приглашения», если кандидат уже зарегистрирован). Если оставить пустым — код привяжется к тому, кто его введёт.</span>
+              <input id="ns-w-cmail" type="email" class="ns-input" placeholder="name@company.ru — или оставьте пустым" value="${esc(wizData.candEmail)}" />
+              <span class="ns-hint">С почтой код привязан к конкретному адресу; без почты сработает для первого вошедшего.</span>
             </div>
             <div class="ns-field">
               <label class="ns-label">Комментарий кандидату (необязательно)</label>
@@ -1968,7 +2006,7 @@
             wizData.code = inv.code;
             renderRight();
             const siteUrl = window.location.origin + window.location.pathname;
-            const shareText = `Здравствуйте! Команда «${inv.teamName || prof.team || "Найма"}» приглашает вас решить задачу «${inv.taskTitle}».\n\nСсылка на платформу: ${siteUrl}\nКод приглашения: ${inv.code}\n\nВведите код на экране входа («У меня есть код приглашения») или в разделе «Приглашения», если уже есть аккаунт.`;
+            const shareText = `Здравствуйте! ${formatTeamPhrase(inv.teamName || prof.team)} приглашает вас решить задачу «${inv.taskTitle}».\n\nСсылка на платформу: ${siteUrl}\nКод приглашения: ${inv.code}\n\nВведите код на экране входа (вкладка «Код приглашения») или в разделе «Приглашения», если уже есть аккаунт.`;
 
             leftEl.innerHTML = `
               <div class="ns-card" style="display:flex;flex-direction:column;gap:16px;border-color:var(--t-status-positive, #15803d);">
@@ -2017,9 +2055,67 @@
     return root;
   }
 
-  // --- 5.1 Банк задач (1:5172) — fixes ALL mobile overlaps ---
+  // --- 5.1 Банк задач (1:5172) — all 8 runnable tasks + DB-saved team tasks/edits ---
+  const LOCAL_TEAM_TASKS_KEY = "proto_team_tasks_v1";
+  function readTeamTasksCache() {
+    const api = authApi();
+    const tid = getProfile().activeTeamId || "";
+    if (api && api.isHttp) {
+      const mem = window.__TEAM_TASKS_CACHE__;
+      return (mem && mem.teamId === tid && Array.isArray(mem.tasks)) ? mem.tasks : [];
+    }
+    try {
+      const raw = localStorage.getItem(LOCAL_TEAM_TASKS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) { return []; }
+  }
+  function writeTeamTasksCache(list) {
+    const api = authApi();
+    const tid = getProfile().activeTeamId || "";
+    if (api && api.isHttp) {
+      window.__TEAM_TASKS_CACHE__ = { teamId: tid, tasks: Array.isArray(list) ? list : [] };
+      return;
+    }
+    try { localStorage.setItem(LOCAL_TEAM_TASKS_KEY, JSON.stringify(list || [])); } catch (_) {}
+  }
+
   function renderTaskBank({ navigateTo }) {
-    const bankTasks = [TASK_LIST[1], TASK_LIST[2], TASK_LIST[0], TASK_LIST[3]];
+    let dbTeamTasks = readTeamTasksCache();
+
+    function getMergedBankTasks() {
+      const byBase = new Map();
+      const customOnly = [];
+      dbTeamTasks.forEach((tt) => {
+        if (tt.baseTaskId) byBase.set(tt.baseTaskId, tt);
+        else customOnly.push(tt);
+      });
+      const baseMerged = TASK_LIST.map((t) => {
+        const ov = byBase.get(t.id);
+        if (!ov) return { ...t, status: "published", dbTask: null, isCustom: false };
+        return {
+          ...t,
+          title: ov.title || t.title,
+          track: ov.track || t.track,
+          diff: ov.difficulty || t.diff,
+          bankMeta: `${ov.track || t.track} · ${ov.timeLimitLabel || "2 часа"} · изменено командой`,
+          status: ov.status || "draft",
+          dbTask: ov,
+          isCustom: false
+        };
+      });
+      const customMapped = customOnly.map((ov) => ({
+        id: ov.id,
+        title: ov.title,
+        track: ov.track || "Бэкенд",
+        diff: ov.difficulty || "Средняя",
+        bankMeta: `${ov.track || "Бэкенд"} · ${ov.timeLimitLabel || "2 часа"} · задача команды`,
+        status: ov.status || "draft",
+        dbTask: ov,
+        isCustom: true
+      }));
+      return [...customMapped, ...baseMerged];
+    }
 
     const root = makeDashboardShell({
       activeNav: "bank",
@@ -2033,7 +2129,7 @@
               <p class="ns-page-sub">Эталонное решение, путь и тесты кандидат не видит</p>
             </div>
             <div class="ns-head-actions">
-              <button type="button" class="ns-btn ns-btn-outline" data-go="1:5360">Новая задача</button>
+              <button type="button" id="ns-b-new" class="ns-btn ns-btn-outline">Новая задача</button>
             </div>
           </div>
 
@@ -2043,11 +2139,14 @@
               <input id="ns-b-q" placeholder="Название задачи" />
             </div>
             <select id="ns-b-track" class="ns-select">
-              <option value="all">Все направления (${bankTasks.length})</option>
+              <option value="all">Все направления</option>
               <option value="Бэкенд">Бэкенд</option>
               <option value="Данные и ML">Данные и ML</option>
+              <option value="Фронтенд">Фронтенд</option>
+              <option value="Аналитика">Аналитика</option>
+              <option value="QA">QA</option>
             </select>
-            <span id="ns-b-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">${bankTasks.length} задачи</span>
+            <span id="ns-b-cnt" style="margin-left:auto;font-size:13px;color:var(--t-text-faint);">8 задач</span>
           </div>
 
           <div class="ns-dtable-head ns-cols-bank">
@@ -2065,7 +2164,13 @@
     const listEl = root.querySelector("#ns-b-list");
     const cntEl = root.querySelector("#ns-b-cnt");
 
+    root.querySelector("#ns-b-new").addEventListener("click", () => {
+      window.__EDITING_TEAM_TASK__ = { isNew: true };
+      navigateTo("1:5360");
+    });
+
     function draw() {
+      const bankTasks = getMergedBankTasks();
       const q = root.querySelector("#ns-b-q").value.trim().toLowerCase();
       const track = root.querySelector("#ns-b-track").value;
       const rows = bankTasks.filter((t) => {
@@ -2073,7 +2178,7 @@
         if (q && !`${t.title} ${t.bankMeta}`.toLowerCase().includes(q)) return false;
         return true;
       });
-      cntEl.textContent = `${rows.length} ${rows.length === 1 ? "задача" : rows.length < 5 ? "задачи" : "задач"}`;
+      cntEl.textContent = `${rows.length} ${ruPlural(rows.length, "задача", "задачи", "задач")}`;
       listEl.innerHTML = rows.length ? rows.map((t) => `
         <div class="ns-dtable-row ns-cols-bank clickable" data-edit="${esc(t.id)}">
           <div>
@@ -2081,50 +2186,95 @@
             <div class="ns-task-meta">${esc(t.bankMeta)}</div>
           </div>
           <div class="ns-task-diff">${esc(t.diff)}</div>
-          <div><span class="ns-pill ns-pill-positive">Опубликована</span></div>
-          <div style="text-align:right;font-size:14px;font-variant-numeric:tabular-nums;">12</div>
+          <div><span class="ns-pill ${t.status === "published" ? "ns-pill-positive" : "ns-pill-warning"}">${t.status === "published" ? "Опубликована" : "Черновик"}</span></div>
+          <div style="text-align:right;font-size:14px;font-variant-numeric:tabular-nums;color:var(--t-text-muted);">—</div>
           <div style="text-align:right;">
-            <button type="button" class="ns-link-action" data-inv="${esc(t.id)}">Пригласить</button>
+            ${t.isCustom
+              ? `<span style="font-size:12.5px;color:var(--t-text-faint);">Редактировать</span>`
+              : `<button type="button" class="ns-link-action" data-inv="${esc(t.id)}">Пригласить</button>`}
           </div>
         </div>
       `).join("") : `<div style="padding:32px;text-align:center;color:var(--t-text-muted);">Задач не найдено</div>`;
 
       listEl.querySelectorAll("[data-edit]").forEach((row) => {
         row.addEventListener("click", () => {
-          if (enh().selectTaskId) enh().selectTaskId(row.dataset.edit);
+          const item = bankTasks.find((x) => x.id === row.dataset.edit);
+          window.__EDITING_TEAM_TASK__ = item
+            ? { isNew: false, baseTaskId: item.isCustom ? "" : item.id, dbTask: item.dbTask || null }
+            : null;
+          if (item && !item.isCustom && enh().selectTaskId) enh().selectTaskId(item.id);
           navigateTo("1:5360");
         });
       });
       listEl.querySelectorAll("[data-inv]").forEach((btn) => {
-        btn.addEventListener("click", (e) => { e.stopPropagation(); navigateTo("1:4348"); });
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (enh().selectTaskId) enh().selectTaskId(btn.dataset.inv);
+          navigateTo("1:4348");
+        });
       });
     }
 
     root.querySelector("#ns-b-q").addEventListener("input", draw);
     root.querySelector("#ns-b-track").addEventListener("change", draw);
     draw();
+
+    const api = authApi();
+    if (api && api.isHttp && api.getTeamTasks) {
+      api.getTeamTasks().then((res) => {
+        if (!document.contains(root)) return;
+        if (res && res.ok && Array.isArray(res.tasks)) {
+          dbTeamTasks = res.tasks;
+          writeTeamTasksCache(dbTeamTasks);
+          draw();
+        }
+      });
+    }
     return root;
   }
 
-  // --- 5.2 Редактор задачи (1:5360) ---
+  // --- 5.2 Редактор задачи (1:5360) — DB-backed persistence + live rubric profiles ---
   function renderTaskEditor({ navigateTo }) {
     let tab = "desc";
+    const ctx = window.__EDITING_TEAM_TASK__ || null;
+    window.__EDITING_TEAM_TASK__ = null;
+    const activeBaseId = ctx && ctx.isNew
+      ? ""
+      : ((ctx && ctx.baseTaskId) || (enh().getActiveTaskId && enh().getActiveTaskId()) || "orders_dedupe");
+    const baseTask = activeBaseId ? TASK_LIST.find((x) => x.id === activeBaseId) : null;
+    const localSaved = readTeamTasksCache().find((x) =>
+      (ctx && ctx.dbTask && x.id === ctx.dbTask.id) || (activeBaseId && x.baseTaskId === activeBaseId)
+    );
+    const seed = (ctx && ctx.dbTask) || localSaved || null;
+    const defaultRefFile = baseTask
+      ? (String(baseTask.files || "").split("\n")[0] || "").replace(/\s*\(.*?\)\s*/g, "").trim() || "solution.py"
+      : "solution.py";
+    const stripTags = (s) => String(s || "").replace(/<[^>]+>/g, "");
+
     const editorState = {
-      title: "Сервис заказов: дедупликация",
-      track: "Бэкенд",
-      diff: "Сложная",
-      time: "3 часа",
-      runs: "10",
-      cond: "В проекте orders-service из-за ретраев клиента приходят дубликаты заказов.\n\nДубликат: совпадают user_id, sku и время создания до минуты (created_at — ISO-8601 UTC).",
-      steps: [
-        "Сформулировать запрос к ИИ с контрактом и ограничениями",
-        "Проверить edge-cases (граница :59 → :00) до вставки кода"
-      ],
-      tests: [
-        "test_same_minute_dedupe — удаляет повтор в пределах одной минуты",
-        "test_minute_boundary — сохраняет заказы на границе 59→00"
-      ]
+      id: (seed && seed.id) || "",
+      baseTaskId: (seed && seed.baseTaskId) || activeBaseId || "",
+      title: (seed && seed.title) || (baseTask ? baseTask.title : "Новая задача команды"),
+      track: (seed && seed.track) || (baseTask ? baseTask.track : "Бэкенд"),
+      diff: (seed && seed.difficulty) || (baseTask ? baseTask.diff : "Средняя"),
+      time: (seed && seed.timeLimitLabel) || "2 часа",
+      runs: (seed && seed.runsLimitLabel) || "10",
+      cond: (seed && seed.conditionText) || (baseTask ? `${baseTask.summary}\n\n${baseTask.desc}` : ""),
+      refFile: (seed && seed.referenceFile) || defaultRefFile,
+      refCode: (seed && seed.referenceCode) || `# ${defaultRefFile}\ndef solve(data):\n    """Эталонная реализация решения."""\n    return data\n`,
+      steps: (seed && Array.isArray(seed.steps) && seed.steps.length)
+        ? seed.steps.slice()
+        : (baseTask && Array.isArray(baseTask.checks) && baseTask.checks.length
+            ? baseTask.checks.slice(0, 3).map(stripTags)
+            : ["Сформулировать запрос к ИИ с контрактом и ограничениями", "Проверить граничные случаи до вставки кода"]),
+      tests: (seed && Array.isArray(seed.tests) && seed.tests.length)
+        ? seed.tests.slice()
+        : ["test_smoke_contract — проверяет базовый контракт функции", "test_edge_cases — проверяет граничные случаи"],
+      rubricProfileId: (seed && seed.rubricProfileId) || "",
+      status: (seed && seed.status) || (baseTask ? "published" : "draft")
     };
+
+    let rubricProfiles = [];
 
     const root = makeDashboardShell({
       activeNav: "bank",
@@ -2136,7 +2286,7 @@
           <div class="ns-page-head">
             <div>
               <h1 class="ns-page-title" id="ns-ed-h1">${esc(editorState.title)}</h1>
-              <p class="ns-page-sub" id="ns-ed-status">Черновик</p>
+              <p class="ns-page-sub" id="ns-ed-status">${editorState.status === "published" ? "Опубликована" : "Черновик"}</p>
             </div>
             <div class="ns-head-actions">
               <button type="button" id="ns-ed-save" class="ns-btn ns-btn-outline">Сохранить черновик</button>
@@ -2163,13 +2313,11 @@
                 </div>
                 <div class="ns-field">
                   <label class="ns-label">Профиль оценки</label>
-                  <select class="ns-select" style="width:100%;height:42px;">
-                    <option selected>Бэкенд-разработчик, middle</option>
-                    <option>Данные и ML, middle</option>
-                    <option>QA-инженер, middle</option>
+                  <select id="ns-ed-rubric-prof" class="ns-select" style="width:100%;height:42px;">
+                    <option value="">Рекомендованный для задачи</option>
                   </select>
                 </div>
-                <div style="margin-top:10px;font-size:12.5px;color:var(--t-text-faint);">5 метрик · веса 25 / 25 / 20 / 15 / 15</div>
+                <div id="ns-ed-rubric-meta" style="margin-top:10px;font-size:12.5px;color:var(--t-text-faint);">95% навыки · 5% поведение кода и тесты</div>
               </div>
             </aside>
           </div>
@@ -2179,41 +2327,123 @@
 
     const bodyEl = root.querySelector("#ns-ed-body");
     const readyEl = root.querySelector("#ns-ed-ready");
+    const statusEl = root.querySelector("#ns-ed-status");
+    const saveBtn = root.querySelector("#ns-ed-save");
+    const rpSel = root.querySelector("#ns-ed-rubric-prof");
+    const rpMeta = root.querySelector("#ns-ed-rubric-meta");
+
+    function drawRubricMeta() {
+      const found = rubricProfiles.find((p) => p.id === editorState.rubricProfileId);
+      if (found && Array.isArray(found.metrics)) {
+        const wStr = found.metrics.map((m) => m.weight).join(" / ");
+        rpMeta.textContent = `${found.metrics.length} ${ruPlural(found.metrics.length, "метрика", "метрики", "метрик")} · веса ${wStr} · код ${found.codeWeight}%`;
+      } else {
+        rpMeta.textContent = "95% навыки · 5% поведение кода и тесты (рекомендованный профиль)";
+      }
+    }
+
+    function drawRubricSelect() {
+      const opts = [`<option value="">Рекомендованный для задачи</option>`];
+      rubricProfiles.forEach((p) => {
+        const tag = p.isSystem ? " (пресет)" : " (команда)";
+        opts.push(`<option value="${esc(p.id)}" ${editorState.rubricProfileId === p.id ? "selected" : ""}>${esc(p.name + tag)}</option>`);
+      });
+      rpSel.innerHTML = opts.join("");
+      drawRubricMeta();
+    }
+
+    rpSel.addEventListener("change", () => {
+      editorState.rubricProfileId = rpSel.value;
+      drawRubricMeta();
+    });
+
+    async function persistEditorTask(nextStatus) {
+      const title = editorState.title.trim();
+      if (title.length < 2) {
+        toast("Введите название задачи (минимум 2 символа)");
+        return false;
+      }
+      const payload = {
+        id: editorState.id || undefined,
+        baseTaskId: editorState.baseTaskId || "",
+        title,
+        track: editorState.track,
+        difficulty: editorState.diff,
+        timeLimitLabel: editorState.time,
+        runsLimitLabel: editorState.runs,
+        conditionText: editorState.cond,
+        referenceFile: editorState.refFile,
+        referenceCode: editorState.refCode,
+        steps: editorState.steps,
+        tests: editorState.tests,
+        rubricProfileId: editorState.rubricProfileId || null,
+        status: nextStatus
+      };
+      const api = authApi();
+      if (api && api.isHttp && api.saveTeamTask) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Сохраняем…";
+        const res = await api.saveTeamTask(payload);
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Сохранить черновик";
+        if (!res.ok) {
+          toast(res.error || "Не удалось сохранить задачу");
+          return false;
+        }
+        editorState.id = res.task.id;
+        editorState.status = res.task.status;
+        const localList = readTeamTasksCache().filter((x) => x.id !== res.task.id && (!res.task.baseTaskId || x.baseTaskId !== res.task.baseTaskId));
+        localList.unshift(res.task);
+        writeTeamTasksCache(localList);
+      } else {
+        const localId = editorState.id || ("tt_local_" + Date.now());
+        editorState.id = localId;
+        editorState.status = nextStatus;
+        const savedObj = { ...payload, id: localId, status: nextStatus, updatedAt: new Date().toISOString() };
+        const localList = readTeamTasksCache().filter((x) => x.id !== localId && (!savedObj.baseTaskId || x.baseTaskId !== savedObj.baseTaskId));
+        localList.unshift(savedObj);
+        writeTeamTasksCache(localList);
+      }
+      statusEl.textContent = editorState.status === "published" ? "Опубликована · сохранено" : "Черновик · сохранено";
+      toast(editorState.status === "published" ? "✓ Задача опубликована и сохранена в банке" : "✓ Черновик задачи сохранён");
+      drawReady();
+      return true;
+    }
 
     function drawReady() {
+      const descReady = Boolean(editorState.title.trim().length >= 2 && editorState.cond.trim().length >= 10);
+      const refReady = Boolean(editorState.refCode.trim().length >= 10);
       const pathReady = editorState.steps.length >= 3;
-      const allReady = editorState.title.trim() && editorState.cond.trim() && pathReady && editorState.tests.length >= 2;
+      const testsReady = editorState.tests.length >= 2;
+      const allReady = descReady && refReady && pathReady && testsReady;
       readyEl.innerHTML = `
         <h2 style="margin:0 0 12px;font-size:16px;font-weight:600;">Готовность</h2>
         <div class="ns-step-list" style="margin-bottom:16px;">
           <div class="ns-step-item" style="padding:8px 0;">
-            <span class="ns-step-circle done">✓</span>
-            <div><div style="font-size:13.5px;font-weight:500;">Название и условие</div><div style="font-size:12.5px;color:var(--t-text-faint);">Заполнено</div></div>
+            <span class="ns-step-circle ${descReady ? "done" : ""}">${descReady ? "✓" : ""}</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Название и условие</div><div style="font-size:12.5px;color:var(--t-text-faint);">${descReady ? "Заполнено" : "Добавьте название и условие"}</div></div>
           </div>
           <div class="ns-step-item" style="padding:8px 0;">
-            <span class="ns-step-circle done">✓</span>
-            <div><div style="font-size:13.5px;font-weight:500;">Эталонное решение</div><div style="font-size:12.5px;color:var(--t-text-faint);">6 файлов</div></div>
+            <span class="ns-step-circle ${refReady ? "done" : ""}">${refReady ? "✓" : ""}</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Эталонное решение</div><div style="font-size:12.5px;color:var(--t-text-faint);">${esc(editorState.refFile || "solution.py")}</div></div>
           </div>
           <div class="ns-step-item" style="padding:8px 0;">
             <span class="ns-step-circle ${pathReady ? "done" : ""}">${pathReady ? "✓" : ""}</span>
-            <div><div style="font-size:13.5px;font-weight:500;">Эталонный путь</div><div style="font-size:12.5px;color:var(--t-text-faint);">${pathReady ? `${editorState.steps.length} шага` : `Нужно 3 шага, сейчас ${editorState.steps.length}`}</div></div>
+            <div><div style="font-size:13.5px;font-weight:500;">Эталонный путь</div><div style="font-size:12.5px;color:var(--t-text-faint);">${pathReady ? `${editorState.steps.length} ${ruPlural(editorState.steps.length, "шаг", "шага", "шагов")}` : `Нужно 3 шага, сейчас ${editorState.steps.length}`}</div></div>
           </div>
           <div class="ns-step-item" style="padding:8px 0;">
-            <span class="ns-step-circle done">✓</span>
-            <div><div style="font-size:13.5px;font-weight:500;">Тесты</div><div style="font-size:12.5px;color:var(--t-text-faint);">${editorState.tests.length} теста</div></div>
+            <span class="ns-step-circle ${testsReady ? "done" : ""}">${testsReady ? "✓" : ""}</span>
+            <div><div style="font-size:13.5px;font-weight:500;">Тесты</div><div style="font-size:12.5px;color:var(--t-text-faint);">${editorState.tests.length} ${ruPlural(editorState.tests.length, "тест", "теста", "тестов")}</div></div>
           </div>
         </div>
-        <button type="button" id="ns-ed-pub" class="ns-btn ${allReady ? "ns-btn-primary" : ""} ns-btn-block" ${allReady ? "" : `disabled style="background:var(--t-bg-active);color:var(--t-text-faint);cursor:not-allowed;"`}>Опубликовать</button>
+        <button type="button" id="ns-ed-pub" class="ns-btn ${allReady ? "ns-btn-primary" : ""} ns-btn-block" ${allReady ? "" : `disabled style="background:var(--t-bg-active);color:var(--t-text-faint);cursor:not-allowed;"`}>${editorState.status === "published" ? "Сохранить и обновить" : "Опубликовать"}</button>
         <p style="margin:10px 0 0;font-size:12.5px;color:var(--t-text-faint);line-height:1.45;">
           ${allReady ? "Все пункты готовы — задачу можно публиковать." : "Кнопка заработает, когда все четыре пункта готовы."}
         </p>
       `;
       const pubBtn = readyEl.querySelector("#ns-ed-pub");
       if (pubBtn && allReady) {
-        pubBtn.addEventListener("click", () => {
-          root.querySelector("#ns-ed-status").textContent = "Опубликована";
-          toast("Задача опубликована в банке задач");
-        });
+        pubBtn.addEventListener("click", () => persistEditorTask("published"));
       }
     }
 
@@ -2263,30 +2493,47 @@
         bodyEl.querySelector("#ns-ed-title").addEventListener("input", (e) => {
           editorState.title = e.target.value;
           root.querySelector("#ns-ed-h1").textContent = editorState.title || "Новая задача";
+          drawReady();
         });
-        bodyEl.querySelector("#ns-ed-cond").addEventListener("input", (e) => { editorState.cond = e.target.value; });
+        bodyEl.querySelector("#ns-ed-track").addEventListener("change", (e) => { editorState.track = e.target.value; });
+        bodyEl.querySelector("#ns-ed-diff").addEventListener("change", (e) => { editorState.diff = e.target.value; });
+        bodyEl.querySelector("#ns-ed-time").addEventListener("change", (e) => { editorState.time = e.target.value; });
+        bodyEl.querySelector("#ns-ed-runs").addEventListener("change", (e) => { editorState.runs = e.target.value; });
+        bodyEl.querySelector("#ns-ed-cond").addEventListener("input", (e) => {
+          editorState.cond = e.target.value;
+          drawReady();
+        });
       } else if (tab === "ref") {
         bodyEl.innerHTML = `
-          <div class="ns-card-raised">
-            <div style="font-size:13px;font-weight:600;margin-bottom:10px;font-family:'IBM Plex Mono',monospace;">orders/dedupe.py</div>
-            <pre style="margin:0;font-family:'IBM Plex Mono',monospace;font-size:12.5px;line-height:1.55;overflow-x:auto;color:var(--t-text-primary);">def deduplicate_orders(orders):
-    seen = set()
-    result = []
-    for order in orders:
-        key = (order["user_id"], order["sku"], order["created_at"][:16])
-        if key not in seen:
-            seen.add(key)
-            result.append(order)
-    return result</pre>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="ns-field">
+              <label class="ns-label">Основной файл эталонного решения</label>
+              <input id="ns-ed-rfile" class="ns-input" style="font-family:'IBM Plex Mono',monospace;" value="${esc(editorState.refFile)}" />
+            </div>
+            <div class="ns-field">
+              <label class="ns-label">Эталонный код (видит только команда)</label>
+              <textarea id="ns-ed-rcode" class="ns-textarea" style="min-height:220px;font-family:'IBM Plex Mono',monospace;font-size:12.5px;line-height:1.55;">${esc(editorState.refCode)}</textarea>
+            </div>
           </div>
         `;
+        bodyEl.querySelector("#ns-ed-rfile").addEventListener("input", (e) => {
+          editorState.refFile = e.target.value;
+          drawReady();
+        });
+        bodyEl.querySelector("#ns-ed-rcode").addEventListener("input", (e) => {
+          editorState.refCode = e.target.value;
+          drawReady();
+        });
       } else if (tab === "path") {
         bodyEl.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:10px;">
             ${editorState.steps.map((s, idx) => `
-              <div class="ns-card" style="padding:12px 14px;display:flex;align-items:center;gap:12px;">
-                <span class="ns-step-circle">${idx + 1}</span>
-                <span style="font-size:14px;">${esc(s)}</span>
+              <div class="ns-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                  <span class="ns-step-circle">${idx + 1}</span>
+                  <span style="font-size:14px;">${esc(s)}</span>
+                </div>
+                <button type="button" class="rb-del-btn" data-ed-del-step="${idx}" title="Удалить шаг">✕</button>
               </div>
             `).join("")}
             <div style="display:flex;gap:8px;margin-top:6px;">
@@ -2295,9 +2542,17 @@
             </div>
           </div>
         `;
+        bodyEl.querySelectorAll("[data-ed-del-step]").forEach((b) => {
+          b.addEventListener("click", () => {
+            editorState.steps.splice(Number(b.dataset.edDelStep), 1);
+            drawTab();
+            drawReady();
+          });
+        });
         bodyEl.querySelector("#ns-ed-add-step").addEventListener("click", () => {
           const inp = bodyEl.querySelector("#ns-ed-new-step");
-          const val = inp.value.trim() || "Запустить автотесты и проверить не-мутацию входа";
+          const val = inp.value.trim();
+          if (!val) return;
           editorState.steps.push(val);
           drawTab();
           drawReady();
@@ -2305,14 +2560,29 @@
       } else {
         bodyEl.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:10px;">
-            ${editorState.tests.map((t) => `<div class="ns-card" style="padding:12px 14px;font-family:'IBM Plex Mono',monospace;font-size:13px;">${esc(t)}</div>`).join("")}
-            <div>
-              <button type="button" id="ns-ed-add-test" class="ns-btn ns-btn-outline">+ Добавить тест</button>
+            ${editorState.tests.map((t, idx) => `
+              <div class="ns-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;">${esc(t)}</span>
+                <button type="button" class="rb-del-btn" data-ed-del-test="${idx}" title="Удалить тест">✕</button>
+              </div>
+            `).join("")}
+            <div style="display:flex;gap:8px;margin-top:6px;">
+              <input id="ns-ed-new-test" class="ns-input" style="font-family:'IBM Plex Mono',monospace;font-size:13px;" placeholder="test_edge_case — описание проверки..." />
+              <button type="button" id="ns-ed-add-test" class="ns-btn ns-btn-outline" style="height:44px;">+ Добавить тест</button>
             </div>
           </div>
         `;
+        bodyEl.querySelectorAll("[data-ed-del-test]").forEach((b) => {
+          b.addEventListener("click", () => {
+            editorState.tests.splice(Number(b.dataset.edDelTest), 1);
+            drawTab();
+            drawReady();
+          });
+        });
         bodyEl.querySelector("#ns-ed-add-test").addEventListener("click", () => {
-          editorState.tests.push(`test_extra_${editorState.tests.length + 1} — проверка граничного случая`);
+          const inp = bodyEl.querySelector("#ns-ed-new-test");
+          const val = inp.value.trim() || `test_extra_${editorState.tests.length + 1} — проверка граничного случая`;
+          editorState.tests.push(val);
           drawTab();
           drawReady();
         });
@@ -2326,9 +2596,50 @@
         drawTab();
       });
     });
-    root.querySelector("#ns-ed-save").addEventListener("click", () => toast("Черновик задачи сохранён"));
+    saveBtn.addEventListener("click", () => persistEditorTask("draft"));
     drawTab();
     drawReady();
+
+    // Load real DB rubric profiles & any DB-saved override for direct reload of 1:5360
+    const api = authApi();
+    if (api && api.isHttp && api.getRubricProfiles) {
+      api.getRubricProfiles().then((res) => {
+        if (!document.contains(root)) return;
+        if (res && res.ok && Array.isArray(res.profiles)) {
+          rubricProfiles = res.profiles;
+          drawRubricSelect();
+        }
+      });
+    }
+    if (api && api.isHttp && api.getTeamTasks && !(ctx && ctx.isNew) && !(ctx && ctx.dbTask) && activeBaseId) {
+      api.getTeamTasks().then((res) => {
+        if (!document.contains(root)) return;
+        if (res && res.ok && Array.isArray(res.tasks)) {
+          writeTeamTasksCache(res.tasks);
+          const match = res.tasks.find((x) => x.baseTaskId === activeBaseId);
+          if (match) {
+            editorState.id = match.id;
+            editorState.title = match.title || editorState.title;
+            editorState.track = match.track || editorState.track;
+            editorState.diff = match.difficulty || editorState.diff;
+            editorState.time = match.timeLimitLabel || editorState.time;
+            editorState.runs = match.runsLimitLabel || editorState.runs;
+            editorState.cond = match.conditionText || editorState.cond;
+            editorState.refFile = match.referenceFile || editorState.refFile;
+            editorState.refCode = match.referenceCode || editorState.refCode;
+            if (Array.isArray(match.steps) && match.steps.length) editorState.steps = match.steps.slice();
+            if (Array.isArray(match.tests) && match.tests.length) editorState.tests = match.tests.slice();
+            editorState.rubricProfileId = match.rubricProfileId || "";
+            editorState.status = match.status || editorState.status;
+            root.querySelector("#ns-ed-h1").textContent = editorState.title;
+            statusEl.textContent = editorState.status === "published" ? "Опубликована" : "Черновик";
+            drawRubricSelect();
+            drawTab();
+            drawReady();
+          }
+        }
+      });
+    }
     return root;
   }
 
@@ -2424,7 +2735,7 @@
               <div>
                 <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;">Команда найма</h2>
                 <p style="margin:0;font-size:13px;color:var(--t-text-muted);line-height:1.45;">
-                  Команда «${esc(prof.team || "Найма")}» · ваша роль: <strong>${prof.activeTeamRole === "team_lead" ? "Тимлид" : "Участник"}</strong>.<br/>
+                  ${esc(formatTeamPhrase(prof.team))} · ваша роль: <strong>${prof.activeTeamRole === "team_lead" ? "Тимлид" : "Участник"}</strong>.<br/>
                   Участники команды видят всех кандидатов и их отчёты.
                 </p>
               </div>
@@ -2488,7 +2799,7 @@
         resetDemoBtn.disabled = false;
         if (res.ok) {
           toast("Демо-данные сброшены");
-          navigateTo("1:3668", { replaceHistory: true });
+          navigateTo("1:3668", { replaceHistory: true, force: true });
         } else {
           toast(res.error || "Ошибка сброса");
         }
@@ -2536,7 +2847,7 @@
         if (window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.reloadCurrent) {
           window.__PROTO_ENHANCE__.reloadCurrent();
         } else {
-          navigateTo("1:3668", { replaceHistory: true });
+          navigateTo("1:3668", { replaceHistory: true, force: true });
         }
         return;
       }
@@ -2760,7 +3071,7 @@
         <div class="ns-page">
           <h1 class="ns-page-title">Как считается оценка</h1>
           <p class="ns-page-sub" style="margin-bottom:24px;">
-            Итог от 0 до 100: две трети — навыки с весами, одна треть — доля пройденных тестов проекта. Ниже — что значит каждый навык и пример расчёта.
+            Итог от 0 до 100 складывается из оценки навыков работы с ИИ (по умолчанию 95%) и поведения кода с автотестами (5%, вес настраивается в профиле оценки) с проверкой на ручную верификацию и понимание решения.
           </p>
 
           <div class="ns-split-left-nav">
@@ -2792,9 +3103,9 @@
           <h2 style="margin:0 0 6px;font-size:18px;font-weight:600;">Пример расчёта</h2>
           <p style="margin:0 0 18px;font-size:14px;color:var(--t-text-muted);">${esc(cur.sub)}</p>
           <div class="ns-kv-list" style="margin-top:0;">
-            <div class="ns-kv-row"><span class="ns-kv-key">Навыки (⅔)</span><span>Постановка 80 × 0.25 + Проверка 60 × 0.25 + Итерации 80 × 0.20 + Понимание 75 × 0.15 + Эффективность 80 × 0.15 = <strong>74.25</strong></span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Тесты (⅓)</span><span>Пройдено 22 из 22 автотестов → <strong>100</strong></span></div>
-            <div class="ns-kv-row"><span class="ns-kv-key">Итог</span><span>74.25 × ⅔ + 100 × ⅓ = 49.5 + 33.3 = <strong>83 из 100</strong></span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Навыки (95%)</span><span>Каждый навык оценивается по шкале 0–5 с весами профиля (например: Постановка 4/5 × 20% + Проверка 4/5 × 25% + Понимание 4/5 × 15% + … → <strong>80 / 100</strong>)</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Код и тесты (5%)</span><span>Smoke и скрытые автотесты + статический анализ качества кода (вес настраивается в профиле метрик)</span></div>
+            <div class="ns-kv-row"><span class="ns-kv-key">Итог</span><span>80 × 0.95 + 100 × 0.05 = 76 + 5 = <strong>81 из 100</strong> (проходной порог настраивается командой)</span></div>
           </div>
         `;
       } else {

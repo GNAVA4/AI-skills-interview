@@ -22,6 +22,10 @@
 
   async function syncBackendConfig() {
     if (!isHttp) return cachedConfig;
+    const auth = window.__APP_AUTH__;
+    if (auth && typeof auth.isAuthenticated === "function" && !auth.isAuthenticated()) {
+      return cachedConfig;
+    }
     try {
       const res = await fetch("/api/ai/config", { cache: "no-store" });
       if (res.ok) {
@@ -522,8 +526,7 @@
     }
   }
 
-  // Sync config from backend on load
-  syncBackendConfig();
+  // Config sync runs on demand after authentication (avoids unauthenticated 401 on guest landing)
 
   window.__AI_CLIENT__ = {
     DEFAULT_CONFIG,

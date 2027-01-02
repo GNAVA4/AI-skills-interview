@@ -564,8 +564,6 @@ def record_attempt_chat_turn(
 ) -> dict[str, int]:
     """Atomically append user + ai turn to attempt_messages and update attempt token totals."""
     now = utc_now()
-    row = db.fetchone("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM attempt_messages WHERE attempt_id = ?", (attempt_id,))
-    base_seq = int((row or {}).get("max_seq") or 0)
 
     usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
     src_raw = str(res.get("source") or "")
@@ -594,26 +592,36 @@ def record_attempt_chat_turn(
     prev_code = str(current_code or "")[:MAX_DRAFT_CODE_CHARS] if ai_code is not None else None
     pending_dec = res.get("pendingDecisions") if isinstance(res.get("pendingDecisions"), list) else None
 
+    # Compute seq atomically inside the DB batch to avoid UNIQUE(attempt_id, seq) collisions
+    # and do NOT overwrite attempt_blobs.current_code with pre-stream code (autosave owns current_code).
     stmts: list[tuple[str, tuple[Any, ...]]] = [
         (
             """
             INSERT INTO attempt_messages
               (id, attempt_id, seq, role, agent_mode, text, source, tokens_in, tokens_out, created_at)
-            VALUES (?, ?, ?, 'user', ?, ?, 'user', 0, 0, ?)
+            VALUES (
+              ?, ?,
+              (SELECT COALESCE(MAX(seq), 0) + 1 FROM attempt_messages WHERE attempt_id = ?),
+              'user', ?, ?, 'user', 0, 0, ?
+            )
             """,
-            (new_id("msg"), attempt_id, base_seq + 1, clean_mode, str(prompt or "")[:MAX_CHAT_TEXT_CHARS], now),
+            (new_id("msg"), attempt_id, attempt_id, clean_mode, str(prompt or "")[:MAX_CHAT_TEXT_CHARS], now),
         ),
         (
             """
             INSERT INTO attempt_messages
               (id, attempt_id, seq, role, agent_mode, text, code, prev_code, snippet,
                gated, pending_decisions_json, source, tokens_in, tokens_out, created_at)
-            VALUES (?, ?, ?, 'ai', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (
+              ?, ?,
+              (SELECT COALESCE(MAX(seq), 0) + 1 FROM attempt_messages WHERE attempt_id = ?),
+              'ai', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            )
             """,
             (
                 new_id("msg"),
                 attempt_id,
-                base_seq + 2,
+                attempt_id,
                 clean_mode,
                 ai_text,
                 ai_code,
@@ -639,11 +647,6 @@ def record_attempt_chat_turn(
             (tok_in, tok_out, clean_mode, now, attempt_id),
         ),
     ]
-    if isinstance(current_code, str) and current_code:
-        stmts.append((
-            "UPDATE attempt_blobs SET current_code = ?, updated_at = ? WHERE attempt_id = ?",
-            (current_code[:MAX_DRAFT_CODE_CHARS], now, attempt_id),
-        ))
     db.batch(stmts)
     return {"input": tok_in, "output": tok_out, "total": tok_in + tok_out}
 
@@ -813,6 +816,44 @@ def submit_and_grade_attempt(
         ev_json = _safe_json_loads(ev_row.get("evaluation_json") if ev_row else None, {})
         return 200, {"ok": True, "alreadySubmitted": True, "attemptId": attempt_id, "evaluation": ev_json}
 
+    # Atomic claim to prevent concurrent double-submit running duplicate LLM grading
+    prev_status = att["status"]
+    claim_now = utc_now()
+    claim_res = db.execute(
+        """
+        UPDATE attempts
+        SET status = 'submitted',
+            submitted_at = COALESCE(submitted_at, ?),
+            updated_at = ?
+        WHERE id = ? AND status IN ('in_progress', 'comprehension')
+        """,
+        (claim_now, claim_now, attempt_id),
+    )
+    if int((claim_res or {}).get("rowcount") or 0) == 0:
+        return 409, {"ok": False, "error": "Оценка этой попытки уже выполняется. Подождите пару секунд."}
+
+    try:
+        return _complete_attempt_grading(db, user_row, att, attempt_id, body, ai_cfg)
+    except Exception:
+        try:
+            db.execute(
+                "UPDATE attempts SET status = ?, updated_at = ? WHERE id = ? AND status = 'submitted'",
+                (prev_status, utc_now(), attempt_id),
+            )
+        except Exception:
+            pass
+        raise
+
+
+def _complete_attempt_grading(
+    db: Database,
+    user_row: dict[str, Any],
+    att: dict[str, Any],
+    attempt_id: str,
+    body: dict[str, Any],
+    ai_cfg: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    is_interview = att["mode"] == "interview"
     blob = db.fetchone("SELECT * FROM attempt_blobs WHERE attempt_id = ?", (attempt_id,)) or {}
     inv = db.fetchone("SELECT * FROM invitations WHERE id = ?", (att["invitation_id"],)) if att.get("invitation_id") else None
 

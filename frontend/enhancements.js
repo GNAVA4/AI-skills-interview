@@ -1525,11 +1525,11 @@
       <div class="rh-radar-wrap" style="display:flex;align-items:center;justify-content:center;"></div>
     `;
 
-    // Enrich report.axes with personalized why/todo from static Figma skill nodes ONLY when not a live session
+    // Enrich report.axes with personalized why/todo from static Figma skillProps ONLY when not a live session
     const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
-    if (!report.hasCustomChanges && screenObj && screenObj.root) {
-      const trs = [];
-      findSkillPropsInTree(screenObj.root, trs);
+    if (!report.hasCustomChanges && screenObj) {
+      const trs = Array.isArray(screenObj.skillProps) ? screenObj.skillProps.slice() : [];
+      if (!trs.length && screenObj.root) findSkillPropsInTree(screenObj.root, trs);
       report.axes.forEach((ax, i) => {
         if (trs[i]) {
           ax.why = ax.why || trs[i].why;
@@ -2600,8 +2600,8 @@
 
     // Gather exact personalized why/todo for every skill (even collapsed ones!)
     const screenObj = window.__PROTO_DATA__ && window.__PROTO_DATA__.screens && window.__PROTO_DATA__.screens[screenId];
-    const treeReasons = [];
-    if (screenObj && screenObj.root) findSkillPropsInTree(screenObj.root, treeReasons);
+    const treeReasons = Array.isArray(screenObj && screenObj.skillProps) ? screenObj.skillProps.slice() : [];
+    if (!treeReasons.length && screenObj && screenObj.root) findSkillPropsInTree(screenObj.root, treeReasons);
     const domReasons = extractSkillReasonsFromDom(root);
 
     const getReason = (idx) => {
@@ -4235,9 +4235,20 @@
         e.stopPropagation();
         if (ctxWrap) ctxWrap.classList.toggle("is-open");
       });
-      document.addEventListener("click", (e) => {
-        if (ctxWrap && !ctxWrap.contains(e.target)) ctxWrap.classList.remove("is-open");
-      });
+      if (!window.__WS_COMPOSER_DOC_CLICK_BOUND__) {
+        window.__WS_COMPOSER_DOC_CLICK_BOUND__ = true;
+        document.addEventListener("click", (e) => {
+          document.querySelectorAll(".ws-ctx-wrap.is-open").forEach((cw) => {
+            if (!cw.contains(e.target)) cw.classList.remove("is-open");
+          });
+          document.querySelectorAll("#ws-mode-menu.open").forEach((mm) => {
+            const trig = mm.parentElement && mm.parentElement.querySelector("#ws-mode-trigger");
+            if (!mm.contains(e.target) && (!trig || !trig.contains(e.target))) {
+              mm.classList.remove("open");
+            }
+          });
+        });
+      }
 
       const sendBtnEl = shell.querySelector("#ws-send-btn");
       const syncSendBtnVisual = () => {
@@ -4291,8 +4302,6 @@
         }
       });
 
-      // Close mode menu on outside click
-      document.addEventListener("click", () => menu.classList.remove("open"), { once: true });
       inputArea.appendChild(shell);
     }
 
@@ -4596,7 +4605,7 @@
             if (window.__CODE_VIEW__ && window.__CODE_VIEW__.bindCodeViewToggles) {
               window.__CODE_VIEW__.bindCodeViewToggles(card);
             }
-            card.querySelectorAll(".cv-tab-btn").forEach((tb) => {
+            card.querySelectorAll(".cv-diff-tab, .cv-tab-btn").forEach((tb) => {
               tb.addEventListener("click", () => {
                 state.wsManualReviewed = true;
                 state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
@@ -4639,7 +4648,7 @@
           if (window.__CODE_VIEW__ && window.__CODE_VIEW__.renderDiffHtml) {
             cb.innerHTML = window.__CODE_VIEW__.renderDiffHtml(m.prevCode, m.code || m.snippet, { title: activeFileName, defaultMode: m.prevCode ? "diff" : "code" });
             window.__CODE_VIEW__.bindCodeViewToggles(cb);
-            cb.querySelectorAll(".cv-tab-btn").forEach((tb) => {
+            cb.querySelectorAll(".cv-diff-tab, .cv-tab-btn").forEach((tb) => {
               tb.addEventListener("click", () => {
                 state.wsManualReviewed = true;
                 state.wsDiffsReviewedCount = (state.wsDiffsReviewedCount || 0) + 1;
@@ -5350,9 +5359,9 @@
           const taskMeta = state.wsTaskMeta && state.wsTaskMeta.taskId === curTaskId ? state.wsTaskMeta : null;
           const briefHtml = taskMeta && taskMeta.brief
             ? `<p class="ws-cond-desc">${escapeHtml(taskMeta.brief)}</p>
-               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(taskMeta.file || "")}</code> · Профиль: <code>${escapeHtml(taskMeta.taskProfile || "debug_existing")}</code></p>`
+               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(taskMeta.file || "")}</code></p>`
             : `<p class="ws-cond-desc">${escapeHtml(curTaskInfo.leadDesc)} ${escapeHtml(curTaskInfo.ruleDesc)}</p>
-               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(curTaskInfo.file)}</code> · Профиль: <code>${escapeHtml(curTaskInfo.taskProfile)}</code></p>`;
+               <p class="ws-cond-desc" style="font-size:12px;color:var(--t-text-muted);">Файл: <code>${escapeHtml(curTaskInfo.file)}</code></p>`;
 
           const switcherHtml = !guidedStep
             ? `<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;">
@@ -5752,7 +5761,7 @@
             <div style="display:flex;justify-content:space-between;align-items:flex-start;">
               <div>
                 <div style="font-size:20px;font-weight:600;">Библиотека метрик</div>
-                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">31 метрика в 6 группах · В профиле ${state.rubricMetrics.length} из 7 (можно добавить ещё ${canAdd}). Нажмите <b>?</b> для описания и вопросов.</div>
+                <div style="font-size:13.5px;color:var(--t-text-muted);margin-top:2px;">${(() => { const n = Object.keys(CAT.metrics || {}).length, m10 = n % 10, m100 = n % 100; return `${n} ${(m10 === 1 && m100 !== 11) ? "метрика" : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) ? "метрики" : "метрик"}`; })()} в 6 группах · В профиле ${state.rubricMetrics.length} из 7 (можно добавить ещё ${canAdd}). Нажмите <b>?</b> для описания и вопросов.</div>
               </div>
               <button class="rm-close" id="ml-close-btn">✕</button>
             </div>
@@ -6724,7 +6733,7 @@
 
         bodyHtml = `
           <p class="sc-note" style="margin:0 0 12px;font-size:13px;">
-            Уберите лишние метрики или добавьте новые из каталога (31 метрика). ИИ заново проанализирует диалог, код и тесты по обновлённому списку и выставит новые баллы с аргументацией.
+            Уберите лишние метрики или добавьте новые из каталога (${(() => { const n = Object.keys(CAT.metrics || {}).length, m10 = n % 10, m100 = n % 100; return `${n} ${(m10 === 1 && m100 !== 11) ? "метрика" : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) ? "метрики" : "метрик"}`; })()}). ИИ заново проанализирует диалог, код и тесты по обновлённому списку.
           </p>
 
           <div class="es-preset-bar">
@@ -6734,7 +6743,7 @@
               <option value="backend_incident">${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
               <option value="ml_data">${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
               <option value="ab_analytics">${RUBRIC_PROFILE_PRESETS.ab_analytics.label}</option>
-              <option value="builder_53">Мой профиль из конструктора (5.3)</option>
+              <option value="builder_53">Мой профиль из конструктора</option>
             </select>
             <button type="button" class="rb-btn-outline" id="es-add-metric" style="font-size:12.5px;padding:6px 10px;" ${isRecalculating ? "disabled" : ""}>+ Добавить метрику</button>
             ${sumW !== 100 ? `<button type="button" class="rb-btn-outline" id="es-balance" style="font-size:12.5px;padding:6px 10px;" ${isRecalculating ? "disabled" : ""}>Выровнять (${sumW}% → 100%)</button>` : ""}
@@ -7662,8 +7671,8 @@
       { title: "Сравнение кандидатов · Общий радар (4.5)", tag: "Найм", run: () => appApi.navigateTo("65:8652") },
       { title: "Банк задач (5.1)", tag: "Найм", run: () => appApi.navigateTo("1:5172") },
       { title: "Редактор задачи (5.2)", tag: "Найм", run: () => appApi.navigateTo("1:5360") },
-      { title: "Конструктор оценки (5.3)", tag: "Метрики", run: () => appApi.navigateTo("1:5537") },
-      { title: "Открыть библиотеку 30 метрик", tag: "Метрики", run: () => openLiveMetricLibraryModal() },
+      { title: "Конструктор оценки", tag: "Метрики", run: () => appApi.navigateTo("1:5537") },
+      { title: `Открыть библиотеку метрик (${Object.keys(CAT.metrics || {}).length})`, tag: "Метрики", run: () => openLiveMetricLibraryModal() },
       { title: "Настроить ИИ · Qwen 4 API (NeuroAdapter / LM Studio)", tag: "ИИ API", run: () => openLMStudioModal() },
       { title: "Переключить светлую / тёмную тему", tag: "Тема", run: () => {
         const curDark = document.getElementById("stage").classList.contains("theme-dark");
@@ -8990,7 +8999,9 @@
     if (!slotEl) return;
     const tid = taskId || state.wsTaskId || "orders_dedupe";
     let expanded = Boolean(opts.expandedByDefault);
-    const showPresets = opts.showProfilePresets !== false;
+    const readOnly = Boolean(opts.readOnly);
+    const showPresets = !readOnly && opts.showProfilePresets !== false;
+    const teamProfiles = Array.isArray(opts.teamProfiles) ? opts.teamProfiles : [];
     const titleText = opts.title || "Метрики и веса оценки";
     const onChange = typeof opts.onChange === "function" ? opts.onChange : null;
 
@@ -9000,11 +9011,13 @@
         metrics: cfg.metrics.map((m) => ({ name: m.name, weight: Math.max(0, parseInt(m.weight, 10) || 0) })),
         codeWeight: Math.max(0, Math.min(35, parseInt(cfg.codeWeight, 10) || 0)),
         codePenaltyMax: 0,
+        passThreshold: typeof cfg.passThreshold === "number" ? cfg.passThreshold : (typeof state.rubricThreshold === "number" ? state.rubricThreshold : 75),
         profilePreset: presetKey || cfg.profilePreset || "custom"
       };
       state.rubricMetrics = state.taskRubrics[tid].metrics.map((m) => ({ ...m }));
       state.codeWeight = state.taskRubrics[tid].codeWeight;
       state.codePenaltyMax = 0;
+      if (typeof cfg.passThreshold === "number") state.rubricThreshold = cfg.passThreshold;
       state.useCustomRubric = true;
       persistState();
       if (onChange) onChange(getTaskRubricConfig(tid));
@@ -9059,21 +9072,30 @@
               <strong class="tr-title">${escapeHtml(titleText)}</strong>
               <span class="${badgeCls}">${badgeText}</span>
             </div>
-            <button type="button" class="tr-toggle-btn" id="tr-toggle" aria-expanded="${expanded ? "true" : "false"}">
-              <span>${expanded ? "Свернуть" : "Настроить метрики и веса"}</span>
-              <span class="tr-chev ${expanded ? "is-open" : ""}">▾</span>
-            </button>
+            ${readOnly ? "" : `
+              <button type="button" class="tr-toggle-btn" id="tr-toggle" aria-expanded="${expanded ? "true" : "false"}">
+                <span>${expanded ? "Свернуть" : "Настроить метрики и веса"}</span>
+                <span class="tr-chev ${expanded ? "is-open" : ""}">▾</span>
+              </button>
+            `}
           </div>
           ${showPresets ? `
             <div class="tr-preset-row">
               <label class="tr-code-label" for="tr-preset-sel">Профиль метрик:</label>
               <select id="tr-preset-sel" class="ns-select tr-preset-sel">
                 <option value="recommended" ${presetVal === "recommended" ? "selected" : ""}>Рекомендованный для задачи</option>
-                <option value="core_6" ${presetVal === "core_6" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.core_6.label}</option>
-                <option value="backend_incident" ${presetVal === "backend_incident" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
-                <option value="ml_data" ${presetVal === "ml_data" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
-                <option value="ab_analytics" ${presetVal === "ab_analytics" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ab_analytics.label}</option>
-                <option value="builder_53" ${presetVal === "builder_53" ? "selected" : ""}>Мой профиль из конструктора (5.3)</option>
+                ${teamProfiles.filter((p) => !p.isSystem).length ? `
+                  <optgroup label="Сохранённые профили команды">
+                    ${teamProfiles.filter((p) => !p.isSystem).map((p) => `<option value="db:${escapeHtml(p.id)}" ${presetVal === `db:${p.id}` ? "selected" : ""}>${escapeHtml(p.name)} (команда)</option>`).join("")}
+                  </optgroup>
+                ` : ""}
+                <optgroup label="Системные профили">
+                  <option value="core_6" ${presetVal === "core_6" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.core_6.label}</option>
+                  <option value="backend_incident" ${presetVal === "backend_incident" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.backend_incident.label}</option>
+                  <option value="ml_data" ${presetVal === "ml_data" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ml_data.label}</option>
+                  <option value="ab_analytics" ${presetVal === "ab_analytics" ? "selected" : ""}>${RUBRIC_PROFILE_PRESETS.ab_analytics.label}</option>
+                  <option value="builder_53" ${presetVal === "builder_53" ? "selected" : ""}>Мой профиль из конструктора</option>
+                </optgroup>
                 ${presetVal === "custom" ? `<option value="custom" selected>Свой набор метрик (${cfg.metrics.length})</option>` : ""}
               </select>
             </div>
@@ -9109,11 +9131,14 @@
         </div>
       `;
 
-      slotEl.querySelector("#tr-toggle").addEventListener("click", (e) => {
-        e.stopPropagation();
-        expanded = !expanded;
-        render();
-      });
+      const toggleBtn = slotEl.querySelector("#tr-toggle");
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          expanded = !expanded;
+          render();
+        });
+      }
 
       const presetSel = slotEl.querySelector("#tr-preset-sel");
       if (presetSel) {
@@ -9127,13 +9152,27 @@
             showToast("Применён рекомендованный профиль задачи");
             return;
           }
+          if (val.startsWith("db:")) {
+            const dbId = val.slice(3);
+            const found = teamProfiles.find((p) => p.id === dbId);
+            if (found && Array.isArray(found.metrics) && found.metrics.length) {
+              saveTaskRubric({
+                metrics: found.metrics.map((m) => ({ name: m.name, weight: Number(m.weight) || 0 })),
+                codeWeight: typeof found.codeWeight === "number" ? found.codeWeight : 5,
+                passThreshold: typeof found.passThreshold === "number" ? found.passThreshold : 75
+              }, val);
+              render();
+              showToast(`Применён профиль команды: ${found.name}`);
+            }
+            return;
+          }
           if (val === "builder_53") {
             const bm = Array.isArray(state.rubricMetrics) && state.rubricMetrics.length
               ? state.rubricMetrics.map((m) => ({ name: m.name, weight: m.weight }))
               : getRecommendedRubricForTask(tid).metrics;
             saveTaskRubric({ metrics: bm, codeWeight: typeof state.codeWeight === "number" ? state.codeWeight : 5 }, "builder_53");
             render();
-            showToast("Применён профиль из конструктора 5.3");
+            showToast("Применён профиль из конструктора");
             return;
           }
           const pr = RUBRIC_PROFILE_PRESETS[val];
@@ -9296,6 +9335,8 @@
       }
     },
     goBack: () => appApi && appApi.goBack && appApi.goBack(),
+    navigateTo: (id, opts) => appApi && appApi.navigateTo && appApi.navigateTo(id, opts),
+    reloadCurrent: () => appApi && appApi.reloadCurrent && appApi.reloadCurrent(),
     openOverlay: (id) => appApi && appApi.openOverlay && appApi.openOverlay(id),
     openReportMetricsModal: (tab) => {
       editScoreInitialTab = tab === "manual" ? "manual" : "metrics";

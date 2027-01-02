@@ -34,27 +34,27 @@
     },
     data_cleaning: {
       title: "Очистка датасета заказов",
-      meta: "Данные и ML · средняя · ноутбук и 2 файла · около 1 часа · 10 автотестов",
+      meta: "Данные и ML · средняя · 2 файла · около 1 часа · 3 smoke + 10 скрытых",
       diff: "Средняя",
-      summary: "В выгрузке заказов сломаны форматы дат, валют и присутствуют отрицательные цены и дубли.",
-      desc: "Постройте воспроизводимый пайплайн очистки без потери валидных записей, приведите даты к UTC и сохраните схему.",
-      files: "pipeline/clean.py (редактируемый)\ntests/test_clean.py (10 автотестов)",
-      tests: "10 автотестов: пропуски, выбросы, формат валют, сохранение схемы и детерминизм",
-      constraints: "Pandas / стандартная библиотека Python. Нельзя удалять строки с валидным nullable promo_code.",
-      tags: ["Data Cleaning", "Pandas", "Edge cases"],
+      summary: "В выгрузке транзакций сломаны форматы чисел и дат, есть будущие даты, дубликаты и выбросы.",
+      desc: "Напишите с нуля функцию clean_transactions(rows, as_of_date) в analytics/cleaner.py для очистки датасета, Data Quality отчёта и метрик по сегментам.",
+      files: "analytics/cleaner.py (редактируемый)\ntests/test_cleaner.py (3 smoke + 10 скрытых)",
+      tests: "3 базовых smoke-теста на контракт + 10 скрытых тестов при сдаче (форматы чисел, даты, дедупликация, IQR-выбросы, инвариант строк)",
+      constraints: "Только стандартная библиотека Python (без pandas/numpy). Нельзя менять сигнатуру clean_transactions.",
+      tags: ["Data Cleaning", "Python stdlib", "Data Quality", "Edge cases"],
       checks: [
-        "Корректную <strong>нормализацию дат и валютных сумм</strong>",
-        "Разделение <strong>критических и допустимых пропусков (NaN)</strong>",
-        "Проверку на <strong>искажение распределений и утечку</strong> после очистки"
+        "Корректную <strong>нормализацию сумм и фильтрацию невалидных / будущих дат</strong>",
+        "Правильный порядок пайплайна: <strong>валидация → дедупликация → IQR-выбросы</strong>",
+        "Соблюдение <strong>инварианта числа строк</strong> и проверку edge-cases до сдачи"
       ]
     },
     ml_leakage_cv: {
       title: "Утечка признаков в модели",
-      meta: "Данные и ML · сложная · ноутбук и 4 файла · около 3 часов · 3 smoke + 10 скрытых",
+      meta: "Данные и ML · сложная · 4 файла · около 2 часов · 3 smoke + 10 скрытых",
       diff: "Сложная",
       summary: "Модель оттока показывает ROC-AUC 0.98 на кросс-валидации, но 0.61 в продакшене.",
       desc: "Найдите все источники data leakage (target encoding до сплита, временная утечка, скейлер на всём датасете) и перестройте валидацию.",
-      files: "ml/train.py (редактируемый)\ntests/test_cv.py (3 smoke + 10 скрытых)",
+      files: "ml/validation.py (редактируемый)\ntests/test_cv.py (3 smoke + 10 скрытых)",
       tests: "3 smoke-теста + 10 скрытых проверок на отсутствие утечки и воспроизводимость",
       constraints: "Fit препроцессинга строго внутри фолда. Фиксированный random_state.",
       tags: ["ML", "Data Leakage", "Cross-Validation"],
@@ -181,9 +181,15 @@
       themeBtn.addEventListener("click", () => {
         const st = document.getElementById("stage");
         const nextDark = !st.classList.contains("theme-dark");
-        st.classList.toggle("theme-dark", nextDark);
-        document.body.classList.toggle("page-dark", nextDark);
-        try { localStorage.setItem("proto_theme_v1", nextDark ? "dark" : "light"); } catch (_) {}
+        const enh = window.__PROTO_ENHANCE__;
+        if (enh && enh.getState && enh.applyTheme) {
+          enh.getState().themeMode = nextDark ? "dark" : "light";
+          if (enh.persistState) enh.persistState();
+          enh.applyTheme(nextDark);
+        } else {
+          st.classList.toggle("theme-dark", nextDark);
+          document.body.classList.toggle("page-dark", nextDark);
+        }
         themeBtn.innerHTML = nextDark ? SUN_SVG : MOON_SVG;
       });
     }
@@ -211,9 +217,9 @@
   // === 1.1 Guest Catalog (1:1246) ===
   function renderGuestCatalog({ navigateTo }) {
     const tasks = [
-      { id: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · ноутбук и 2 файла · 1 ч", diff: "Средняя" },
-      { id: "orders_dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · 6 файлов · 3 ч", diff: "Средняя" },
-      { id: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · ноутбук и 4 файла · 3 ч", diff: "Сложная" },
+      { id: "data_cleaning", title: "Очистка датасета заказов", track: "Данные и ML", meta: "Данные и ML · с нуля · 2 файла · 3 smoke + 10 скрытых", diff: "Средняя" },
+      { id: "orders_dedupe", title: "Сервис заказов: дедупликация", track: "Бэкенд", meta: "Бэкенд · 2 файла · 12 автотестов", diff: "Средняя" },
+      { id: "ml_leakage_cv", title: "Утечка признаков в модели", track: "Данные и ML", meta: "Данные и ML · 4 файла · 3 smoke + 10 скрытых", diff: "Сложная" },
       { id: "django_prod_500", title: "Прод упал с 500: инцидент Django + PostgreSQL", track: "Бэкенд", meta: "Бэкенд · 7 файлов · 3 smoke + 10 скрытых", diff: "Сложная" },
       { id: "wallet_concurrency", title: "Гонки и утечки в Django-кошельке", track: "Бэкенд", meta: "Бэкенд · 4 файла · 4 smoke + 8 скрытых", diff: "Сложная" },
       { id: "demand_forecast", title: "Прогноз спроса в Магнит Косметик", track: "Данные и ML", meta: "Данные и ML · 4 файла · 3 smoke + 7 скрытых", diff: "Сложная" },
@@ -281,7 +287,9 @@
         if (q && !`${t.title} ${t.meta}`.toLowerCase().includes(q)) return false;
         return true;
       });
-      cntEl.textContent = `${filtered.length} ${filtered.length === 1 ? "задача" : filtered.length < 5 ? "задачи" : "задач"}`;
+      const n = filtered.length, m10 = n % 10, m100 = n % 100;
+      const word = (m10 === 1 && m100 !== 11) ? "задача" : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) ? "задачи" : "задач";
+      cntEl.textContent = `${n} ${word}`;
       listEl.innerHTML = filtered.length
         ? filtered.map((t) => `
             <div class="ns-task-row" data-tid="${esc(t.id)}">
@@ -369,7 +377,7 @@
             </div>
             <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--t-border-rule);display:flex;flex-direction:column;gap:9px;font-size:13.5px;">
               <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Таймер</span><strong>Нет</strong></div>
-              <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Подсказки</span><strong>3, без штрафа</strong></div>
+              <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Подсказки</span><strong>Адаптивные (L1–L3)</strong></div>
               <div style="display:flex;justify-content:space-between;"><span style="color:var(--t-text-muted);">Сложность</span><strong>${esc(t.diff)}</strong></div>
             </div>
           </aside>
@@ -378,7 +386,7 @@
     });
     const rubSlot = root.querySelector("#ns-guest-rubric-slot");
     if (rubSlot && window.__PROTO_ENHANCE__ && window.__PROTO_ENHANCE__.mountTaskRubricCard) {
-      window.__PROTO_ENHANCE__.mountTaskRubricCard(rubSlot, activeId);
+      window.__PROTO_ENHANCE__.mountTaskRubricCard(rubSlot, activeId, { readOnly: true });
     }
     return root;
   }
@@ -435,7 +443,7 @@
             <button type="button" class="ns-oauth-btn" data-oauth="github" title="Войти через GitHub">${GITHUB_SVG}</button>
             <button type="button" class="ns-oauth-btn" data-oauth="yandex" title="Войти через Яндекс">${YANDEX_SVG}</button>
           </div>
-          <div class="ns-auth-foot">Нет аккаунта? <button type="button" data-go="1:1480">Создать</button></div>
+          <div class="ns-auth-foot">Нет аккаунта?&nbsp;<button type="button" data-go="1:1480">Создать</button></div>
         </div>
       `
     });
@@ -570,7 +578,7 @@
             <button type="button" class="ns-oauth-btn" data-oauth="github" title="Войти через GitHub">${GITHUB_SVG}</button>
             <button type="button" class="ns-oauth-btn" data-oauth="yandex" title="Войти через Яндекс">${YANDEX_SVG}</button>
           </div>
-          <div class="ns-auth-foot">Уже есть аккаунт? <button type="button" data-go="1:1424">Войти</button></div>
+          <div class="ns-auth-foot">Уже есть аккаунт?&nbsp;<button type="button" data-go="1:1424">Войти</button></div>
         </div>
       `
     });
@@ -719,7 +727,7 @@
       bodyHtml: `
         <div class="ns-auth-wrap">
           <h1 class="ns-auth-title" style="margin-bottom:8px;">Восстановление пароля</h1>
-          <p class="ns-hint" style="font-size:14px;margin:0 0 22px;">Если забыли пароль, свяжитесь с организатором или смените пароль в профиле после входа.</p>
+          <p class="ns-hint" style="font-size:14px;margin:0 0 22px;">Укажите почту аккаунта — запрос на сброс пароля будет передан организатору. После входа пароль также можно сменить в профиле.</p>
           <form id="ns-fg" style="display:flex;flex-direction:column;gap:16px;">
             <div class="ns-field">
               <label class="ns-label">Почта аккаунта</label>
@@ -782,7 +790,7 @@
             </label>
             <div id="ns-acc-err" style="display:none;font-size:13px;color:var(--t-status-negative, #c4242a);line-height:1.4;"></div>
             <button id="ns-acc-submit" type="submit" class="ns-btn ns-btn-primary ns-btn-block" style="margin-top:4px;">Принять и создать аккаунт</button>
-            <div class="ns-auth-foot">Уже есть аккаунт? <button type="button" data-go="1:1424">Войти</button></div>
+            <div class="ns-auth-foot">Уже есть аккаунт?&nbsp;<button type="button" data-go="1:1424">Войти</button></div>
           </form>
         </div>
       `

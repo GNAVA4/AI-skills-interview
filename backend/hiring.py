@@ -19,7 +19,7 @@ from backend.accounts import _slugify_team, get_membership, is_unclaimed_invite_
 from backend.db import Database, new_id, slugify_metric_key, utc_now
 from tasks.registry import RECOMMENDED_METRIC_PROFILES, list_runnable_tasks, normalize_task_id
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # Excludes ambiguous 0/O/1/I
 _VALID_LEVELS = ("junior", "middle", "senior")
 _VALID_TRACKS = ("Бэкенд", "Фронтенд", "Данные и ML", "Аналитика", "QA")
@@ -541,10 +541,17 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
     if isinstance(incoming_rubric, dict) and isinstance(incoming_rubric.get("metrics"), list) and incoming_rubric["metrics"]:
         norm_m, m_err = _normalize_metrics_list(incoming_rubric["metrics"])
         if not m_err and norm_m:
+            try:
+                raw_cw = incoming_rubric.get("codeWeight")
+                cw_val = rubric_snap["codeWeight"] if raw_cw is None else int(round(float(raw_cw)))
+                raw_pt = incoming_rubric.get("passThreshold")
+                pt_val = rubric_snap["passThreshold"] if raw_pt is None else int(round(float(raw_pt)))
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "Некорректные числовые параметры рубрики."}
             rubric_snap = {
-                "codeWeight": max(0, min(35, int(round(float(incoming_rubric.get("codeWeight", rubric_snap["codeWeight"])))))),
+                "codeWeight": max(0, min(35, cw_val)),
                 "codePenaltyMax": 0,
-                "passThreshold": max(40, min(95, int(round(float(incoming_rubric.get("passThreshold", rubric_snap["passThreshold"])))))),
+                "passThreshold": max(40, min(95, pt_val)),
                 "metrics": norm_m,
             }
 
@@ -555,8 +562,6 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
     invite_code = _generate_invite_code(db)
     is_open_code = not bool(cand_email_raw)
     cand_email = cand_email_raw if cand_email_raw else f"unclaimed+{inv_id}@invite.local"
-    if not cand_name:
-        cand_name = f"Кандидат ({invite_code})"
 
     # 1:N Candidate Upsert by UNIQUE(team_id, email)
     existing_cand = (
@@ -593,6 +598,7 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
     else:
         cand_id = new_id("cand")
         cand_code = _next_candidate_code(db, team["id"])
+        new_cand_name = cand_name or f"Кандидат ({invite_code})"
         stmts.append((
             """
             INSERT INTO candidates
@@ -600,7 +606,7 @@ def create_invitation(db: Database, user_row: dict[str, Any], body: dict[str, An
                primary_vacancy, overall_status, created_by_user_id, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
             """,
-            (cand_id, team["id"], cand_code, linked_uid, cand_email, cand_name, track, level, vacancy, user_row["id"], now, now),
+            (cand_id, team["id"], cand_code, linked_uid, cand_email, new_cand_name, track, level, vacancy, user_row["id"], now, now),
         ))
 
     stmts.append((
@@ -872,3 +878,212 @@ def list_team_candidates(
         "availableCandidates": available_candidates,
         "counts": counts,
     }
+
+
+# =============================================================================
+# 6. Team Task Bank / Editor CRUD (`GET/POST/PATCH/DELETE /api/team-tasks`)
+# =============================================================================
+
+_MAX_TEAM_TASK_TITLE = 140
+_MAX_TEAM_TASK_COND = 12000
+_MAX_TEAM_TASK_CODE = 60000
+_MAX_TEAM_TASK_ITEMS = 40
+_VALID_DIFFICULTIES = ("Лёгкая", "Средняя", "Сложная")
+
+
+def _serialize_team_task(row: dict[str, Any]) -> dict[str, Any]:
+    try:
+        steps = json.loads(row.get("steps_json") or "[]")
+        if not isinstance(steps, list):
+            steps = []
+    except Exception:
+        steps = []
+    try:
+        tests = json.loads(row.get("tests_json") or "[]")
+        if not isinstance(tests, list):
+            tests = []
+    except Exception:
+        tests = []
+    return {
+        "id": row["id"],
+        "teamId": row["team_id"],
+        "baseTaskId": row.get("base_task_id") or "",
+        "title": row["title"],
+        "track": row.get("track") or "Бэкенд",
+        "difficulty": row.get("difficulty") or "Средняя",
+        "timeLimitLabel": row.get("time_limit_label") or "2 часа",
+        "runsLimitLabel": row.get("runs_limit_label") or "10",
+        "conditionText": row.get("condition_text") or "",
+        "referenceFile": row.get("reference_file") or "",
+        "referenceCode": row.get("reference_code") or "",
+        "steps": [str(s) for s in steps if str(s).strip()],
+        "tests": [str(t) for t in tests if str(t).strip()],
+        "rubricProfileId": row.get("rubric_profile_id") or "",
+        "status": row.get("status") or "draft",
+        "createdAt": row.get("created_at"),
+        "updatedAt": row.get("updated_at"),
+    }
+
+
+def list_team_tasks(db: Database, user_row: dict[str, Any], team_id: str | None = None) -> tuple[int, dict[str, Any]]:
+    team, role, status, err = _resolve_team_for_user(db, user_row, team_id, auto_create=False)
+    if err and status != 404:
+        return status, {"ok": False, "error": err}
+    if not team:
+        return 200, {"ok": True, "teamId": None, "teamRole": role, "tasks": []}
+    rows = db.fetchall(
+        "SELECT * FROM team_tasks WHERE team_id = ? ORDER BY updated_at DESC",
+        (team["id"],),
+    )
+    return 200, {
+        "ok": True,
+        "teamId": team["id"],
+        "teamRole": role,
+        "tasks": [_serialize_team_task(r) for r in rows],
+    }
+
+
+def _normalize_team_task_payload(db: Database, team_id: str, body: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    title = str(body.get("title") or "").strip()
+    if len(title) < 2 or len(title) > _MAX_TEAM_TASK_TITLE:
+        return None, f"Введите название задачи (от 2 до {_MAX_TEAM_TASK_TITLE} символов)."
+    track = str(body.get("track") or "Бэкенд").strip()
+    if track not in _VALID_TRACKS:
+        track = "Бэкенд"
+    difficulty = str(body.get("difficulty") or "Средняя").strip()
+    if difficulty not in _VALID_DIFFICULTIES:
+        difficulty = "Средняя"
+    time_lbl = str(body.get("timeLimitLabel") or "2 часа").strip()[:40] or "2 часа"
+    runs_lbl = str(body.get("runsLimitLabel") or "10").strip()[:40] or "10"
+    cond = str(body.get("conditionText") or "")[:_MAX_TEAM_TASK_COND]
+    ref_file = str(body.get("referenceFile") or "").strip()[:160]
+    ref_code = str(body.get("referenceCode") or "")[:_MAX_TEAM_TASK_CODE]
+    base_task_id = str(body.get("baseTaskId") or "").strip()[:80]
+    raw_steps = body.get("steps") if isinstance(body.get("steps"), list) else []
+    raw_tests = body.get("tests") if isinstance(body.get("tests"), list) else []
+    steps = [str(s).strip()[:400] for s in raw_steps if str(s).strip()][:_MAX_TEAM_TASK_ITEMS]
+    tests = [str(t).strip()[:400] for t in raw_tests if str(t).strip()][:_MAX_TEAM_TASK_ITEMS]
+    status_val = "published" if str(body.get("status") or "").strip().lower() == "published" else "draft"
+
+    rp_id = str(body.get("rubricProfileId") or "").strip() or None
+    if rp_id:
+        rp_row = db.fetchone(
+            "SELECT id FROM rubric_profiles WHERE id = ? AND (is_system = 1 OR team_id = ?)",
+            (rp_id, team_id),
+        )
+        if not rp_row:
+            rp_id = None
+
+    return {
+        "base_task_id": base_task_id,
+        "title": title,
+        "track": track,
+        "difficulty": difficulty,
+        "time_limit_label": time_lbl,
+        "runs_limit_label": runs_lbl,
+        "condition_text": cond,
+        "reference_file": ref_file,
+        "reference_code": ref_code,
+        "steps_json": json.dumps(steps, ensure_ascii=False),
+        "tests_json": json.dumps(tests, ensure_ascii=False),
+        "rubric_profile_id": rp_id,
+        "status": status_val,
+    }, None
+
+
+def upsert_team_task(
+    db: Database, user_row: dict[str, Any], body: dict[str, Any], task_id: str | None = None
+) -> tuple[int, dict[str, Any]]:
+    team, _role, status, err = _resolve_team_for_user(db, user_row, body.get("teamId"), auto_create=True)
+    if err or not team:
+        return status, {"ok": False, "error": err or "Команда не найдена."}
+
+    norm, norm_err = _normalize_team_task_payload(db, team["id"], body)
+    if norm_err or not norm:
+        return 400, {"ok": False, "error": norm_err or "Некорректные данные задачи."}
+
+    now = utc_now()
+    existing = None
+    target_id = str(task_id or body.get("id") or "").strip()
+    if target_id:
+        existing = db.fetchone("SELECT * FROM team_tasks WHERE id = ?", (target_id,))
+        if existing and existing["team_id"] != team["id"] and not user_row.get("is_admin"):
+            return 403, {"ok": False, "error": "Нет доступа к этой задаче."}
+    elif norm["base_task_id"]:
+        existing = db.fetchone(
+            "SELECT * FROM team_tasks WHERE team_id = ? AND base_task_id = ?",
+            (team["id"], norm["base_task_id"]),
+        )
+
+    if existing:
+        db.execute(
+            """
+            UPDATE team_tasks
+            SET title = ?, track = ?, difficulty = ?, time_limit_label = ?, runs_limit_label = ?,
+                condition_text = ?, reference_file = ?, reference_code = ?,
+                steps_json = ?, tests_json = ?, rubric_profile_id = ?, status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                norm["title"],
+                norm["track"],
+                norm["difficulty"],
+                norm["time_limit_label"],
+                norm["runs_limit_label"],
+                norm["condition_text"],
+                norm["reference_file"],
+                norm["reference_code"],
+                norm["steps_json"],
+                norm["tests_json"],
+                norm["rubric_profile_id"],
+                norm["status"],
+                now,
+                existing["id"],
+            ),
+        )
+        row = db.fetchone("SELECT * FROM team_tasks WHERE id = ?", (existing["id"],))
+        return 200, {"ok": True, "task": _serialize_team_task(row)}
+
+    new_tid = new_id("tt")
+    db.execute(
+        """
+        INSERT INTO team_tasks
+          (id, team_id, base_task_id, title, track, difficulty, time_limit_label, runs_limit_label,
+           condition_text, reference_file, reference_code, steps_json, tests_json,
+           rubric_profile_id, status, created_by_user_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            new_tid,
+            team["id"],
+            norm["base_task_id"],
+            norm["title"],
+            norm["track"],
+            norm["difficulty"],
+            norm["time_limit_label"],
+            norm["runs_limit_label"],
+            norm["condition_text"],
+            norm["reference_file"],
+            norm["reference_code"],
+            norm["steps_json"],
+            norm["tests_json"],
+            norm["rubric_profile_id"],
+            norm["status"],
+            user_row["id"],
+            now,
+            now,
+        ),
+    )
+    row = db.fetchone("SELECT * FROM team_tasks WHERE id = ?", (new_tid,))
+    return 201, {"ok": True, "task": _serialize_team_task(row)}
+
+
+def delete_team_task(db: Database, user_row: dict[str, Any], task_id: str) -> tuple[int, dict[str, Any]]:
+    row = db.fetchone("SELECT * FROM team_tasks WHERE id = ?", (task_id,))
+    if not row:
+        return 404, {"ok": False, "error": "Задача не найдена."}
+    mem = get_membership(db, row["team_id"], user_row["id"])
+    if not mem and not user_row.get("is_admin"):
+        return 403, {"ok": False, "error": "Нет доступа к этой задаче."}
+    db.execute("DELETE FROM team_tasks WHERE id = ?", (task_id,))
+    return 200, {"ok": True, "deletedId": task_id}

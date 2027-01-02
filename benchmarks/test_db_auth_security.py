@@ -13,9 +13,15 @@ import http.client
 import json
 import os
 import sqlite3
+import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from backend import auth as auth_mod
 from backend.code_analyzer import analyze_code_quality

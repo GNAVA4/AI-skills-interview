@@ -74,11 +74,14 @@ from backend.hiring import (
     create_invitation,
     create_rubric_profile,
     delete_rubric_profile,
+    delete_team_task,
     list_my_invitations,
     list_rubric_profiles,
     list_team_candidates,
+    list_team_tasks,
     remind_invitation,
     update_rubric_profile,
+    upsert_team_task,
 )
 from backend.review import (
     add_attempt_comment,
@@ -913,6 +916,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                 qs = parse_qs(urlparse(self.path).query)
                 status, payload = list_rubric_profiles(db, user, team_id=(qs.get("teamId") or [None])[0])
                 return self._send_json(payload, status)
+            if path == "/api/team-tasks":
+                qs = parse_qs(urlparse(self.path).query)
+                status, payload = list_team_tasks(db, user, team_id=(qs.get("teamId") or [None])[0])
+                return self._send_json(payload, status)
             m_team_members = re.fullmatch(r"/api/teams/([^/]+)/members", path)
             if m_team_members:
                 status, payload = list_team_members(db, user, m_team_members.group(1))
@@ -968,6 +975,11 @@ class AppHandler(SimpleHTTPRequestHandler):
             status, payload = update_rubric_profile(db, user, m_rp.group(1), body)
             return self._send_json(payload, status)
 
+        m_tt = re.fullmatch(r"/api/team-tasks/([^/]+)", path)
+        if m_tt:
+            status, payload = upsert_team_task(db, user, body, task_id=m_tt.group(1))
+            return self._send_json(payload, status)
+
         m_draft = re.fullmatch(r"/api/attempts/([^/]+)/draft", path)
         if m_draft:
             status, payload = save_attempt_draft(db, user, m_draft.group(1), body)
@@ -990,6 +1002,11 @@ class AppHandler(SimpleHTTPRequestHandler):
         m_rp_del = re.fullmatch(r"/api/rubric-profiles/([^/]+)", path)
         if m_rp_del:
             status, payload = delete_rubric_profile(db, user, m_rp_del.group(1))
+            return self._send_json(payload, status)
+
+        m_tt_del = re.fullmatch(r"/api/team-tasks/([^/]+)", path)
+        if m_tt_del:
+            status, payload = delete_team_task(db, user, m_tt_del.group(1))
             return self._send_json(payload, status)
 
         return self._send_json({"ok": False, "error": "Not found"}, 404)
@@ -1114,6 +1131,10 @@ class AppHandler(SimpleHTTPRequestHandler):
             status, payload = create_rubric_profile(db, user, body)
             return self._send_json(payload, status)
 
+        if path == "/api/team-tasks":
+            status, payload = upsert_team_task(db, user, body)
+            return self._send_json(payload, status)
+
         if path == "/api/attempts/start":
             status, payload = start_or_resume_attempt(db, user, body)
             return self._send_json(payload, status)
@@ -1229,6 +1250,34 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return self._send_json(probe_neuroadapter(merged_probe))
             return self._send_json(probe_lm_studio(merged_probe.get("baseUrl") or "", merged_probe.get("apiKey") or ""))
 
+        def _has_active_interview_for_task(task_id_val: str) -> bool:
+            if not user:
+                return False
+            row_inv = db.fetchone(
+                """
+                SELECT i.id
+                FROM invitations i
+                JOIN candidates c ON c.id = i.candidate_id
+                WHERE i.task_id = ?
+                  AND (c.user_id = ? OR LOWER(c.email) = LOWER(?))
+                  AND i.status IN ('invited', 'accepted', 'solving')
+                LIMIT 1
+                """,
+                (task_id_val, user["id"], user.get("email") or ""),
+            )
+            if row_inv:
+                return True
+            row_att = db.fetchone(
+                """
+                SELECT id FROM attempts
+                WHERE task_id = ? AND user_id = ? AND mode = 'interview'
+                  AND status IN ('in_progress', 'comprehension', 'submitted')
+                LIMIT 1
+                """,
+                (task_id_val, user["id"]),
+            )
+            return bool(row_att)
+
         if path == "/api/workspace/run-tests":
             if not check_test_run_rate_limit(actor):
                 return self._send_json({"ok": False, "error": "Слишком частые запуски тестов. Подождите минуту."}, 429)
@@ -1237,6 +1286,8 @@ class AppHandler(SimpleHTTPRequestHandler):
                 status, res = record_attempt_test_run(db, user, attempt_id, body.get("code", ""))
                 return self._send_json(res, status)
             task_id = normalize_task_id(body.get("taskId"))
+            if _has_active_interview_for_task(task_id):
+                return self._send_json({"ok": False, "error": "Для активного собеседования требуется attemptId."}, 403)
             res = run_task_tests(task_id, body.get("code", ""), include_hidden=False)
             return self._send_json(res)
 
@@ -1249,6 +1300,9 @@ class AppHandler(SimpleHTTPRequestHandler):
                 if status == 200 and isinstance(payload.get("evaluation"), dict):
                     return self._send_json(payload["evaluation"], 200)
                 return self._send_json(payload, status)
+            task_id = normalize_task_id(body.get("taskId"))
+            if _has_active_interview_for_task(task_id):
+                return self._send_json({"ok": False, "error": "Для активного собеседования оценка выполняется только через attemptId."}, 403)
             res = grade_attempt_with_llm(body, load_ai_config())
             return self._send_json(res)
 
@@ -1261,6 +1315,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                 st_code, chat_ctx, err_msg = prepare_attempt_chat(db, user, attempt_id)
                 if err_msg or not chat_ctx:
                     return self._send_json({"ok": False, "error": err_msg or "Чат недоступен."}, st_code)
+            else:
+                task_id = normalize_task_id(body.get("taskId"))
+                if _has_active_interview_for_task(task_id):
+                    return self._send_json({"ok": False, "error": "Для активного собеседования чат доступен только в рамках attemptId."}, 403)
             return self._handle_ai_chat_sse(body, attempt_ctx=chat_ctx, db=db)
 
         return self._send_json({"error": "Not found"}, 404)
@@ -1277,10 +1335,20 @@ class AppHandler(SimpleHTTPRequestHandler):
         task_id = normalize_task_id(att_row["task_id"] if att_row else body.get("taskId"))
         prompt = body.get("prompt", "")
         if att_row and att_row.get("mode") == "interview":
-            # Authoritative server-recorded transcript in interview mode
-            history = attempt_ctx.get("history") or []
+            # Authoritative server-recorded transcript in interview mode (exclude non-billable failed turns)
+            raw_hist = attempt_ctx.get("history") or []
         else:
-            history = body.get("history", [])
+            raw_hist = body.get("history", [])
+        history = []
+        for hm in raw_hist:
+            if not isinstance(hm, dict):
+                continue
+            src_l = str(hm.get("source") or "").lower()
+            if hm.get("role") != "user" and (hm.get("failed") or hm.get("billable") is False or "offline" in src_l or "no-charge" in src_l):
+                if history and history[-1].get("role") == "user":
+                    history.pop()
+                continue
+            history.append(hm)
         current_code = body.get("currentCode", "")
         agent_mode = body.get("agentMode", "approve")
         last_test_result = body.get("lastTestResult")
@@ -1295,7 +1363,22 @@ class AppHandler(SimpleHTTPRequestHandler):
         if str(prompt or "").strip():
             user_texts.append(str(prompt).strip())
 
+        client_disconnected = False
+
+        def _safe_sse(event_name: str, payload: dict) -> bool:
+            nonlocal client_disconnected
+            if client_disconnected:
+                return False
+            try:
+                self._sse_event(event_name, payload)
+                return True
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                client_disconnected = True
+                return False
+
         def _finish_sse(done_payload: dict):
+            if client_disconnected:
+                return
             if att_row and db is not None:
                 try:
                     tok = record_attempt_chat_turn(
@@ -1309,7 +1392,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                     done_payload = {**done_payload, "attemptId": att_row["id"], "usage": tok}
                 except Exception as rec_err:
                     print(f"[ai/chat] attempt record failed: {rec_err.__class__.__name__}: {rec_err}")
-            self._sse_event("done", done_payload)
+            _safe_sse("done", done_payload)
 
         # === REAL LLM PROXY BRANCH (LM Studio or NeuroAdapter) ===
         if is_live_llm_provider(cfg):
@@ -1329,6 +1412,9 @@ class AppHandler(SimpleHTTPRequestHandler):
                 )
                 _finish_sse(res)
                 return
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                client_disconnected = True
+                return
             except Exception as e:
                 print(f"[ai/chat] LLM fallback ({cfg.get('provider')}): {e.__class__.__name__}")
                 # Graceful fallback to backend stub with decision gate applied
@@ -1341,7 +1427,8 @@ class AppHandler(SimpleHTTPRequestHandler):
                 acc = ""
                 for i, w in enumerate(fallback_text.split(" ")):
                     acc += (" " if i else "") + w
-                    self._sse_event("token", {"text": acc})
+                    if not _safe_sse("token", {"text": acc}):
+                        return
                     time.sleep(0.015)
                 _finish_sse({
                     **plan,
@@ -1366,7 +1453,8 @@ class AppHandler(SimpleHTTPRequestHandler):
         acc = ""
         for i, w in enumerate(gated_stub["text"].split(" ")):
             acc += (" " if i else "") + w
-            self._sse_event("token", {"text": acc})
+            if not _safe_sse("token", {"text": acc}):
+                return
             time.sleep(0.018)
         in_tok = 520 + int(len(prompt) * 1.4) + (280 if agent_mode == "auto" else 0)
         out_tok = 180 + int((len(gated_stub["text"]) + len(gated_stub.get("code") or "")) * 0.45)

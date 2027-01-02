@@ -479,6 +479,8 @@ _CONCRETE_TECH_TOKEN_RE = re.compile(
     r"decimal|ledgerentry|ledger|held_amount|available_balance|capture|release|pending|toctou|lost\s+update|"
     r"stockout|стокаут|цензур|censored|promo_lift|аплифт|uplift|walk[- ]?forward|wape|"
     r"асимметр|asymmetric|cold[- ]?start|min_order_qty|\bmoq\b|пост[- ]?промо|каннибализ|"
+    r"стратиф|stratifi|\bsrm\b|\bsmd\b|\bltv\b|holdout|холдаут|квантил|quantile|sha256|соль|\bsalt\b|"
+    r"брон\w*|priority|приоритет\w*\s+кампан|exclusive|power_check|min_group_size|underpowered|ab_audit|allocator|splitter|"
     r"хелпер|_order_key|сложност|компромисс|\bпуст\w*\s+(?:спис|вход|tenant|строк|дат)|\bselect\b|\bwhere\b)",
     re.I,
 )
@@ -488,6 +490,7 @@ _CONCRETE_ERROR_HANDLING_RE = re.compile(
     r"valueerror|operationalerror|invalid_amount|non_positive|future_date|02-30|будущ\w*\s+дат|"
     r"std\s*==\s*0|нулев\w*\s+дисперс|unseen|неизвестн\w*\s+категор|except\b|"
     r"nan|inf|doesnotexist|pending|self[- ]?transfer|409|cold[- ]?start|min_order_qty|\bmoq\b|"
+    r"underpowered|min_group_size|редк\w*\s+страт|пуст\w*\s+страт|ист[её]кш\w*\s+брон|srm_ok|"
     r"\bnone\b|\bnull\b|отрицательн|<=?\s*0|глуш\w*\s+ошиб|не\s+глота)",
     re.I,
 )
@@ -506,6 +509,7 @@ _CONCRETE_DIAGNOSIS_RE = re.compile(
     r"post_churn_refund|expanding|внутри\s+(?:кажд\w*\s+)?фолд|только\s+на\s+train|"
     r"select_for_update|deadlock|дедлок|wallet_prod\.log|toctou|lost\s+update|available_balance|held_amount|"
     r"stockout|стокаут|censored|цензур|promo_lift|аплифт|uplift|walk[- ]?forward|inventory_audit\.log|пост[- ]?промо|"
+    r"ab_audit\.log|стратиф|stratifi|\bsrm\b|\bsmd\b|holdout|холдаут|квантил|quantile|sha256|соль|\bsalt\b|power_check|underpowered|редк\w*\s+страт|ист[её]кш\w*\s+брон|"
     r"\biqr\b|q3\s*\+|валидац.{0,30}дедуплик|дедуплик.{0,30}\biqr\b)",
     re.I,
 )
@@ -1010,8 +1014,13 @@ _BILINGUAL_QA_SYNONYMS: tuple[tuple[str, str], ...] = (
     ("keyerror", "keyerror"),
     ("zerodivision", "делен ноль"),
     ("coalesce", "coalesce"),
-    ("exclusive", "блокировк"),
+    ("exclusive", "блокировк эксклюзивн"),
     ("lock_timeout", "блокировк"),
+    ("stratification", "стратифик"),
+    ("holdout", "холдаут"),
+    ("quantile", "квантил"),
+    ("underpowered", "мощност недобор"),
+    ("salt", "соль хеш"),
 )
 
 
@@ -2848,6 +2857,16 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
     llm_error = None
     judge_usage: dict = {}
 
+    raw_messages = body.get("messages") or []
+    clean_messages: list[dict] = []
+    for idx_m, m in enumerate(raw_messages):
+        if _is_failed_ai_msg(m):
+            # Drop the immediately preceding user prompt if it only produced a failed AI reply
+            if clean_messages and clean_messages[-1].get("role") == "user":
+                clean_messages.pop()
+            continue
+        clean_messages.append(m)
+
     if tel.get("is_empty_attempt"):
         grader_source = "Deterministic Empty Attempt (0/100)"
         llm_verdict = (
@@ -2858,7 +2877,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
         raw_metrics = heuristic_fallback_metrics(tel)
     elif use_llm and is_live_llm_provider(cfg):
         parsed_llm, llm_error, judge_usage = call_lmstudio_judge(
-            tel, body.get("messages") or [], code, cfg
+            tel, clean_messages, code, cfg
         )
 
     if not tel.get("is_empty_attempt"):
@@ -2900,7 +2919,7 @@ def grade_attempt_with_llm(body: dict, cfg: dict, use_llm: bool = True) -> dict[
 
     all_ai_texts_eval = [
         str(m.get("text") or "").strip()
-        for m in (body.get("messages") or [])
+        for m in clean_messages
         if m.get("role") != "user" and str(m.get("text") or "").strip()
     ]
     comp_eval = evaluate_comprehension_answers(

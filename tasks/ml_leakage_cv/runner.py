@@ -98,7 +98,21 @@ def run_real_tests(candidate_code: str, timeout_sec: float = 8.0, include_hidden
                 "includeHidden": include_hidden,
             }
 
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        try:
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raw_err = (proc.stderr or "").strip() or (proc.stdout or "").strip() or "Некорректный вывод раннера"
+            short_err = raw_err.splitlines()[-1][:160]
+            return {
+                "passed": 0,
+                "total": expected_total,
+                "allPassed": False,
+                "duration": f"{elapsed}s",
+                "tests": [{"name": "run tests", "ms": "0ms", "pass": False, "err": short_err, "hidden": False}],
+                "failedSummary": f"ERROR: процесс завершился до отчёта тестов ({short_err})",
+                "runner": "real-python-subprocess",
+                "includeHidden": include_hidden,
+            }
         tests = payload.get("results", [])
         passed = sum(1 for t in tests if t.get("pass"))
         total = len(tests)

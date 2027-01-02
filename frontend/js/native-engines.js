@@ -337,7 +337,7 @@
             onOpenAttemptReport(curSummary.id);
           } else if (authApi && authApi.setViewingAttemptId) {
             authApi.setViewingAttemptId(curSummary.id);
-            if (window.__APP_NAVIGATE__) window.__APP_NAVIGATE__("1:2542");
+            if (enhApi.navigateTo) enhApi.navigateTo("1:2542", { force: true });
           }
         });
       }
@@ -700,7 +700,13 @@
       }
 
       const picked = cands.filter((c) => selectedIds.has(c.attemptId));
-      subEl.textContent = `${data.selectedTaskTitle || data.selectedTaskId} · ${cands.length} ${cands.length === 1 ? "кандидат" : cands.length < 5 ? "кандидата" : "кандидатов"} · ${axes.length} метрик`;
+      const pluralRu = (n, one, few, many) => {
+        const a = Math.abs(Number(n) || 0), m10 = a % 10, m100 = a % 100;
+        if (m10 === 1 && m100 !== 11) return one;
+        if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+        return many;
+      };
+      subEl.textContent = `${data.selectedTaskTitle || data.selectedTaskId} · ${cands.length} ${pluralRu(cands.length, "кандидат", "кандидата", "кандидатов")} · ${axes.length} ${pluralRu(axes.length, "метрика", "метрики", "метрик")}`;
 
       const chipsHtml = cands.map((c, idx) => {
         const isSel = selectedIds.has(c.attemptId);
@@ -984,7 +990,7 @@
         <button type="button" id="ns-sib-toggle" class="ns-btn ns-btn-outline" style="height:36px;padding:0 14px;font-size:13px;">
           Все задачи кандидата (${siblings.length}) ▾
         </button>
-        <div id="ns-sib-menu" style="display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:290px;max-width:360px;max-height:320px;overflow-y:auto;background:var(--t-bg-sheet);border:1px solid var(--t-border-default);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,0.14);padding:6px;">
+        <div id="ns-sib-menu" style="display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:40;min-width:290px;max-width:380px;max-height:320px;overflow-y:auto;background:var(--t-bg-sheet);border:1px solid var(--t-border-default);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,0.14);padding:6px;">
           ${siblings.map((s) => {
             const canOpen = Boolean(s.attemptId && (s.attemptStatus === "graded" || s.score != null));
             const active = Boolean(s.isCurrent);
@@ -1300,7 +1306,7 @@
         const nextId = btn.dataset.sibAtt;
         if (nextId && authApi && authApi.setViewingAttemptId) {
           authApi.setViewingAttemptId(nextId);
-          navigateTo(screenId);
+          navigateTo(screenId, { force: true });
         }
       });
     });
@@ -1329,7 +1335,7 @@
           onOpenAttemptReport: (nextAttId) => {
             if (nextAttId && authApi && authApi.setViewingAttemptId) {
               authApi.setViewingAttemptId(nextAttId);
-              navigateTo(screenId);
+              navigateTo(screenId, { force: true });
             }
           }
         });
@@ -1382,7 +1388,7 @@
           );
         }
         if (authApi.setViewingAttemptData) authApi.setViewingAttemptData(null);
-        navigateTo(screenId);
+        navigateTo(screenId, { force: true });
       }
 
       if (accBtn) accBtn.addEventListener("click", () => applyDecision("accepted_hire"));

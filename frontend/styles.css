@@ -1380,9 +1380,9 @@ summary:focus-visible,
 /* Toast notification - fixed top-center across viewport */
 #proto-toast {
   position: fixed;
-  top: 12px;
+  bottom: 20px;
   left: 50%;
-  transform: translate(-50%, -10px);
+  transform: translate(-50%, 10px);
   z-index: 380;
   padding: 8px 16px;
   border-radius: 10px;

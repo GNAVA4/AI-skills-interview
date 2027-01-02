@@ -1,11 +1,11 @@
 {
   "project": "AI-skills-interview",
-  "updated": "2027-01-01",
-  "session": 70,
+  "updated": "2027-01-02",
+  "session": 71,
   "branch": "main",
-  "commit": "67f3e25",
-  "main_commit": "67f3e25",
-  "remote_synced": true,
+  "commit": "pending_push",
+  "main_commit": "pending_push",
+  "remote_synced": false,
   "stack": [
     "Python 3.12-3.14 stdlib (+ sqlite3 / Turso Hrana HTTP v2)",
     "Vanilla JS/HTML/CSS",
@@ -14,9 +14,14 @@
     "unittest"
   ],
   "status": "active",
-  "session_intent_last": "Fix all 8 user-reported QA & UX feedback items (dataset example gating, off-topic Rule 10, zero-token AI failures, stuck-banner dismiss + neutral pronouns, LeetCode layout toggle + wider editor, single-scroll editor alignment, grader autonomy/test-run fairness, chronological solution path) (?v=103)",
+  "session_intent_last": "Multi-agent QA audit + bugfixes (?v=104) + DB rubric profiles in 4.2, DB-backed Task Editor 1:5360, screens.js pruning (-88.5%), custom accessible dropdown replacing native <select> (?v=105)",
   "open_bugs": [],
   "open_tasks": [
+    {
+      "task": "Revisit landing page 1:1246 design with minimal, strictly uniform-geometry concepts (user noted Session 071 mockups were overloaded and had inconsistent button heights)",
+      "priority": "medium",
+      "blocked_by": null
+    },
     {
       "task": "Update LLM_MODEL=qwen4-35b-a3b-m-3 in Render Dashboard Environment Variables (server auto-aliases legacy ID in the meantime)",
       "priority": "low",
@@ -25,18 +30,18 @@
   ],
   "pending_verification": [
     {
-      "what": "Live Render + Turso & browser verification of Session 070 (?v=103: dataset example chat, off-topic guard, editor selection >130 lines, LeetCode layout switcher, Без подсказки dismiss)",
+      "what": "Live Render + Turso browser check of ?v=105 (custom dropdowns across screens, DB rubric profiles in 4.2, Task Editor 1:5360 save/publish)",
       "who": "user",
-      "since_session": 70
+      "since_session": 71
     }
   ],
-  "last_change": "Session 070: Fixed all 8 user QA feedback items (?v=103); 16/16 DB/security tests, 14/14 calibration scenarios, JS syntax, and targeted backend/timeline checks PASS",
+  "last_change": "Session 071 (?v=105): Fixed 15+ backend/frontend audit bugs, wired DB rubric profiles into 4.2, added DB-backed team_tasks CRUD for Task Editor 1:5360, pruned 87 dead Figma trees from screens.js (3.36 MB -> 385 KB), replaced native <select> with custom-select.js",
   "key_files": {
-    "backend/assistant.py": "Decision-gated AI executor (dataset example preservation, off-topic Rule 10, Socratic autonomy fix, zero-token empty-reply detection)",
-    "backend/grader.py": "Hybrid LLM grader (diagnostic-first & test-run fairness, failed AI turn exclusion)",
-    "backend/attempts.py": "Server-recorded attempts & zero-token non-billable turn accounting",
-    "frontend/code-view.js": "Single-scroll-container synchronized Python editor (zero post-line-130 selection drift)",
-    "frontend/enhancements.js": "Workspace engine (LeetCode layout switcher, fixed stuck-banner dismiss, chronological solution path, zero-token error rollback)",
-    "frontend/js/native-engines.js": "IDE topbar [Чат | Код] layout toggle & chronological DB path builder"
+    "backend/db.py": "Added team_tasks table (SQLite + Turso) and fixed demo/reset attempt orphaning",
+    "backend/hiring.py": "Added /api/team-tasks CRUD, strict email regex, safe numeric parsing, 1:N blank-name fix",
+    "backend/server.py": "Wired /api/team-tasks routes, SSE disconnect guard, stateless interview-bypass guard",
+    "frontend/js/custom-select.js": "Accessible custom dropdown replacing native <select class=\"ns-select\">",
+    "frontend/screens.js": "Pruned 87 dead non-modal Figma trees (3355.9 KB -> 385.3 KB), kept 35 modals + 6 skillProps",
+    "frontend/js/native-dashboard.js": "DB rubric profiles in 4.2, DB-backed Task Bank 5.1 & Task Editor 1:5360, Team Roster 6.1 fix, 95%/5% help"
   }
 }

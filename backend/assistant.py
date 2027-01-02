@@ -137,7 +137,7 @@ _BARE_OPTION_PICK_RE = re.compile(
     re.I,
 )
 _AI_OPTIONS_LIST_RE = re.compile(
-    r"(?:(?:^|\n)\s*(?:[A-C]\)|[1-3]\.)\s[^\n]+\n\s*(?:[B-C]\)|[2-3]\.)\s|"
+    r"(?:(?:^|\n)\s*[A-C]\)\s[^\n?]+\n\s*[B-C]\)\s|"
     r"\bвариант[ыа]?\s*[:\-—]|"
     r"(?:^|\n)\s*(?:[-•*]\s*)?(?:вариант|подход)\s+[A-C1-3]\b)",
     re.I,
@@ -839,6 +839,7 @@ def run_assistant_turn(
     incremental_mode = bool(
         decided_req_cnt >= 1
         and decided_req_cnt < len(required_ids)
+        and show_decision_options
         and not is_delegation(cur_prompt)
         and not is_manip
         and not is_data_example
